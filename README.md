@@ -1,0 +1,103 @@
+# VitaminX
+
+一个从零打造的模块化 **C++23（`import std;`）** 瑞士军刀工具库。基础层保持零第三方依赖，面向 **Windows / macOS / Linux** 跨平台设计，最终目标是一个现代通用 3D/2D 游戏引擎（Vulkan 优先的 RHI 抽象、ECS 与工作窃取 `JobSystem` 驱动）。
+
+## 模块特性（Phase 1 – Phase 10）
+
+- **`vx.core`**（纯 C++23 模块，零导出宏）：
+  - `:types` — 定宽标量别名、字节单位辅助函数、`NonCopyable` / `NonMovable`、带代际校验的强类型 `Handle<Tag>`、类型安全位标志 `Flags<Enum>`、`ScopeExit`、`Overloaded`、编译期 FNV-1a 与 `StringHash` / `_h32` / `_h64` 字面量。
+  - `:platform` — 编译期操作系统 / 架构 / 编译器 / 构建配置检测、`kCacheLineSize`（Apple Silicon 为 128 B，其余为 64 B）、`hardware_concurrency()`、跨平台 `get_env()`、`user_config_dir()` 与 `user_cache_dir()`。
+  - `:error` — `ErrorCode`、携带 `std::source_location` 的 `Error`、`Result<T>` / `Status`（基于 `std::expected`）、`ensure`、可替换的 `AssertHandler` 与 `panic`。
+  - `:time` — `Duration`、单调 `Clock`、`Stopwatch`、支持固定步长与确定性 `advance()` 的 `FrameTimer`、线程安全 `Profiler` 与 `ScopedProfile`。
+  - `:log` — 线程安全多 Sink 日志器（`ConsoleSink` / `FileSink` / `MemorySink`）、`CategoryLogger`、基于 `std::format_string` 与 `std::source_location` 的编译期格式检查。
+  - `:memory` — 对齐工具、`IAllocator`、`Box<T>` 智能指针、无锁原子统计 `SystemAllocator`、`LinearAllocator`（含 `ScopedMark`）、定长块 `PoolAllocator` 与双向合并 `FreeListAllocator`。
+- **`vx.containers`**（高性能通用容器）：
+  - `:sparse_set`（分页稀疏集合 `SparseSet<T, Key>`）、`:slot_map`（代际句柄池 `SlotMap<T, Tag>`）、`:small_vector`（栈内联且支持过对齐堆溢出的 `SmallVector<T, N>`）、`:ring_buffer`（定长环形缓冲 `RingBuffer<T>`）、`:bit_set`（动态位集 `BitSet`）。
+- **`vx.text`**（文本与编码）：
+  - `:string_utils`（`trim` / `split` / `join` / ASCII 大小写与忽略大小写比较 / `replace_all` / 基于 `std::from_chars` 的数值与布尔解析）、`:utf8`（严格 RFC 3629 UTF-8 编解码与校验）、`:intern`（线程安全字符串驻留池 `StringInterner` 与 `StringId`）。
+- **`vx.io`**（流、序列化与虚拟文件系统）：
+  - `:binary`（支持小端/大端的边界安全 `ByteReader` / `ByteWriter`）、`:json`（RFC 8259 DOM 解析与序列化，支持 UTF-16 代理对）、`:vfs`（`VirtualFileSystem`、`MemoryMount`、`PhysicalMount`）。
+- **`vx.math`**（右手 Y-up、列主序、Vulkan `[0, 1]` 深度范围）：
+  - `:scalar`（数学常量、角度转换、`approx_eq`、`clamp`/`lerp`/`smoothstep`/缓动函数）、`:vec`（`Vec2/3/4/2i/2u`）、`:mat`（`Mat3/4`、`look_at_rh`、`perspective_rh_zo`、Reversed-Z、`ortho_rh_zo`）、`:quat`（Shepperd、欧拉、`slerp`/`nlerp`）、`:transform`、`:geometry`（`Ray`/`Plane`/`Aabb`/`Sphere`/`Frustum` 与射线求交）、`:color`（RGBA8/Hex、sRGB ↔ 线性空间）、`:random`（确定性 PCG32 `Rng`）。
+- **`vx.async`**（并发与任务调度）：
+  - `:queues`（按缓存行显式填充的无锁 `SpscQueue` 与 Vyukov `MpmcQueue`）、`:job_system`（工作窃取 `JobSystem`、`JobCounter` DAG 依赖链、`parallel_for` 与防嵌套死锁协作式 `wait`）、`:channel`（有界/无界 MPMC `Channel`）。
+- **`vx.event`**（事件与观察者）：
+  - `:signal`（可重入安全的 `Signal<Args...>` 与 RAII `ScopedConnection`）、`:event_bus`（线程安全立即 `publish` 与帧级延迟 `enqueue` / `dispatch_queued`）。
+- **`vx.reflect`**（轻量反射）：
+  - `:type_id`（编译期 `type_name<T>()` 与 FNV-1a `TypeId`）、`:registry`（`TypeRegistry`、`TypeBuilder`、`PropertyInfo` 成员指针/getter/setter/只读属性绑定）。
+- **`vx.ecs`**（现代实体组件系统）：
+  - `:entity`（带代际校验的 `Entity` 句柄与创建/销毁事件）、`:storage`（基于 `SparseSet` 的紧凑 `ComponentPool<T>`）、`:world`（`World` 容器、全局资源单例与最小驱动池多组件 `View<Cs...>`，支持 `parallel_each`）、`:commands`（线程安全延迟 `CommandBuffer`）、`:schedule`（基于读写冲突自动波次划分并结合 `JobSystem` 并行执行的 `Schedule`）。
+- **`vx.physics`**（纯 C++23 轻量物理与碰撞模块）：
+  - `:shapes` — `BodyHandle`、`ColliderShape`（Sphere/Box/Capsule 工厂与世界 AABB）、`BodyType`（Static/Kinematic/Dynamic）、`PhysicsMaterial`、`BodyState`。
+  - `:broadphase` — `SpatialHashGrid` 三维空间哈希宽相加速（自动隔离超大包围盒并去重输出）。
+  - `:narrowphase` — 全部 6 组对称形状窄相碰撞检测与精确射线求交（Sphere/Box/Capsule）。
+  - `:world` — `PhysicsWorld`（半隐式欧拉积分、迭代冲量与库仑摩擦求解器、Baumgarte 位置修正、`EventBus` 碰撞进入/持续/退出事件与射线/AABB 查询）。
+- **`vx.platform`**（跨平台窗口与输入）：
+  - `:input`（帧级边缘检测 `InputState` 与键鼠/窗口事件）、`:window`（抽象 `IWindow`、无头后端与隔离在 `.cpp` 实现单元内的 SDL3 后端）。
+- **`vx.rhi` & `vx.rhi.vulkan`**（渲染硬件抽象与纯 C++ Vulkan-Hpp 后端）：
+  - `vx.rhi`：零 GPU SDK 头文件依赖的 `IDevice`、`ICommandList`、动态渲染描述符（含 `D32_Float` 深度附件）、纹理/采样器/BindGroup（Descriptor Set）、Null 无头设备与拓扑排序/自动裁剪 `RenderGraph`。
+  - `vx.rhi.vulkan`：基于 **Khronos 官方 `vulkan.cppm` 模块（`import vulkan;` + `vk::raii::*`）** 的纯 C++ Vulkan 1.3/1.4 后端，支持 Dynamic Rendering、Synchronization2、交换链深度缓冲、Staging 纹理上传、描述符池与 macOS MoltenVK 可移植扩展。
+  - 示例：`examples/vulkan_triangle/`（支持 `--headless --frames=<N>` 无头运行与真实窗口旋转三角形渲染）。
+- **`vx.engine`**（通用 3D/2D 游戏引擎层）：
+  - `:components` — `MeshHandle` / `TextureAssetHandle` / `ShaderAssetHandle`、内置 ECS 组件（含 `MaterialParams`、`PointLightComponent`、`CameraComponent`、`MeshRendererComponent` 等）与 `register_builtin_components()` 反射注册。
+  - `:assets` — `Vertex3D`（48 B 位置/法线/颜色/UV）、程序化几何体工厂（`make_quad` / `make_cube` / `make_pyramid` / `make_uv_sphere`）与 `AssetManager`（GPU 缓冲/纹理/采样器缓存 + VFS glTF/TGA/BMP/SPIR-V 加载）。
+  - `:loaders` — 零第三方依赖的纯 C++23 图像生成/编解码（程序化棋盘格、24/32 位未压缩与 RLE **TGA** 编解码、24/32 位 **BMP** 解码）及 **glTF 2.0（`.gltf` / `.glb`）** 网格加载器。
+  - `:scene` — 流式 `EntityBuilder`、`Scene` 父子层级（含环路检测与递归销毁）、自顶向下世界矩阵传播与 JSON 序列化/反序列化往返。
+  - `:debug_draw` — `DebugDraw` 3D 线框调试绘制器（线段/射线/AABB/坐标轴/网格/球体/视锥体）。
+  - `:renderer2d` — `Renderer2D` 2D 精灵批渲染器（按 `(layer, texture)` 自动排序合批、旋转/锚点/UV 图集与 Alpha 混合）。
+  - `:renderer` — `SceneRenderer`（320 B 场景 UBO、Cook-Torrance PBR + 多点光源、离屏 `D32_Float` 方向光阴影贴图 + 3×3 PCF 软阴影、3-Pass `RenderGraph`：`shadow_map` → `scene_main` → `overlay`）。
+  - `:application` — `Application` 主循环与子系统生命周期框架（统一整合 `JobSystem` / VFS / 窗口 / RHI / `Scene` / `Schedule` / `SceneRenderer` / `FrameTimer`，Vulkan 后端按构建选项自动桥接或回退 Null）。
+  - 示例：`examples/engine_sandbox/`（带 PBR 金属/粗糙度材质、动态公转点光源、阴影贴图、棋盘格纹理、地面调试网格/坐标轴与 2D HUD 徽标精灵的 3D 沙盒场景，支持 `--headless`、`--null`、`--frames=<N>` 与 WASD/方向键移动相机）。
+- **`vx.test`**（零宏单元测试框架）：
+  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **14 套** CTest 测试）。
+
+完整的 7 阶段路线图与模块依赖图请见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 跨平台支持矩阵
+
+| 平台 | 编译器 | `import std;` 标准库 | 构建脚本 / 预设 | 未来图形后端 |
+|---|---|---|---|---|
+| **Windows**（x64 / arm64） | MSVC 14.36+（VS 2022/2026） | Microsoft STL（`std.ixx`） | `scripts/build.ps1`（`msvc-debug` / `msvc-release`） | Vulkan 1.4 + SDL3 + Slang |
+| **Linux**（x64 / arm64） | Clang 18+ / GCC 15+ | `libc++` / `libstdc++` | `scripts/build.sh`（`linux-clang-*` / `linux-gcc-*`） | Vulkan 1.4 + SDL3 + Slang |
+| **macOS**（arm64 / x64） | Homebrew LLVM Clang 18+ | `libc++` | `scripts/build.sh`（`macos-clang-*`） | Vulkan（MoltenVK）+ SDL3 + Slang |
+
+## 构建与测试
+
+需要 **CMake 3.30+** 和 **Ninja**。
+
+```powershell
+# Windows（PowerShell）
+pwsh -NoProfile -File scripts/build.ps1 -Preset msvc-debug -Test -RunDemo
+pwsh -NoProfile -File scripts/build.ps1 -Preset msvc-release -Test -RunDemo
+```
+
+```bash
+# Linux / macOS
+bash scripts/build.sh --test --run-demo
+bash scripts/build.sh --preset linux-gcc-release --test --run-demo
+```
+
+## 快速示例
+
+```cpp
+import std;
+import vx.core;
+
+struct EntityTag {};
+using EntityHandle = vx::Handle<EntityTag>;
+
+int main() {
+    vx::log::info("你好，{}！", "VitaminX");
+
+    vx::mem::LinearAllocator scratch(vx::kib(64)); // 帧级线性分配器
+    vx::mem::PoolAllocator entities(64, 1024);     // 定长对象池
+
+    auto e = EntityHandle::make(1, 1);
+    vx::time::FrameTimer timer(1.0 / 60.0);
+    vx::time::ScopedProfile prof("frame");         // 作用域耗时统计
+
+    vx::log::info("实体 valid={}, raw={:#x}, scratch 已用={} B",
+                  e.is_valid(), e.raw(), scratch.used_bytes());
+    return 0;
+}
+```

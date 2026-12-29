@@ -1,0 +1,147 @@
+// ============================================================================
+// 模块分区：vx.physics:world（物理世界、刚体求解器与碰撞事件）
+// 功能：整合空间哈希宽相、窄相检测、半隐式欧拉积分、迭代顺序冲量（含弹性恢复
+//       与库仑摩擦）及 Baumgarte 位置修正，提供触发器/碰撞事件派发与射线/AABB 查询。
+// 核心接口：
+//   CollisionEvent, CollisionEnterEvent, CollisionExitEvent
+//   PhysicsWorldConfig, PhysicsStepStats
+//   PhysicsWorld（create_body/destroy_body/get_body/apply_force/apply_impulse）
+//   PhysicsWorld::step/raycast/overlap_aabb/body_count/clear/set_gravity/config
+// 用法：
+//   import vx.physics;
+//   vx::physics::PhysicsWorld world;
+//   vx::event::EventBus bus;
+//   world.step(1.0f / 60.0f, &bus);
+//   auto hit = world.raycast({{0, 5, 0}, {0, -1, 0}}, 20.0f);
+// ============================================================================
+export module vx.physics:world;
+
+import std;
+import vx.core;
+import vx.containers;
+import vx.math;
+import vx.event;
+import vx.ecs;
+import :shapes;
+import :broadphase;
+import :narrowphase;
+
+export namespace vx::physics {
+
+// 碰撞持续事件
+struct CollisionEvent {
+    BodyHandle body_a{BodyHandle::invalid()};
+    BodyHandle body_b{BodyHandle::invalid()};
+    ecs::Entity entity_a{ecs::Entity::invalid()};
+    ecs::Entity entity_b{ecs::Entity::invalid()};
+    ContactManifold contact{};
+    bool is_trigger{false};
+};
+
+// 碰撞首次进入事件
+struct CollisionEnterEvent {
+    BodyHandle body_a{BodyHandle::invalid()};
+    BodyHandle body_b{BodyHandle::invalid()};
+    ecs::Entity entity_a{ecs::Entity::invalid()};
+    ecs::Entity entity_b{ecs::Entity::invalid()};
+    ContactManifold contact{};
+    bool is_trigger{false};
+};
+
+// 碰撞分离退出事件
+struct CollisionExitEvent {
+    BodyHandle body_a{BodyHandle::invalid()};
+    BodyHandle body_b{BodyHandle::invalid()};
+    ecs::Entity entity_a{ecs::Entity::invalid()};
+    ecs::Entity entity_b{ecs::Entity::invalid()};
+    bool is_trigger{false};
+};
+
+// 物理世界配置
+struct PhysicsWorldConfig {
+    math::Vec3 gravity{0.0f, -9.81f, 0.0f};
+    f32 broadphase_cell_size{2.5f};
+    u32 solver_iterations{6};
+    f32 position_correction_percent{0.8f};
+    f32 position_slop{0.005f};
+};
+
+// 单步物理统计信息
+struct PhysicsStepStats {
+    u32 body_count{0};
+    u32 broadphase_pairs{0};
+    u32 active_contacts{0};
+    u32 trigger_overlaps{0};
+};
+
+// 物理世界容器
+class PhysicsWorld : public NonMovable {
+public:
+    explicit PhysicsWorld(const PhysicsWorldConfig& config = {});
+
+    BodyHandle create_body(const BodyState& initial_state);
+    bool destroy_body(BodyHandle handle);
+    BodyState* get_body(BodyHandle handle) noexcept;
+    const BodyState* get_body(BodyHandle handle) const noexcept;
+
+    void apply_force(BodyHandle handle, const math::Vec3& force) noexcept;
+    void apply_impulse(BodyHandle handle, const math::Vec3& impulse) noexcept;
+
+    // 推进一个固定时间步长，并在提供 EventBus 时派发碰撞/触发器事件
+    PhysicsStepStats step(f32 dt, event::EventBus* events = nullptr);
+
+    // 空间查询
+    std::optional<RaycastHit> raycast(
+        const math::Ray& ray,
+        f32 max_distance = 100.0f,
+        u32 layer_mask = 0xFFFFFFFFu,
+        bool include_triggers = false) const;
+
+    std::vector<BodyHandle> overlap_aabb(
+        const math::Aabb& query,
+        u32 layer_mask = 0xFFFFFFFFu) const;
+
+    usize body_count() const noexcept { return bodies_.size(); }
+    void clear() noexcept;
+
+    void set_gravity(const math::Vec3& g) noexcept { config_.gravity = g; }
+    const PhysicsWorldConfig& config() const noexcept { return config_; }
+
+    // 内部遍历全部存活刚体（供引擎 ECS 同步系统清理孤儿刚体）
+    template <typename Fn>
+    void for_each_body(Fn&& fn) {
+        bodies_.for_each(std::forward<Fn>(fn));
+    }
+
+private:
+    struct PairKey {
+        u64 a{0};
+        u64 b{0};
+        bool operator==(const PairKey&) const noexcept = default;
+    };
+
+    struct PairKeyHash {
+        usize operator()(const PairKey& k) const noexcept {
+            return static_cast<usize>(k.a ^ (k.b * 0x9E3779B97F4A7C15ull + 0x9E3779B9u + (k.a << 6u) + (k.a >> 2u)));
+        }
+    };
+
+    struct ActivePairInfo {
+        ecs::Entity entity_a{ecs::Entity::invalid()};
+        ecs::Entity entity_b{ecs::Entity::invalid()};
+        bool is_trigger{false};
+    };
+
+    struct ContactRecord {
+        BodyHandle a{BodyHandle::invalid()};
+        BodyHandle b{BodyHandle::invalid()};
+        ContactManifold manifold{};
+    };
+
+    PhysicsWorldConfig config_{};
+    SlotMap<BodyState, BodyHandleTag> bodies_{};
+    SpatialHashGrid broadphase_{};
+    std::unordered_map<PairKey, ActivePairInfo, PairKeyHash> previous_pairs_{};
+};
+
+} // namespace vx::physics

@@ -1,0 +1,47 @@
+name: VitaminX CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  windows-msvc:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        preset: [ msvc-debug, msvc-release ]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, test, and run demo (${{ matrix.preset }})
+        shell: pwsh
+        run: ./scripts/build.ps1 -Preset ${{ matrix.preset }} -Test -RunDemo
+
+  linux-clang:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        preset: [ linux-clang-debug, linux-clang-release ]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install CMake 4, Ninja, Clang & libc++
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang libc++-dev libc++abi-dev
+          python3 -m pip install --upgrade cmake
+      - name: Build, test, and run demo (${{ matrix.preset }})
+        run: bash scripts/build.sh --preset ${{ matrix.preset }} --test --run-demo
+
+  macos-clang:
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        preset: [ macos-clang-debug, macos-clang-release ]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Homebrew LLVM, CMake & Ninja
+        run: |
+          brew update
+          brew install llvm cmake ninja
+      - name: Build, test, and run demo (${{ matrix.preset }})
+        run: bash scripts/build.sh --preset ${{ matrix.preset }} --test --run-demo

@@ -1,0 +1,33 @@
+// ============================================================================
+// 模块：vx.engine（通用 3D/2D 游戏引擎层）
+// 功能：整合核心基础、容器、文本、IO、数学、并发、事件、反射、ECS、平台窗口与
+//       RHI/Vulkan 后端，提供内置组件、程序化网格与资产管理、层级场景图及 JSON
+//       序列化、带视锥剔除与 RenderGraph 的场景渲染器以及完整应用主循环框架。
+// 子分区：
+//   :components  — 资产句柄、内置 ECS 组件（变换/层级/相机/网格渲染/速度/包围盒）与反射注册
+//   :assets      — Vertex3D（含 UV）、程序化网格工厂与 AssetManager（网格/纹理/采样器/着色器）
+//   :loaders     — 纯 C++23 图像编解码（TGA/BMP/程序化棋盘格）与 glTF 2.0（.gltf/.glb）加载器
+//   :scene       — EntityBuilder 流式构造器、Scene 层级变换传播与 JSON 序列化/反序列化
+//   :debug_draw  — 3D 线框调试绘制（线段/射线/AABB/坐标轴/网格/球体/视锥体）
+//   :renderer2d  — 2D 精灵批渲染器（按图层与纹理排序合批、旋转/锚点/UV/Alpha 混合）
+//   :renderer    — PBR 场景渲染器（320B 场景 UBO、多点光源、PCF 阴影贴图与 3-Pass RenderGraph）
+//   :application — EngineConfig、RendererBackend 与 Application 主循环生命周期框架
+// 依赖：vx.core, vx.containers, vx.text, vx.io, vx.math, vx.async, vx.event,
+//       vx.reflect, vx.ecs, vx.platform, vx.rhi（Vulkan 后端通过实现单元按需桥接）
+// 用法：
+//   import vx.engine;
+//   class MyApp final : public vx::engine::Application {
+//       vx::Status on_init() override { return vx::ok(); }
+//   };
+//   int main() { return MyApp{}.run({.app_name = "Demo", .headless = true, .max_frames = 3}); }
+// ============================================================================
+export module vx.engine;
+
+export import :components;
+export import :assets;
+export import :loaders;
+export import :scene;
+export import :debug_draw;
+export import :renderer2d;
+export import :renderer;
+export import :application;

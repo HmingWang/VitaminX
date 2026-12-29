@@ -1,0 +1,141 @@
+// ============================================================================
+// 模块分区：vx.engine:assets（程序化网格与 GPU 资产管理器）
+// 功能：定义含 UV 坐标的标准 3D 顶点格式 Vertex3D、程序化几何体工厂（四边形/
+//       立方体/金字塔/UV 球），以及通过 RHI 与 VFS 集中托管网格、纹理、采样器
+//       与 SPIR-V 着色器（含白色兜底纹理与按名缓存）的 AssetManager。
+// 核心接口：
+//   Vertex3D（position/normal/color/uv，48 字节平凡可拷贝）
+//   MeshData（recompute_bounds）, make_quad/make_cube/make_pyramid/make_uv_sphere
+//   GpuMesh, GpuTexture
+//   AssetManager（create/get_or_create/load/get/find/destroy 网格、纹理与着色器）
+//   AssetManager::default_sampler/white_texture/load_spirv_words/clear
+// 用法：
+//   import vx.engine;
+//   vx::engine::AssetManager assets{device, vfs};
+//   auto mesh = assets.get_or_create_mesh("cube", vx::engine::make_cube(1.0f));
+//   auto tex = assets.load_texture("/assets/albedo.tga");
+// ============================================================================
+export module vx.engine:assets;
+
+import std;
+import vx.core;
+import vx.containers;
+import vx.math;
+import vx.io;
+import vx.rhi;
+import :components;
+
+export namespace vx::engine {
+
+// 标准 3D 顶点布局（位置 12B + 法线 12B + RGBA 颜色 16B + UV 8B = 48B）
+struct Vertex3D {
+    math::Vec3 position{math::Vec3::zero()};
+    math::Vec3 normal{math::Vec3::up()};
+    math::Color color{math::Color::white()};
+    math::Vec2 uv{0.0f, 0.0f};
+};
+
+static_assert(std::is_trivially_copyable_v<Vertex3D> && sizeof(Vertex3D) == 48);
+
+// CPU 侧网格数据（右手 Y-up，正面 CCW 外法线）
+struct MeshData {
+    std::vector<Vertex3D> vertices{};
+    std::vector<u32> indices{};
+    math::Aabb bounds{math::Aabb::empty()};
+
+    void recompute_bounds() noexcept;
+};
+
+// 程序化基础几何体工厂函数（自动生成标准 [0, 1] UV 坐标）
+MeshData make_quad(f32 width = 1.0f, f32 height = 1.0f, math::Color color = math::Color::white());
+MeshData make_cube(f32 size = 1.0f, math::Color color = math::Color::white());
+MeshData make_pyramid(f32 base_size = 1.0f, f32 height = 1.0f, math::Color color = math::Color::white());
+MeshData make_uv_sphere(
+    f32 radius = 0.5f,
+    u32 segments = 24,
+    u32 rings = 16,
+    math::Color color = math::Color::white());
+
+// GPU 网格资产描述
+struct GpuMesh {
+    std::string name{};
+    rhi::BufferHandle vertex_buffer{rhi::BufferHandle::invalid()};
+    rhi::BufferHandle index_buffer{rhi::BufferHandle::invalid()};
+    u32 vertex_count{0};
+    u32 index_count{0};
+    math::Aabb bounds{math::Aabb::empty()};
+};
+
+// GPU 纹理资产描述
+struct GpuTexture {
+    std::string name{};
+    rhi::TextureHandle texture{rhi::TextureHandle::invalid()};
+    u32 width{0};
+    u32 height{0};
+};
+
+// 资产管理器：集中托管 GPU 网格、纹理、采样器与通过 VFS 加载的 SPIR-V 着色器
+class AssetManager : public NonMovable {
+public:
+    AssetManager(rhi::IDevice& device, io::VirtualFileSystem& vfs) noexcept;
+    ~AssetManager();
+
+    // 网格资产管理
+    Result<MeshHandle> create_mesh(std::string name, const MeshData& data);
+    Result<MeshHandle> get_or_create_mesh(std::string name, const MeshData& data);
+    Result<MeshHandle> load_gltf_mesh(std::string_view virtual_path);
+    const GpuMesh* get_mesh(MeshHandle handle) const noexcept;
+    MeshHandle find_mesh(std::string_view name) const noexcept;
+    bool destroy_mesh(MeshHandle handle);
+
+    // 纹理资产管理（RGBA8 上传，支持经 VFS 自动解码 .tga / .bmp）
+    Result<TextureAssetHandle> create_texture(
+        std::string name,
+        u32 width,
+        u32 height,
+        std::span<const byte> rgba_pixels,
+        rhi::Format format = rhi::Format::R8G8B8A8_Srgb);
+    Result<TextureAssetHandle> get_or_create_texture(
+        std::string name,
+        u32 width,
+        u32 height,
+        std::span<const byte> rgba_pixels,
+        rhi::Format format = rhi::Format::R8G8B8A8_Srgb);
+    Result<TextureAssetHandle> load_texture(std::string_view virtual_path);
+    const GpuTexture* get_texture(TextureAssetHandle handle) const noexcept;
+    TextureAssetHandle find_texture(std::string_view name) const noexcept;
+    bool destroy_texture(TextureAssetHandle handle);
+
+    // 延迟创建的默认线性重复采样器与 1x1 白色兜底纹理
+    Result<rhi::SamplerHandle> default_sampler();
+    Result<TextureAssetHandle> white_texture();
+
+    // 从 VFS 读取并校验 SPIR-V 字节码（按 4 字节 u32 对齐）
+    Result<std::vector<u32>> load_spirv_words(std::string_view virtual_path) const;
+
+    // 从 VFS 加载并缓存着色器模块
+    Result<rhi::ShaderHandle> load_shader(
+        std::string_view virtual_path,
+        rhi::ShaderStage stage,
+        std::string_view entry_point = "main");
+
+    usize mesh_count() const noexcept { return meshes_.size(); }
+    usize texture_count() const noexcept { return textures_.size(); }
+    usize shader_count() const noexcept { return shader_cache_.size(); }
+
+    // 释放全部已创建的 GPU 网格、纹理、采样器与着色器资源
+    void clear();
+
+private:
+    rhi::IDevice* device_{nullptr};
+    io::VirtualFileSystem* vfs_{nullptr};
+    SlotMap<GpuMesh, MeshAssetTag> meshes_{};
+    SlotMap<GpuTexture, TextureAssetTag> textures_{};
+    std::unordered_map<std::string, MeshHandle> mesh_names_{};
+    std::unordered_map<std::string, TextureAssetHandle> texture_names_{};
+    std::unordered_map<std::string, rhi::ShaderHandle> shader_cache_{};
+    rhi::SamplerHandle default_sampler_{rhi::SamplerHandle::invalid()};
+    TextureAssetHandle white_texture_{TextureAssetHandle::invalid()};
+};
+
+} // namespace vx::engine

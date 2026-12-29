@@ -1,0 +1,41 @@
+{
+    "version": 4,
+    "configurations": [
+        {
+            "name": "Win32-MSVC-C++23",
+            "compileCommands": "${workspaceFolder}/build/compile_commands.json",
+            "compilerPath": "D:/Program Files/Microsoft Visual Studio/18/Professional/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe",
+            "cStandard": "c17",
+            "cppStandard": "c++23",
+            "intelliSenseMode": "windows-msvc-x64",
+            "compilerArgs": [
+                "/std:c++latest",
+                "/utf-8",
+                "/Zc:__cplusplus",
+                "/Zc:preprocessor"
+            ]
+        },
+        {
+            "name": "Linux-Clang-C++23",
+            "compileCommands": "${workspaceFolder}/build/compile_commands.json",
+            "compilerPath": "/usr/bin/clang++",
+            "cStandard": "c17",
+            "cppStandard": "c++23",
+            "intelliSenseMode": "linux-clang-x64",
+            "compilerArgs": [
+                "-stdlib=libc++"
+            ]
+        },
+        {
+            "name": "macOS-Clang-C++23",
+            "compileCommands": "${workspaceFolder}/build/compile_commands.json",
+            "compilerPath": "/opt/homebrew/opt/llvm/bin/clang++",
+            "cStandard": "c17",
+            "cppStandard": "c++23",
+            "intelliSenseMode": "macos-clang-arm64",
+            "compilerArgs": [
+                "-stdlib=libc++"
+            ]
+        }
+    ]
+}

@@ -1,0 +1,149 @@
+// ============================================================================
+// 模块分区：vx.engine:components（引擎内置组件与资产句柄）
+// 功能：定义网格/着色器强类型资产句柄与引擎常用 ECS 组件（名称、局部/世界变换、
+//       父子层级、透视/正交相机、网格渲染器、线/角速度与局部包围盒），并提供
+//       面向 vx.reflect 的一键反射注册函数。
+// 核心接口：
+//   MeshAssetTag/MeshHandle, TextureAssetTag/TextureAssetHandle, ShaderAssetTag/ShaderAssetHandle
+//   NameComponent, TransformComponent, HierarchyComponent
+//   ProjectionType, CameraComponent, MaterialParams, MeshRendererComponent
+//   PointLightComponent, RigidBodyComponent, VelocityComponent, BoundsComponent
+//   register_builtin_components(registry)
+// 用法：
+//   import vx.engine;
+//   vx::engine::register_builtin_components();
+//   vx::engine::CameraComponent cam{.fov_y_deg = 60.0f, .near_plane = 0.1f, .far_plane = 200.0f};
+//   auto proj = cam.projection_matrix(16.0f / 9.0f, true);
+// ============================================================================
+export module vx.engine:components;
+
+import std;
+import vx.core;
+import vx.math;
+import vx.reflect;
+import vx.ecs;
+import vx.physics;
+
+export namespace vx::engine {
+
+// 引擎级强类型资产句柄标签
+struct MeshAssetTag {};
+struct TextureAssetTag {};
+struct ShaderAssetTag {};
+
+using MeshHandle = Handle<MeshAssetTag>;
+using TextureAssetHandle = Handle<TextureAssetTag>;
+using ShaderAssetHandle = Handle<ShaderAssetTag>;
+
+// 实体名称组件
+struct NameComponent {
+    std::string name{};
+};
+
+// 空间变换组件：保存局部 TRS 与层级传播后生成的世界矩阵
+struct TransformComponent {
+    math::Transform local{math::Transform::identity()};
+    math::Mat4 world_matrix{math::Mat4::identity()};
+    bool dirty{true};
+
+    void set_position(math::Vec3 pos) noexcept {
+        local.position = pos;
+        dirty = true;
+    }
+
+    void set_rotation(math::Quat rot) noexcept {
+        local.rotation = rot;
+        dirty = true;
+    }
+
+    void set_scale(math::Vec3 s) noexcept {
+        local.scale = s;
+        dirty = true;
+    }
+
+    void mark_dirty() noexcept { dirty = true; }
+};
+
+// 场景父子层级组件
+struct HierarchyComponent {
+    ecs::Entity parent{ecs::Entity::invalid()};
+    std::vector<ecs::Entity> children{};
+};
+
+// 相机投影模式
+enum class ProjectionType : u8 {
+    Perspective = 0,
+    Orthographic,
+};
+
+// 相机组件（右手 Y-up，Vulkan [0, 1] 深度范围）
+struct CameraComponent {
+    ProjectionType projection{ProjectionType::Perspective};
+    f32 fov_y_deg{60.0f};
+    f32 ortho_size{5.0f};
+    f32 near_plane{0.1f};
+    f32 far_plane{200.0f};
+    bool flip_y_for_vulkan{true};
+    bool primary{true};
+
+    // 生成投影矩阵；apply_vulkan_y_flip 为 true 且开启 flip_y_for_vulkan 时翻转裁剪空间 Y 轴
+    math::Mat4 projection_matrix(f32 aspect, bool apply_vulkan_y_flip = false) const noexcept;
+
+    // 由相机世界变换矩阵求观察矩阵（奇异矩阵时回退单位阵）
+    static math::Mat4 view_matrix(const math::Mat4& world_matrix) noexcept;
+};
+
+// PBR 金属度-粗糙度材质参数
+struct MaterialParams {
+    math::Color base_color{math::Color::white()};
+    f32 metallic{0.0f};
+    f32 roughness{0.5f};
+    f32 ao{1.0f};
+    f32 emissive_strength{0.0f};
+};
+
+// 网格渲染组件
+struct MeshRendererComponent {
+    MeshHandle mesh{MeshHandle::invalid()};
+    TextureAssetHandle texture{TextureAssetHandle::invalid()};
+    math::Color tint{math::Color::white()};
+    bool visible{true};
+    MaterialParams material{};
+};
+
+// 点光源组件（前向 PBR 最多同时启用 4 盏）
+struct PointLightComponent {
+    math::Color color{math::Color::white()};
+    f32 intensity{2.5f};
+    f32 range{12.0f};
+    bool enabled{true};
+};
+
+// 物理刚体组件（由 Application 在 FixedUpdate 阶段自动与 PhysicsWorld 双向同步）
+struct RigidBodyComponent {
+    physics::BodyType body_type{physics::BodyType::Dynamic};
+    physics::ColliderShape shape{physics::ColliderShape::make_sphere(0.5f)};
+    physics::PhysicsMaterial material{};
+    f32 mass{1.0f};
+    f32 linear_damping{0.02f};
+    f32 gravity_scale{1.0f};
+    u32 layer_mask{0xFFFFFFFFu};
+    bool is_trigger{false};
+    physics::BodyHandle handle{physics::BodyHandle::invalid()};
+};
+
+// 刚体运动学速度组件（供内置 FixedUpdate 积分系统使用）
+struct VelocityComponent {
+    math::Vec3 linear{math::Vec3::zero()};
+    math::Vec3 angular_euler{math::Vec3::zero()};
+};
+
+// 局部空间包围盒组件（用于视锥剔除与空间查询）
+struct BoundsComponent {
+    math::Aabb local_bounds{math::Aabb::empty()};
+};
+
+// 将引擎内置组件及其核心属性注册到反射注册表
+void register_builtin_components(reflect::TypeRegistry& registry = reflect::TypeRegistry::global());
+
+} // namespace vx::engine

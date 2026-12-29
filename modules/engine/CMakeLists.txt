@@ -1,0 +1,53 @@
+add_library(vx_engine STATIC)
+add_library(VitaminX::Engine ALIAS vx_engine)
+
+target_link_libraries(vx_engine
+    PUBLIC
+        VitaminX::Core
+        VitaminX::Containers
+        VitaminX::Text
+        VitaminX::IO
+        VitaminX::Math
+        VitaminX::Async
+        VitaminX::Event
+        VitaminX::Reflect
+        VitaminX::Ecs
+        VitaminX::Physics
+        VitaminX::Platform
+        VitaminX::Rhi
+    PRIVATE
+        VitaminX::ProjectOptions
+)
+
+if (VX_HAS_VULKAN)
+    set(_vx_engine_backend_src src/backend_vulkan.cpp)
+    target_link_libraries(vx_engine PRIVATE VitaminX::RhiVulkan)
+else ()
+    set(_vx_engine_backend_src src/backend_stub.cpp)
+endif ()
+
+target_sources(vx_engine
+    PUBLIC
+        FILE_SET CXX_MODULES
+            BASE_DIRS src
+            FILES
+                src/engine.cppm
+                src/components.cppm
+                src/assets.cppm
+                src/loaders.cppm
+                src/scene.cppm
+                src/debug_draw.cppm
+                src/renderer2d.cppm
+                src/renderer.cppm
+                src/application.cppm
+    PRIVATE
+        src/components.cpp
+        src/assets.cpp
+        src/loaders.cpp
+        src/scene.cpp
+        src/debug_draw.cpp
+        src/renderer2d.cpp
+        src/renderer.cpp
+        src/application.cpp
+        ${_vx_engine_backend_src}
+)
