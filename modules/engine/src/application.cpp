@@ -8,6 +8,7 @@ import vx.async;
 import vx.event;
 import vx.ecs;
 import vx.physics;
+import vx.audio;
 import vx.platform;
 import vx.rhi;
 
@@ -115,6 +116,91 @@ void Application::register_builtin_systems() {
                              scene_.update_transforms();
                          })
         .exclusive();
+
+    // 音频空间同步系统：在世界矩阵刷新后同步听者姿态与音频源位置
+    if (config_.enable_audio) {
+        schedule_.add_system(ecs::Stage::PostUpdate, "engine.audio_sync",
+                             [this](ecs::SystemContext& ctx) {
+                                 if (!audio_ || !audio_->is_initialized()) {
+                                     return;
+                                 }
+
+                                 // 1) 优先查找主 AudioListenerComponent，否则回退至主 CameraComponent
+                                 bool found_listener = false;
+                                 math::Mat4 listener_world = math::Mat4::identity();
+                                 ctx.world.view<TransformComponent, AudioListenerComponent>().each(
+                                     [&](const TransformComponent& tf, const AudioListenerComponent& listener) {
+                                         if (!found_listener && listener.primary) {
+                                             listener_world = tf.world_matrix;
+                                             found_listener = true;
+                                         }
+                                     });
+                                 if (!found_listener) {
+                                     ctx.world.view<TransformComponent, CameraComponent>().each(
+                                         [&](const TransformComponent& tf, const CameraComponent& cam) {
+                                             if (!found_listener && cam.primary) {
+                                                 listener_world = tf.world_matrix;
+                                                 found_listener = true;
+                                             }
+                                         });
+                                 }
+                                 if (found_listener) {
+                                     const math::Vec3 pos{
+                                         listener_world.cols[3].x,
+                                         listener_world.cols[3].y,
+                                         listener_world.cols[3].z,
+                                     };
+                                     const math::Vec3 raw_fwd{
+                                         -listener_world.cols[2].x,
+                                         -listener_world.cols[2].y,
+                                         -listener_world.cols[2].z,
+                                     };
+                                     const math::Vec3 raw_up{
+                                         listener_world.cols[1].x,
+                                         listener_world.cols[1].y,
+                                         listener_world.cols[1].z,
+                                     };
+                                     audio_->set_listener({
+                                         .position = pos,
+                                         .forward = math::normalize_safe(raw_fwd, math::Vec3::forward()),
+                                         .up = math::normalize_safe(raw_up, math::Vec3::up()),
+                                     });
+                                 }
+
+                                 // 2) 自动启动 play_on_start 音频源并实时同步空间位置与音量
+                                 ctx.world.view<TransformComponent, AudioSourceComponent>().each(
+                                     [this](const TransformComponent& tf, AudioSourceComponent& src) {
+                                         const math::Vec3 world_pos{
+                                             tf.world_matrix.cols[3].x,
+                                             tf.world_matrix.cols[3].y,
+                                             tf.world_matrix.cols[3].z,
+                                         };
+                                         if (src.play_on_start && !src.started && src.clip.is_valid()) {
+                                             src.active_voice = audio_->play(src.clip, {
+                                                 .bus = src.bus,
+                                                 .volume = src.volume,
+                                                 .pitch = src.pitch,
+                                                 .looping = src.looping,
+                                                 .spatial = src.spatial,
+                                                 .position = world_pos,
+                                                 .min_distance = src.min_distance,
+                                                 .max_distance = src.max_distance,
+                                             });
+                                             src.started = true;
+                                             return;
+                                         }
+                                         if (src.active_voice.is_valid()) {
+                                             if (audio_->is_playing(src.active_voice)) {
+                                                 (void)audio_->set_voice_position(src.active_voice, world_pos);
+                                                 (void)audio_->set_voice_volume(src.active_voice, src.volume);
+                                             } else {
+                                                 src.active_voice = audio::VoiceHandle::invalid();
+                                             }
+                                         }
+                                     });
+                             })
+            .exclusive();
+    }
 }
 
 Status Application::initialize(const EngineConfig& config) {
@@ -192,8 +278,19 @@ Status Application::initialize(const EngineConfig& config) {
             });
     }
 
-    // 6. 重置物理世界并创建资产管理器与场景渲染器
+    // 6. 重置物理世界、音频引擎并创建资产管理器与场景渲染器
     physics_ = std::make_unique<physics::PhysicsWorld>(config_.physics);
+    audio_ = std::make_unique<audio::AudioEngine>();
+    audio::AudioConfig audio_cfg = config_.audio;
+    // 禁用音频或无头模式下使用 Auto 时强制切换至 Null，避免 CI/测试触碰硬件声卡
+    if (!config_.enable_audio ||
+        (config_.headless && audio_cfg.backend == audio::AudioBackend::Auto)) {
+        audio_cfg.backend = audio::AudioBackend::Null;
+    }
+    if (auto st = audio_->initialize(audio_cfg); !st) {
+        shutdown();
+        return st;
+    }
     assets_ = std::make_unique<AssetManager>(*device_, vfs_);
     register_builtin_systems();
 
@@ -203,6 +300,10 @@ Status Application::initialize(const EngineConfig& config) {
     }
 
     timer_ = time::FrameTimer(config_.fixed_time_step);
+    overlay_.set_config(config_.overlay);
+    overlay_.reset();
+    hot_reloader_.set_poll_interval(config_.hot_reload_interval_sec);
+    last_overlay_stats_ = {};
     initialized_ = true;
 
     if (auto st = on_init(); !st) {
@@ -257,9 +358,30 @@ Status Application::step_frame() {
     on_update(dt);
     schedule_.run_frame(scene_.world(), dt, jobs_.get());
 
+    // 资产热重载节流轮询（通过 VFS 内容哈希检测）
+    if (config_.enable_hot_reload) {
+        (void)hot_reloader_.poll_if_due(dt, vfs_, *assets_, &scene_.world().events());
+    }
+
     const math::Vec2u vp_size = window_
                                     ? window_->framebuffer_size()
                                     : math::Vec2u{config_.window_width, config_.window_height};
+
+    // 记录帧耗时并按需绘制内置调试覆盖层（性能/Profiler/反射检查器）
+    overlay_.record_frame_time_ms(static_cast<f32>(dt * 1000.0));
+    if (overlay_.config().show_perf_hud || overlay_.config().show_inspector_hud) {
+        last_overlay_stats_ = overlay_.render(
+            renderer_.renderer2d(),
+            *assets_,
+            vp_size,
+            last_stats_,
+            timer_,
+            time::Profiler::global(),
+            scene_,
+            inspected_entity_,
+            physics_ ? physics_->body_count() : 0,
+            audio_ ? audio_->stats().active_voices : 0);
+    }
 
     auto cmd_res = device_->begin_frame();
     if (!cmd_res) {
@@ -309,12 +431,17 @@ void Application::shutdown() {
     }
 
     resize_conn_.disconnect();
+    hot_reloader_.clear();
+    overlay_.reset();
+    inspected_entity_ = ecs::Entity::invalid();
+    last_overlay_stats_ = {};
 
     if (device_) {
         device_->wait_idle();
         renderer_.shutdown(*device_);
     }
 
+    audio_.reset();
     assets_.reset();
     physics_.reset();
     scene_.clear();

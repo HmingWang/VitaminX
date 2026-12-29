@@ -4,6 +4,7 @@ import vx.math;
 import vx.io;
 import vx.event;
 import vx.physics;
+import vx.audio;
 import vx.rhi;
 import vx.engine;
 import vx.test;
@@ -258,6 +259,62 @@ const test::TestRegistrar kApplicationPhysicsSync{"engine", "application_physics
     test::expect_ge(app.hits, 1u);
     test::expect_ge(y, 0.48f);
     test::expect_le(y, 0.60f);
+    app.shutdown();
+}};
+
+class AudioTestApp final : public Application {
+public:
+    ecs::Entity emitter{ecs::Entity::invalid()};
+
+protected:
+    Status on_init() override {
+        const auto tone = audio().register_clip("tone", vx::audio::make_sine_wave(440.0f, 0.5f, 48000, 0.5f));
+        scene().spawn("listener")
+            .with_position({0.0f, 0.0f, 0.0f})
+            .with<AudioListenerComponent>(AudioListenerComponent{.primary = true});
+        emitter = scene().spawn("right_emitter")
+                      .with_position({4.0f, 0.0f, 0.0f})
+                      .with<AudioSourceComponent>(AudioSourceComponent{
+                          .clip = tone,
+                          .bus = vx::audio::AudioBus::Sfx,
+                          .volume = 0.8f,
+                          .looping = true,
+                          .spatial = true,
+                          .play_on_start = true,
+                          .min_distance = 1.0f,
+                          .max_distance = 20.0f,
+                      })
+                      .entity();
+        return ok();
+    }
+};
+
+const test::TestRegistrar kApplicationAudioSync{"engine", "application_audio_ecs_sync", [] {
+    AudioTestApp app;
+    test::expect_ok(app.initialize({
+        .app_name = "AudioSyncTest",
+        .headless = true,
+        .backend = RendererBackend::Null,
+        .enable_audio = true,
+        .max_frames = 2,
+    }));
+    test::expect_eq(app.audio().active_backend(), vx::audio::AudioBackend::Null);
+    test::expect_ok(app.step_frame());
+
+    const auto& src = app.scene().world().get<AudioSourceComponent>(app.emitter);
+    test::expect_true(src.started);
+    test::expect_true(src.active_voice.is_valid());
+
+    const auto pcm = app.audio().render_offline_frames(512);
+    f64 sum_l = 0.0;
+    f64 sum_r = 0.0;
+    for (usize i = 0; i < 512; ++i) {
+        sum_l += static_cast<f64>(pcm[i * 2]) * static_cast<f64>(pcm[i * 2]);
+        sum_r += static_cast<f64>(pcm[i * 2 + 1]) * static_cast<f64>(pcm[i * 2 + 1]);
+    }
+    const f64 rms_l = std::sqrt(sum_l / 512.0);
+    const f64 rms_r = std::sqrt(sum_r / 512.0);
+    test::expect_true(rms_r > rms_l * 5.0);
     app.shutdown();
 }};
 

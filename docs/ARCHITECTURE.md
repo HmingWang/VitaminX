@@ -39,8 +39,9 @@ flowchart TD
         VK["vx.rhi.vulkan\n（Vulkan 1.4 后端 + MoltenVK + Slang/SPIR-V）"]
     end
 
-    subgraph P10["Phase 10（当前）：轻量物理与碰撞"]
+    subgraph P10["Phase 10–11：物理与空间音频"]
         PHYS["vx.physics\n（SpatialHashGrid、Sphere/Box/Capsule 窄相、刚体求解器、射线拾取）"]
+        AUDIO["vx.audio\n（WAV 编解码、程序化合成、多总线 3D 软混音器、Null/miniaudio/WinMM 后端）"]
     end
 
     subgraph P7["Phase 7–9：通用游戏引擎层"]
@@ -77,7 +78,12 @@ flowchart TD
     ECS --> PHYS
     EVENT --> PHYS
     MATH --> PHYS
+    CORE --> AUDIO
+    CONT --> AUDIO
+    MATH --> AUDIO
+    IO --> AUDIO
     PHYS --> ENGINE
+    AUDIO --> ENGINE
     ECS --> ENGINE
     IO --> ENGINE
     MATH --> ENGINE
@@ -99,8 +105,10 @@ flowchart TD
 | **Phase 7** | `vx.engine` | 通用 3D/2D 引擎层：内置 ECS 组件与反射注册、程序化几何体与 `AssetManager`、`Scene` 层级变换传播与 JSON 序列化、带视锥剔除与 `RenderGraph` 的 `SceneRenderer`、`Application` 主循环框架及 `vx_engine_sandbox` 示例 | 已完成 |
 | **Phase 8** | `vx.rhi` / `vx.rhi.vulkan` / `vx.engine` | 真深度缓冲（`D32_Float`）、纹理与采样器（Staging 上传）、Uniform Buffer 与 `BindGroup`、纯 C++23 TGA/BMP 编解码与 glTF 2.0 加载器 | 已完成 |
 | **Phase 9** | `vx.rhi` / `vx.rhi.vulkan` / `vx.engine` | Cook-Torrance GGX PBR + 多点光源、离屏方向光阴影贴图（3×3 PCF 软阴影）、`DebugDraw` 3D 线框绘制、`Renderer2D` 精灵批渲染与 3-Pass `RenderGraph`（`shadow_map` → `scene_main` → `overlay`） | 已完成 |
-| **Phase 10** | `vx.physics` / `vx.engine` | **纯 C++23 轻量物理与碰撞模块**：`SpatialHashGrid` 宽相、6 组形状窄相（Sphere/Box/Capsule）、迭代冲量与摩擦刚体求解器、触发器/碰撞事件、射线拾取及 `RigidBodyComponent` ECS 自动同步（共 14 套测试） | 已完成（当前） |
-| **Phase 11–13** | 音频 / 工具链 / 实战 Demo | `vx.audio`（SDL3 Audio 3D 空间音效）、调试覆盖层与反射检查器、完整实战 Demo 游戏 | 规划中 |
+| **Phase 10** | `vx.physics` / `vx.engine` | **纯 C++23 轻量物理与碰撞模块**：`SpatialHashGrid` 宽相、6 组形状窄相（Sphere/Box/Capsule）、迭代冲量与摩擦刚体求解器、触发器/碰撞事件、射线拾取及 `RigidBodyComponent` ECS 自动同步 | 已完成 |
+| **Phase 11** | `vx.audio` / `vx.engine` | **纯 C++23 空间音频模块（解耦 SDL3）**：WAV 8/16/24-bit 与 float32 解码、16-bit WAV 编码、程序化正弦/方波/碰撞音效、多总线 3D 软混音器（`tanh` 软限幅）、`Null`/可选 `miniaudio`/Windows 原生 `WinMM` 后端及 `AudioListenerComponent`/`AudioSourceComponent` 自动同步 | 已完成 |
+| **Phase 12** | `vx.engine` 工具链 | **内置工具链层**：跨平台 VFS 内容哈希资产热重载器（`:hot_reload` + `AssetManager` 原位重载与 `BindGroup` 缓存刷新）、`vx.reflect` 实时属性检查/编辑/JSON 导出器（`:inspector`）、纯 C++23 内嵌 `160×60` 防渗色 ASCII `8×8` 位图字体与实时 `Profiler`/检查器 HUD（`:overlay`） | 已完成 |
+| **Phase 13** | 实战 Demo / 基准 | **收官阶段**：完整可玩 3D/2D 实战 Demo 游戏 `vx_arena_game`（*Crystal Arena*，支持 `--null`/`--headless`/`--autoplay`）、核心子系统性能基准套件 `vx_benchmarks`、共享 `vx_engine_shaders` 目标与三平台 CI 冒烟集成（共 **18 项** CTest：16 套单元测试 + 2 项端到端冒烟测试） | 已完成（收官） |
 
 ## 跨平台策略（Windows / macOS / Linux）
 
@@ -109,6 +117,7 @@ flowchart TD
 | **构建与工具链** | CMake 3.30+ / Ninja / MSVC 14.36+（`scripts/build.ps1`） | CMake 3.30+ / Ninja / Homebrew LLVM Clang 18+（`scripts/build.sh`） | CMake 3.30+ / Ninja / Clang 18+（`libc++`）或 GCC 15+（`scripts/build.sh`） |
 | **基础层（`vx.core`–`vx.ecs`）** | 纯 C++23 `import std;`，`_dupenv_s` 隔离在 `platform.cpp` 全局模块片段 | 纯 C++23 `import std;`，Apple Silicon 128 B 缓存行，`~/Library/*` 目录 | 纯 C++23 `import std;`，XDG 配置/缓存目录，`Threads::Threads` |
 | **窗口与输入（Phase 6 `vx.platform`）** | SDL3（隔离在 `.cpp` 实现单元） | SDL3（Cocoa/Metal Surface） | SDL3（Wayland/X11） |
+| **空间音频（Phase 11 `vx.audio`）** | 纯 C++23 软混音器 + `WinMM` 原生回退 / 可选 `miniaudio` | 纯 C++23 软混音器 + 可选 `miniaudio`（CoreAudio）/ `Null` | 纯 C++23 软混音器 + 可选 `miniaudio`（PipeWire/ALSA）/ `Null` |
 | **图形与着色器（Phase 6 `vx.rhi.vulkan`）** | Vulkan 1.4 + Slang → SPIR-V | Vulkan（MoltenVK/Metal）+ Slang → SPIR-V/MSL | Vulkan 1.4 + Slang → SPIR-V |
 | **CI 矩阵** | `windows-latest`（`msvc-debug`, `msvc-release`） | `macos-latest`（`macos-clang-debug`, `macos-clang-release`） | `ubuntu-latest`（`linux-clang-debug`, `linux-clang-release`） |
 

@@ -155,6 +155,21 @@ target_link_libraries(vx_physics_tests
 
 add_test(NAME vx_physics_tests COMMAND vx_physics_tests)
 
+add_executable(vx_audio_tests
+    audio/main.cpp
+    audio/test_clip_and_wav.cpp
+    audio/test_mixer_and_engine.cpp
+)
+
+target_link_libraries(vx_audio_tests
+    PRIVATE
+        VitaminX::Test
+        VitaminX::Audio
+        VitaminX::ProjectOptions
+)
+
+add_test(NAME vx_audio_tests COMMAND vx_audio_tests)
+
 add_executable(vx_platform_tests
     platform/main.cpp
     platform/test_platform_window.cpp
@@ -229,3 +244,18 @@ target_link_libraries(vx_engine_tests
 )
 
 add_test(NAME vx_engine_tests COMMAND vx_engine_tests)
+
+add_executable(vx_tools_tests
+    tools/main.cpp
+    tools/test_inspector_and_hot_reload.cpp
+    tools/test_overlay.cpp
+)
+
+target_link_libraries(vx_tools_tests
+    PRIVATE
+        VitaminX::Test
+        VitaminX::Engine
+        VitaminX::ProjectOptions
+)
+
+add_test(NAME vx_tools_tests COMMAND vx_tools_tests)

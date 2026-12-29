@@ -10,6 +10,7 @@ namespace vx::engine {
 void Renderer2D::begin(const math::Mat4& view_proj) noexcept {
     view_proj_ = view_proj;
     clear();
+    begun_ = true;
 }
 
 void Renderer2D::draw_sprite(const SpriteDrawDesc& desc) {
@@ -32,6 +33,7 @@ void Renderer2D::clear() noexcept {
     indices_.clear();
     batches_.clear();
     stats_ = {};
+    begun_ = false;
 }
 
 void Renderer2D::end() {
@@ -44,21 +46,27 @@ void Renderer2D::end() {
         return;
     }
 
-    // 稳定按 (layer, texture) 排序，最大化相邻同纹理精灵合并批次
+    // 稳定按 (layer, texture, nearest_filter) 排序，最大化相邻同纹理同采样器精灵合并批次
     std::stable_sort(sprites_.begin(), sprites_.end(), [](const SpriteDrawDesc& a, const SpriteDrawDesc& b) {
         if (a.layer != b.layer) {
             return a.layer < b.layer;
         }
-        return a.texture.raw() < b.texture.raw();
+        if (a.texture.raw() != b.texture.raw()) {
+            return a.texture.raw() < b.texture.raw();
+        }
+        return a.nearest_filter < b.nearest_filter;
     });
 
     vertices_.reserve(sprites_.size() * 4u);
     indices_.reserve(sprites_.size() * 6u);
 
     for (const auto& sp : sprites_) {
-        if (batches_.empty() || batches_.back().texture != sp.texture) {
+        if (batches_.empty() ||
+            batches_.back().texture != sp.texture ||
+            batches_.back().nearest_filter != sp.nearest_filter) {
             batches_.push_back(Batch{
                 .texture = sp.texture,
+                .nearest_filter = sp.nearest_filter,
                 .index_offset = static_cast<u32>(indices_.size()),
                 .index_count = 0,
             });
@@ -152,7 +160,8 @@ Status Renderer2D::initialize(
 Result<rhi::BindGroupHandle> Renderer2D::get_or_create_bind_group(
     rhi::IDevice& device,
     AssetManager& assets,
-    TextureAssetHandle tex_handle) {
+    TextureAssetHandle tex_handle,
+    bool nearest_filter) {
     TextureAssetHandle resolved = tex_handle;
     if (!resolved.is_valid() || !assets.get_texture(resolved)) {
         auto white = assets.white_texture();
@@ -162,15 +171,24 @@ Result<rhi::BindGroupHandle> Renderer2D::get_or_create_bind_group(
         resolved = *white;
     }
 
-    if (const auto it = bind_group_cache_.find(resolved.raw()); it != bind_group_cache_.end()) {
-        return it->second;
-    }
-
     const GpuTexture* gpu_tex = assets.get_texture(resolved);
     if (!gpu_tex) {
         return err(ErrorCode::NotFound, "Renderer2D 无法解析纹理资产");
     }
-    auto smp = assets.default_sampler();
+
+    const BindGroupKey key{resolved.raw(), nearest_filter};
+    if (auto it = bind_group_cache_.find(key); it != bind_group_cache_.end()) {
+        if (it->second.rhi_texture == gpu_tex->texture && it->second.group.is_valid()) {
+            return it->second.group;
+        }
+        // 热重载更换了底层纹理句柄时销毁旧 BindGroup 并重建
+        if (it->second.group.is_valid()) {
+            device.destroy_bind_group(it->second.group);
+        }
+        bind_group_cache_.erase(it);
+    }
+
+    auto smp = nearest_filter ? assets.nearest_sampler() : assets.default_sampler();
     if (!smp) {
         return std::unexpected(smp.error());
     }
@@ -184,12 +202,12 @@ Result<rhi::BindGroupHandle> Renderer2D::get_or_create_bind_group(
                 .sampler = *smp,
             },
         },
-        .debug_name = "engine_sprite2d_bg",
+        .debug_name = nearest_filter ? "engine_sprite2d_nearest_bg" : "engine_sprite2d_bg",
     });
     if (!bg) {
         return std::unexpected(bg.error());
     }
-    bind_group_cache_.emplace(resolved.raw(), *bg);
+    bind_group_cache_.emplace(key, CachedBindGroup{gpu_tex->texture, *bg});
     return *bg;
 }
 
@@ -198,13 +216,21 @@ void Renderer2D::flush(rhi::IDevice& device, AssetManager& assets, rhi::ICommand
         return;
     }
 
+    const usize slot = frame_slot_;
+    frame_slot_ = (frame_slot_ + 1) % kFrameSlots;
+    auto& vb_handle = vertex_buffers_[slot];
+    auto& ib_handle = index_buffers_[slot];
+    auto& vb_cap = vb_capacity_bytes_[slot];
+    auto& ib_cap = ib_capacity_bytes_[slot];
+
     const auto vb_bytes = std::as_bytes(std::span{vertices_});
-    if (!vertex_buffer_.is_valid() || vb_bytes.size() > vb_capacity_bytes_) {
-        if (vertex_buffer_.is_valid()) {
-            device.destroy_buffer(vertex_buffer_);
-            vertex_buffer_ = rhi::BufferHandle::invalid();
+    if (!vb_handle.is_valid() || vb_bytes.size() > vb_cap) {
+        if (vb_handle.is_valid()) {
+            device.wait_idle();
+            device.destroy_buffer(vb_handle);
+            vb_handle = rhi::BufferHandle::invalid();
         }
-        const usize new_cap = std::max<usize>(vb_bytes.size(), kib(16));
+        const usize new_cap = std::max<usize>(vb_bytes.size(), kib(32));
         auto vb = device.create_buffer({
             .size = new_cap,
             .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Vertex},
@@ -214,17 +240,18 @@ void Renderer2D::flush(rhi::IDevice& device, AssetManager& assets, rhi::ICommand
         if (!vb) {
             return;
         }
-        vertex_buffer_ = *vb;
-        vb_capacity_bytes_ = new_cap;
+        vb_handle = *vb;
+        vb_cap = new_cap;
     }
 
     const auto ib_bytes = std::as_bytes(std::span{indices_});
-    if (!index_buffer_.is_valid() || ib_bytes.size() > ib_capacity_bytes_) {
-        if (index_buffer_.is_valid()) {
-            device.destroy_buffer(index_buffer_);
-            index_buffer_ = rhi::BufferHandle::invalid();
+    if (!ib_handle.is_valid() || ib_bytes.size() > ib_cap) {
+        if (ib_handle.is_valid()) {
+            device.wait_idle();
+            device.destroy_buffer(ib_handle);
+            ib_handle = rhi::BufferHandle::invalid();
         }
-        const usize new_cap = std::max<usize>(ib_bytes.size(), kib(8));
+        const usize new_cap = std::max<usize>(ib_bytes.size(), kib(16));
         auto ib = device.create_buffer({
             .size = new_cap,
             .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Index},
@@ -234,22 +261,22 @@ void Renderer2D::flush(rhi::IDevice& device, AssetManager& assets, rhi::ICommand
         if (!ib) {
             return;
         }
-        index_buffer_ = *ib;
-        ib_capacity_bytes_ = new_cap;
+        ib_handle = *ib;
+        ib_cap = new_cap;
     }
 
-    if (!device.write_buffer(vertex_buffer_, vb_bytes, 0) ||
-        !device.write_buffer(index_buffer_, ib_bytes, 0)) {
+    if (!device.write_buffer(vb_handle, vb_bytes, 0) ||
+        !device.write_buffer(ib_handle, ib_bytes, 0)) {
         return;
     }
 
     cmd->bind_pipeline(pipeline_);
-    cmd->bind_vertex_buffer(0, vertex_buffer_, 0);
-    cmd->bind_index_buffer(index_buffer_, 0, false);
+    cmd->bind_vertex_buffer(0, vb_handle, 0);
+    cmd->bind_index_buffer(ib_handle, 0, false);
     cmd->push_constants(pipeline_, std::as_bytes(std::span{&view_proj_, 1}), 0);
 
     for (const auto& batch : batches_) {
-        auto bg = get_or_create_bind_group(device, assets, batch.texture);
+        auto bg = get_or_create_bind_group(device, assets, batch.texture, batch.nearest_filter);
         if (!bg) {
             continue;
         }
@@ -259,24 +286,27 @@ void Renderer2D::flush(rhi::IDevice& device, AssetManager& assets, rhi::ICommand
 }
 
 void Renderer2D::shutdown(rhi::IDevice& device) {
-    for (const auto& [key, bg] : bind_group_cache_) {
+    for (const auto& [key, entry] : bind_group_cache_) {
         (void)key;
-        if (bg.is_valid()) {
-            device.destroy_bind_group(bg);
+        if (entry.group.is_valid()) {
+            device.destroy_bind_group(entry.group);
         }
     }
     bind_group_cache_.clear();
 
-    if (index_buffer_.is_valid()) {
-        device.destroy_buffer(index_buffer_);
-        index_buffer_ = rhi::BufferHandle::invalid();
-        ib_capacity_bytes_ = 0;
+    for (usize i = 0; i < kFrameSlots; ++i) {
+        if (index_buffers_[i].is_valid()) {
+            device.destroy_buffer(index_buffers_[i]);
+            index_buffers_[i] = rhi::BufferHandle::invalid();
+            ib_capacity_bytes_[i] = 0;
+        }
+        if (vertex_buffers_[i].is_valid()) {
+            device.destroy_buffer(vertex_buffers_[i]);
+            vertex_buffers_[i] = rhi::BufferHandle::invalid();
+            vb_capacity_bytes_[i] = 0;
+        }
     }
-    if (vertex_buffer_.is_valid()) {
-        device.destroy_buffer(vertex_buffer_);
-        vertex_buffer_ = rhi::BufferHandle::invalid();
-        vb_capacity_bytes_ = 0;
-    }
+    frame_slot_ = 0;
     if (pipeline_.is_valid()) {
         device.destroy_pipeline(pipeline_);
         pipeline_ = rhi::PipelineHandle::invalid();

@@ -133,6 +133,11 @@ public:
         math::Vec2u viewport_size);
 
 private:
+    struct CachedBindGroup {
+        rhi::TextureHandle rhi_texture{rhi::TextureHandle::invalid()};
+        rhi::BindGroupHandle group{rhi::BindGroupHandle::invalid()};
+    };
+
     Result<rhi::BindGroupHandle> get_or_create_bind_group(
         rhi::IDevice& device,
         AssetManager& assets,
@@ -144,7 +149,7 @@ private:
     rhi::SamplerHandle shadow_sampler_{rhi::SamplerHandle::invalid()};
     rhi::PipelineHandle shadow_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle pipeline_{rhi::PipelineHandle::invalid()};
-    std::unordered_map<u64, rhi::BindGroupHandle> bind_group_cache_{};
+    std::unordered_map<u64, CachedBindGroup> bind_group_cache_{};
 
     DebugDraw debug_draw_{};
     Renderer2D renderer2d_{};

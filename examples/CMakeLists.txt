@@ -67,8 +67,8 @@ if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
     endif ()
 endif ()
 
-# Phase 7: 通用引擎 3D 沙盒示例（始终构建；存在 Vulkan+glslc 时自动编译 3D 着色器）
-set(_engine_sandbox_sources engine_sandbox/main.cpp)
+# Phase 7–13: 通用引擎着色器共享构建目标（供 vx_engine_sandbox 与 vx_arena_game 复用）
+set(_eng_spv_files "")
 if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
     set(_eng_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/engine_sandbox_shaders")
     file(MAKE_DIRECTORY "${_eng_shader_dir}")
@@ -92,25 +92,25 @@ if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
             COMMENT "正在编译着色器 ${_sh} -> SPIR-V"
             VERBATIM
         )
-        list(APPEND _engine_sandbox_sources "${_sh_spv}")
+        list(APPEND _eng_spv_files "${_sh_spv}")
     endforeach ()
+    add_custom_target(vx_engine_shaders DEPENDS ${_eng_spv_files})
 endif ()
 
-add_executable(vx_engine_sandbox ${_engine_sandbox_sources})
-
+# Phase 7: 通用引擎 3D 沙盒示例
+add_executable(vx_engine_sandbox engine_sandbox/main.cpp)
 target_link_libraries(vx_engine_sandbox
     PRIVATE
         VitaminX::Engine
         VitaminX::ProjectOptions
 )
-
-if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
+if (TARGET vx_engine_shaders)
+    add_dependencies(vx_engine_sandbox vx_engine_shaders)
     target_compile_definitions(vx_engine_sandbox
         PRIVATE
             VX_ENGINE_SHADER_DIR="${_eng_shader_dir}"
     )
 endif ()
-
 if (WIN32 AND VX_HAS_SDL3)
     add_custom_command(TARGET vx_engine_sandbox POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -118,4 +118,40 @@ if (WIN32 AND VX_HAS_SDL3)
             $<TARGET_FILE_DIR:vx_engine_sandbox>
         COMMAND_EXPAND_LISTS
     )
+endif ()
+
+# Phase 13: 完整可玩 3D/2D 实战 Demo 游戏（Crystal Arena）
+add_executable(vx_arena_game arena_game/main.cpp)
+target_link_libraries(vx_arena_game
+    PRIVATE
+        VitaminX::Engine
+        VitaminX::ProjectOptions
+)
+if (TARGET vx_engine_shaders)
+    add_dependencies(vx_arena_game vx_engine_shaders)
+    target_compile_definitions(vx_arena_game
+        PRIVATE
+            VX_ENGINE_SHADER_DIR="${_eng_shader_dir}"
+    )
+endif ()
+if (WIN32 AND VX_HAS_SDL3)
+    add_custom_command(TARGET vx_arena_game POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:vx_arena_game>
+            $<TARGET_FILE_DIR:vx_arena_game>
+        COMMAND_EXPAND_LISTS
+    )
+endif ()
+
+# Phase 13: 核心子系统性能基准测试套件
+add_executable(vx_benchmarks benchmarks/main.cpp)
+target_link_libraries(vx_benchmarks
+    PRIVATE
+        VitaminX::Engine
+        VitaminX::ProjectOptions
+)
+
+if (VX_BUILD_TESTS AND BUILD_TESTING)
+    add_test(NAME vx_arena_game_smoke COMMAND vx_arena_game --null --autoplay --frames=180)
+    add_test(NAME vx_benchmarks_smoke COMMAND vx_benchmarks --quick)
 endif ()

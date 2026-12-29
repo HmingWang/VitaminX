@@ -23,12 +23,16 @@ import vx.async;
 import vx.event;
 import vx.ecs;
 import vx.physics;
+import vx.audio;
 import vx.platform;
 import vx.rhi;
 import :components;
 import :assets;
 import :scene;
 import :renderer;
+import :hot_reload;
+import :inspector;
+import :overlay;
 
 namespace vx::engine::detail {
 
@@ -68,6 +72,11 @@ struct EngineConfig {
     u32 job_threads{0};
     bool enable_physics{true};
     physics::PhysicsWorldConfig physics{};
+    bool enable_audio{true};
+    audio::AudioConfig audio{};
+    bool enable_hot_reload{true};
+    f64 hot_reload_interval_sec{0.25};
+    OverlayConfig overlay{};
     u64 max_frames{0}; // 0 表示持续运行直到退出请求或关闭窗口
     SceneRendererConfig renderer{};
 };
@@ -106,7 +115,16 @@ public:
     ecs::Schedule& schedule() noexcept { return schedule_; }
     physics::PhysicsWorld& physics() noexcept { return *physics_; }
     const physics::PhysicsWorld& physics() const noexcept { return *physics_; }
+    audio::AudioEngine& audio() noexcept { return *audio_; }
+    const audio::AudioEngine& audio() const noexcept { return *audio_; }
     SceneRenderer& renderer() noexcept { return renderer_; }
+    AssetHotReloader& hot_reloader() noexcept { return hot_reloader_; }
+    const AssetHotReloader& hot_reloader() const noexcept { return hot_reloader_; }
+    DebugOverlay& overlay() noexcept { return overlay_; }
+    const DebugOverlay& overlay() const noexcept { return overlay_; }
+    void set_inspected_entity(ecs::Entity entity) noexcept { inspected_entity_ = entity; }
+    ecs::Entity inspected_entity() const noexcept { return inspected_entity_; }
+    const OverlayStats& last_overlay_stats() const noexcept { return last_overlay_stats_; }
     time::FrameTimer& timer() noexcept { return timer_; }
     const RenderStats& last_render_stats() const noexcept { return last_stats_; }
     u64 frame_index() const noexcept { return frame_index_; }
@@ -136,7 +154,12 @@ private:
     Scene scene_{};
     ecs::Schedule schedule_{};
     std::unique_ptr<physics::PhysicsWorld> physics_{};
+    std::unique_ptr<audio::AudioEngine> audio_{};
     SceneRenderer renderer_{};
+    AssetHotReloader hot_reloader_{};
+    DebugOverlay overlay_{};
+    ecs::Entity inspected_entity_{ecs::Entity::invalid()};
+    OverlayStats last_overlay_stats_{};
     time::FrameTimer timer_{1.0 / 60.0};
     event::ScopedConnection resize_conn_{};
     RenderStats last_stats_{};

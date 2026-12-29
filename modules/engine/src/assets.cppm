@@ -84,6 +84,8 @@ public:
     Result<MeshHandle> create_mesh(std::string name, const MeshData& data);
     Result<MeshHandle> get_or_create_mesh(std::string name, const MeshData& data);
     Result<MeshHandle> load_gltf_mesh(std::string_view virtual_path);
+    // 原位热重载 glTF 网格（保留既有 MeshHandle，自动等待 GPU 空闲并替换缓冲）
+    Result<MeshHandle> reload_gltf_mesh(std::string_view virtual_path);
     const GpuMesh* get_mesh(MeshHandle handle) const noexcept;
     MeshHandle find_mesh(std::string_view name) const noexcept;
     bool destroy_mesh(MeshHandle handle);
@@ -102,12 +104,15 @@ public:
         std::span<const byte> rgba_pixels,
         rhi::Format format = rhi::Format::R8G8B8A8_Srgb);
     Result<TextureAssetHandle> load_texture(std::string_view virtual_path);
+    // 原位热重载纹理（保留既有 TextureAssetHandle；同尺寸原地上传，变尺寸重建底层纹理）
+    Result<TextureAssetHandle> reload_texture(std::string_view virtual_path);
     const GpuTexture* get_texture(TextureAssetHandle handle) const noexcept;
     TextureAssetHandle find_texture(std::string_view name) const noexcept;
     bool destroy_texture(TextureAssetHandle handle);
 
-    // 延迟创建的默认线性重复采样器与 1x1 白色兜底纹理
+    // 延迟创建的默认线性重复采样器、像素最近邻采样器与 1x1 白色兜底纹理
     Result<rhi::SamplerHandle> default_sampler();
+    Result<rhi::SamplerHandle> nearest_sampler();
     Result<TextureAssetHandle> white_texture();
 
     // 从 VFS 读取并校验 SPIR-V 字节码（按 4 字节 u32 对齐）
@@ -135,6 +140,7 @@ private:
     std::unordered_map<std::string, TextureAssetHandle> texture_names_{};
     std::unordered_map<std::string, rhi::ShaderHandle> shader_cache_{};
     rhi::SamplerHandle default_sampler_{rhi::SamplerHandle::invalid()};
+    rhi::SamplerHandle nearest_sampler_{rhi::SamplerHandle::invalid()};
     TextureAssetHandle white_texture_{TextureAssetHandle::invalid()};
 };
 

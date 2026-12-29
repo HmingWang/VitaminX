@@ -17,6 +17,7 @@ option(VX_BUILD_EXAMPLES "Build VitaminX example applications" ON)
 option(VX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(VX_ENABLE_SDL3 "启用 SDL3 跨平台窗口后端" ON)
 option(VX_ENABLE_VULKAN "启用 Vulkan C++ (Vulkan-Hpp) 后端" ON)
+option(VX_ENABLE_MINIAUDIO "启用 miniaudio 跨平台音频输出后端（可选单头文件）" ON)
 
 find_package(Threads REQUIRED)
 
@@ -80,9 +81,26 @@ if (VX_ENABLE_VULKAN)
     endif ()
 endif ()
 
+# 可选探测 miniaudio 单头文件（放入 third_party/miniaudio/miniaudio.h 即可自动启用）
+set(VX_HAS_MINIAUDIO OFF)
+if (VX_ENABLE_MINIAUDIO)
+    find_path(VX_MINIAUDIO_INCLUDE_DIR
+        NAMES miniaudio.h
+        PATHS
+            "${CMAKE_SOURCE_DIR}/third_party/miniaudio"
+            "${CMAKE_SOURCE_DIR}/third_party"
+    )
+    if (VX_MINIAUDIO_INCLUDE_DIR)
+        set(VX_HAS_MINIAUDIO ON)
+        message(STATUS "VitaminX: 已找到 miniaudio (${VX_MINIAUDIO_INCLUDE_DIR})")
+    else ()
+        message(STATUS "VitaminX: 未找到 miniaudio.h（放入 third_party/miniaudio/miniaudio.h 即可自动启用）")
+    endif ()
+endif ()
+
 message(STATUS "VitaminX ${PROJECT_VERSION} | OS=${CMAKE_SYSTEM_NAME} (${CMAKE_SYSTEM_PROCESSOR}) | "
                "CXX=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} | "
-               "import_std=[${CMAKE_CXX_COMPILER_IMPORT_STD}] | SDL3=${VX_HAS_SDL3} | Vulkan=${VX_HAS_VULKAN}")
+               "import_std=[${CMAKE_CXX_COMPILER_IMPORT_STD}] | SDL3=${VX_HAS_SDL3} | Vulkan=${VX_HAS_VULKAN} | Miniaudio=${VX_HAS_MINIAUDIO}")
 
 # 仅作用于项目自身的编译选项；切勿使用全局 add_compile_options()，
 # 以免 CMake 自动生成的 `__cmake_cxx23` 目标（编译 `std.ixx`）被注入警告选项。
@@ -126,6 +144,7 @@ add_subdirectory(modules/event)
 add_subdirectory(modules/reflect)
 add_subdirectory(modules/ecs)
 add_subdirectory(modules/physics)
+add_subdirectory(modules/audio)
 add_subdirectory(modules/platform)
 add_subdirectory(modules/rhi)
 if (VX_HAS_VULKAN)

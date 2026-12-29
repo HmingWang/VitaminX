@@ -45,6 +45,7 @@ struct SpriteDrawDesc {
     math::Color tint{math::Color::white()};
     TextureAssetHandle texture{TextureAssetHandle::invalid()};
     i32 layer{0};
+    bool nearest_filter{false}; // 位图字体与像素风精灵启用最近邻采样
 };
 
 // 精灵合批统计
@@ -60,6 +61,14 @@ class Renderer2D : public NonMovable {
 public:
     Renderer2D() = default;
 
+    // 生成 Vulkan 屏幕空间正交投影：(0, 0) 位于左上角，(width, height) 位于右下角，保证 2D UI 与文字正立
+    static math::Mat4 screen_projection(f32 width, f32 height) noexcept {
+        return math::Mat4::ortho_rh_zo(
+            0.0f, std::max(width, 1.0f),
+            0.0f, std::max(height, 1.0f),
+            -1.0f, 1.0f);
+    }
+
     void begin(const math::Mat4& view_proj) noexcept;
     void draw_sprite(const SpriteDrawDesc& desc);
     void draw_quad(
@@ -71,6 +80,7 @@ public:
     void end();
 
     const SpriteBatchStats& stats() const noexcept { return stats_; }
+    bool has_begun() const noexcept { return begun_; }
     void clear() noexcept;
 
     Status initialize(
@@ -84,18 +94,40 @@ public:
     bool has_pipeline() const noexcept { return pipeline_.is_valid(); }
 
 private:
+    static constexpr usize kFrameSlots = 2;
+
     struct Batch {
         TextureAssetHandle texture{TextureAssetHandle::invalid()};
+        bool nearest_filter{false};
         u32 index_offset{0};
         u32 index_count{0};
+    };
+
+    struct BindGroupKey {
+        u64 tex_raw{0};
+        bool nearest{false};
+        bool operator==(const BindGroupKey&) const noexcept = default;
+    };
+
+    struct BindGroupKeyHash {
+        usize operator()(const BindGroupKey& k) const noexcept {
+            return static_cast<usize>(k.tex_raw ^ (k.nearest ? 0x9E3779B97F4A7C15ull : 0ull));
+        }
+    };
+
+    struct CachedBindGroup {
+        rhi::TextureHandle rhi_texture{rhi::TextureHandle::invalid()};
+        rhi::BindGroupHandle group{rhi::BindGroupHandle::invalid()};
     };
 
     Result<rhi::BindGroupHandle> get_or_create_bind_group(
         rhi::IDevice& device,
         AssetManager& assets,
-        TextureAssetHandle tex_handle);
+        TextureAssetHandle tex_handle,
+        bool nearest_filter);
 
     math::Mat4 view_proj_{math::Mat4::identity()};
+    bool begun_{false};
     std::vector<SpriteDrawDesc> sprites_{};
     std::vector<SpriteVertex> vertices_{};
     std::vector<u32> indices_{};
@@ -103,11 +135,14 @@ private:
     SpriteBatchStats stats_{};
 
     rhi::PipelineHandle pipeline_{rhi::PipelineHandle::invalid()};
-    rhi::BufferHandle vertex_buffer_{rhi::BufferHandle::invalid()};
-    rhi::BufferHandle index_buffer_{rhi::BufferHandle::invalid()};
-    usize vb_capacity_bytes_{0};
-    usize ib_capacity_bytes_{0};
-    std::unordered_map<u64, rhi::BindGroupHandle> bind_group_cache_{};
+    std::array<rhi::BufferHandle, kFrameSlots> vertex_buffers_{
+        rhi::BufferHandle::invalid(), rhi::BufferHandle::invalid()};
+    std::array<rhi::BufferHandle, kFrameSlots> index_buffers_{
+        rhi::BufferHandle::invalid(), rhi::BufferHandle::invalid()};
+    std::array<usize, kFrameSlots> vb_capacity_bytes_{0, 0};
+    std::array<usize, kFrameSlots> ib_capacity_bytes_{0, 0};
+    usize frame_slot_{0};
+    std::unordered_map<BindGroupKey, CachedBindGroup, BindGroupKeyHash> bind_group_cache_{};
 };
 
 } // namespace vx::engine

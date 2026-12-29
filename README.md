@@ -2,7 +2,7 @@
 
 一个从零打造的模块化 **C++23（`import std;`）** 瑞士军刀工具库。基础层保持零第三方依赖，面向 **Windows / macOS / Linux** 跨平台设计，最终目标是一个现代通用 3D/2D 游戏引擎（Vulkan 优先的 RHI 抽象、ECS 与工作窃取 `JobSystem` 驱动）。
 
-## 模块特性（Phase 1 – Phase 10）
+## 模块特性（Phase 1 – Phase 13）
 
 - **`vx.core`**（纯 C++23 模块，零导出宏）：
   - `:types` — 定宽标量别名、字节单位辅助函数、`NonCopyable` / `NonMovable`、带代际校验的强类型 `Handle<Tag>`、类型安全位标志 `Flags<Enum>`、`ScopeExit`、`Overloaded`、编译期 FNV-1a 与 `StringHash` / `_h32` / `_h64` 字面量。
@@ -32,6 +32,10 @@
   - `:broadphase` — `SpatialHashGrid` 三维空间哈希宽相加速（自动隔离超大包围盒并去重输出）。
   - `:narrowphase` — 全部 6 组对称形状窄相碰撞检测与精确射线求交（Sphere/Box/Capsule）。
   - `:world` — `PhysicsWorld`（半隐式欧拉积分、迭代冲量与库仑摩擦求解器、Baumgarte 位置修正、`EventBus` 碰撞进入/持续/退出事件与射线/AABB 查询）。
+- **`vx.audio`**（纯 C++23 空间音频模块，与 SDL3 完全解耦）：
+  - `:clip` — `AudioClip`、`AudioClipHandle`、纯 C++23 WAV 编解码器（支持 PCM 8/16/24-bit 与 IEEE float 32-bit 解码、标准 16-bit PCM 编码）与程序化波形/碰撞音效生成器（`make_sine_wave` / `make_square_wave` / `make_impact_sfx`）。
+  - `:mixer` — 线程安全 `SoftwareMixer`（Master/SFX/Music 三总线增益与静音、`SlotMap` 音色池、线性插值重采样、循环与暂停、基于听者右向量的等功率 3D 声像、距离平方衰减与 `tanh` 软限幅）。
+  - `:engine` — `IAudioOutput` 与 `AudioEngine`（VFS `load_wav` 缓存、离线渲染 `render_offline_frames`；内置 `Null` 后端、Windows 原生 `WinMM` 零依赖回退后端，将官方单头文件放入 `third_party/miniaudio/miniaudio.h` 即可在 Windows/macOS/Linux 自动启用 `miniaudio` 后端）。
 - **`vx.platform`**（跨平台窗口与输入）：
   - `:input`（帧级边缘检测 `InputState` 与键鼠/窗口事件）、`:window`（抽象 `IWindow`、无头后端与隔离在 `.cpp` 实现单元内的 SDL3 后端）。
 - **`vx.rhi` & `vx.rhi.vulkan`**（渲染硬件抽象与纯 C++ Vulkan-Hpp 后端）：
@@ -46,10 +50,16 @@
   - `:debug_draw` — `DebugDraw` 3D 线框调试绘制器（线段/射线/AABB/坐标轴/网格/球体/视锥体）。
   - `:renderer2d` — `Renderer2D` 2D 精灵批渲染器（按 `(layer, texture)` 自动排序合批、旋转/锚点/UV 图集与 Alpha 混合）。
   - `:renderer` — `SceneRenderer`（320 B 场景 UBO、Cook-Torrance PBR + 多点光源、离屏 `D32_Float` 方向光阴影贴图 + 3×3 PCF 软阴影、3-Pass `RenderGraph`：`shadow_map` → `scene_main` → `overlay`）。
+  - `:hot_reload` — `AssetHotReloader`（基于 FNV-1a 内容哈希的跨平台 VFS 热重载监听，支持纹理/glTF 原位重载、自动刷新 `BindGroup` 缓存及自定义回调）。
+  - `:inspector` — `ReflectInspector`（基于 `vx.reflect` 的组件/实体属性快照、字符串实时编辑及 JSON 导出）。
+  - `:overlay` — `DebugOverlay`（内置 `160×60` 防渗色 ASCII `8×8` 位图字体图集，复用 `Renderer2D` 绘制实时性能/Profiler HUD 与反射属性检查器面板）。
   - `:application` — `Application` 主循环与子系统生命周期框架（统一整合 `JobSystem` / VFS / 窗口 / RHI / `Scene` / `Schedule` / `SceneRenderer` / `FrameTimer`，Vulkan 后端按构建选项自动桥接或回退 Null）。
   - 示例：`examples/engine_sandbox/`（带 PBR 金属/粗糙度材质、动态公转点光源、阴影贴图、棋盘格纹理、地面调试网格/坐标轴与 2D HUD 徽标精灵的 3D 沙盒场景，支持 `--headless`、`--null`、`--frames=<N>` 与 WASD/方向键移动相机）。
 - **`vx.test`**（零宏单元测试框架）：
-  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **14 套** CTest 测试）。
+  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **18 项** CTest：16 套单元测试 + `vx_arena_game_smoke` + `vx_benchmarks_smoke`）。
+- **实战 Demo 游戏与基准套件（Phase 13）**：
+  - `examples/arena_game/`（`vx_arena_game`，*Crystal Arena*）：串联 PBR/阴影/多点光源、`vx.physics` 刚体/触发器/射线接地检测、`vx.audio` 3D 空间音效、`DebugDraw`、`Renderer2D` 游戏 HUD 与 `DebugOverlay` 实时调试面板；支持 `WASD`/方向键移动、`Space` 跳跃、`R` 重开、`F1`/`F2`/`Tab` 调试面板，以及 `--null`/`--headless`/`--autoplay`/`--frames=<N>` 无头自动验证。
+  - `examples/benchmarks/`（`vx_benchmarks`）：零外部依赖测量内存分配器、`SlotMap`、视锥剔除、`JobSystem`、ECS 遍历、物理步进与 3D 软混音器实时倍率（支持 `--quick`）。
 
 完整的 7 阶段路线图与模块依赖图请见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
@@ -76,6 +86,33 @@ pwsh -NoProfile -File scripts/build.ps1 -Preset msvc-release -Test -RunDemo
 bash scripts/build.sh --test --run-demo
 bash scripts/build.sh --preset linux-gcc-release --test --run-demo
 ```
+
+### 运行可玩 Demo 游戏与基准测试
+
+```powershell
+# 完整可玩 3D/2D Demo 游戏（WASD/方向键移动、Space 跳跃、R 重开、F1/F2/Tab 调试面板）
+.\build\msvc-release\examples\vx_arena_game.exe
+
+# 无头/自动游玩验证
+.\build\msvc-release\examples\vx_arena_game.exe --headless --autoplay --frames=120
+
+# 核心性能基准套件
+.\build\msvc-release\examples\vx_benchmarks.exe
+```
+
+### 核心性能基准实测（Windows / MSVC Release）
+
+| 基准项 | 总耗时 | 吞吐 / 指标 |
+|---|---:|---|
+| `LinearAllocator::allocate(32B)` | 9.43 ms | 4.72 ns/op（212.0 M/s） |
+| `PoolAllocator::alloc+free(64B)` | 13.86 ms | 6.93 ns/op（144.3 M/s） |
+| `SlotMap (insert+get+iter)` | 3.57 ms | 168.15 M ops/s |
+| `Frustum::intersects + Mat4*Mat4` | 12.51 ms | 79.94 M checks/s |
+| `JobSystem::parallel_for` | 0.49 ms | 4095.00 M items/s |
+| `ECS view::each (10000 ents x 100)` | 2.71 ms | 0.027 ms/frame |
+| `ECS parallel_each (10000 ents x 100)` | 7.36 ms | 0.074 ms/frame |
+| `PhysicsWorld::step+ray (120 bodies)` | 8.49 ms | 0.071 ms/step |
+| `SoftwareMixer (16x3D voices, 48kHz)` | 22.44 ms | 190.1x realtime |
 
 ## 快速示例
 

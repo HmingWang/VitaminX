@@ -7,7 +7,8 @@
 //   MeshAssetTag/MeshHandle, TextureAssetTag/TextureAssetHandle, ShaderAssetTag/ShaderAssetHandle
 //   NameComponent, TransformComponent, HierarchyComponent
 //   ProjectionType, CameraComponent, MaterialParams, MeshRendererComponent
-//   PointLightComponent, RigidBodyComponent, VelocityComponent, BoundsComponent
+//   PointLightComponent, RigidBodyComponent, AudioListenerComponent, AudioSourceComponent
+//   VelocityComponent, BoundsComponent
 //   register_builtin_components(registry)
 // 用法：
 //   import vx.engine;
@@ -23,6 +24,7 @@ import vx.math;
 import vx.reflect;
 import vx.ecs;
 import vx.physics;
+import vx.audio;
 
 export namespace vx::engine {
 
@@ -130,6 +132,26 @@ struct RigidBodyComponent {
     u32 layer_mask{0xFFFFFFFFu};
     bool is_trigger{false};
     physics::BodyHandle handle{physics::BodyHandle::invalid()};
+};
+
+// 3D 音频听者组件（优先使用主听者同步世界位姿，未挂载时回退至主相机）
+struct AudioListenerComponent {
+    bool primary{true};
+};
+
+// 3D/2D 音频源组件（由 Application 在 PostUpdate 阶段自动同步空间位置与音量）
+struct AudioSourceComponent {
+    audio::AudioClipHandle clip{audio::AudioClipHandle::invalid()};
+    audio::AudioBus bus{audio::AudioBus::Sfx};
+    f32 volume{1.0f};
+    f32 pitch{1.0f};
+    bool looping{false};
+    bool spatial{true};
+    bool play_on_start{false};
+    f32 min_distance{1.0f};
+    f32 max_distance{25.0f};
+    bool started{false};
+    audio::VoiceHandle active_voice{audio::VoiceHandle::invalid()};
 };
 
 // 刚体运动学速度组件（供内置 FixedUpdate 积分系统使用）

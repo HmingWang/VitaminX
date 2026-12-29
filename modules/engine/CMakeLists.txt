@@ -13,6 +13,7 @@ target_link_libraries(vx_engine
         VitaminX::Reflect
         VitaminX::Ecs
         VitaminX::Physics
+        VitaminX::Audio
         VitaminX::Platform
         VitaminX::Rhi
     PRIVATE
@@ -39,6 +40,9 @@ target_sources(vx_engine
                 src/debug_draw.cppm
                 src/renderer2d.cppm
                 src/renderer.cppm
+                src/hot_reload.cppm
+                src/inspector.cppm
+                src/overlay.cppm
                 src/application.cppm
     PRIVATE
         src/components.cpp
@@ -48,6 +52,9 @@ target_sources(vx_engine
         src/debug_draw.cpp
         src/renderer2d.cpp
         src/renderer.cpp
+        src/hot_reload.cpp
+        src/inspector.cpp
+        src/overlay.cpp
         src/application.cpp
         ${_vx_engine_backend_src}
 )

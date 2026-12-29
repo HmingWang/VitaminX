@@ -6,6 +6,7 @@ import vx.io;
 import vx.ecs;
 import vx.event;
 import vx.physics;
+import vx.audio;
 import vx.platform;
 import vx.engine;
 
@@ -101,9 +102,22 @@ protected:
             .metallic = 0.15f, .roughness = 0.65f, .ao = 1.0f,
         };
 
+        // 合成确定性碰撞冲击音效（与 SDL3 完全解耦）
+        impact_clip_ = audio().register_clip("impact", vx::audio::make_impact_sfx(0.18f, 48000, 175.0f));
+
         collision_conn_ = scene().world().events().subscribe_scoped<vx::physics::CollisionEnterEvent>(
-            [this](const vx::physics::CollisionEnterEvent&) {
+            [this](const vx::physics::CollisionEnterEvent& e) {
                 ++collision_events_;
+                if (impact_clip_.is_valid()) {
+                    (void)audio().play(impact_clip_, {
+                        .bus = vx::audio::AudioBus::Sfx,
+                        .volume = 0.65f,
+                        .spatial = true,
+                        .position = e.contact.point,
+                        .min_distance = 1.5f,
+                        .max_distance = 25.0f,
+                    });
+                }
             });
 
         // 第 1 层：中心旋转金属立方体
@@ -180,7 +194,19 @@ protected:
                                  .flip_y_for_vulkan = true,
                                  .primary = true,
                              })
+                             .with<vx::engine::AudioListenerComponent>(vx::engine::AudioListenerComponent{.primary = true})
                              .entity();
+
+        // 收集可用 Tab 轮换检视的实体列表并默认选中中心立方体
+        inspectable_entities_ = {
+            center_cube,
+            ball_e,
+            crate_e,
+            scene().find_by_name("warm_light"),
+            camera_entity_,
+        };
+        selected_idx_ = 0;
+        set_inspected_entity(center_cube);
 
         return vx::ok();
     }
@@ -203,8 +229,8 @@ protected:
                             ? window()->framebuffer_size()
                             : vx::math::Vec2u{config().window_width, config().window_height};
         auto& r2d = renderer().renderer2d();
-        r2d.begin(vx::math::Mat4::ortho_rh_zo(
-            0.0f, static_cast<vx::f32>(vp.x), static_cast<vx::f32>(vp.y), 0.0f, -1.0f, 1.0f));
+        r2d.begin(vx::engine::Renderer2D::screen_projection(
+            static_cast<vx::f32>(vp.x), static_cast<vx::f32>(vp.y)));
         r2d.draw_sprite({
             .position = {20.0f, 20.0f},
             .size = {52.0f, 52.0f},
@@ -223,6 +249,16 @@ protected:
         if (input.is_key_pressed(vx::platform::KeyCode::Escape)) {
             request_quit();
             return;
+        }
+        if (input.is_key_pressed(vx::platform::KeyCode::F1)) {
+            overlay().config().show_perf_hud = !overlay().config().show_perf_hud;
+        }
+        if (input.is_key_pressed(vx::platform::KeyCode::F2)) {
+            overlay().config().show_inspector_hud = !overlay().config().show_inspector_hud;
+        }
+        if (input.is_key_pressed(vx::platform::KeyCode::Tab) && !inspectable_entities_.empty()) {
+            selected_idx_ = (selected_idx_ + 1) % inspectable_entities_.size();
+            set_inspected_entity(inspectable_entities_[selected_idx_]);
         }
 
         auto* cam_tf = scene().world().try_get<vx::engine::TransformComponent>(camera_entity_);
@@ -251,19 +287,26 @@ protected:
     void on_shutdown() override {
         const auto& stats = last_render_stats();
         vx::log::CategoryLogger log{"sandbox"};
-        log.info("沙盒结束 | 帧数={} | 可见={} | 阴影Draw={} | 刚体={} | 碰撞事件={} | 调试线={} | 三角形={}",
+        const auto& hud = last_overlay_stats();
+        log.info("沙盒结束 | 帧数={} | 可见={} | 阴影Draw={} | 刚体={} | 碰撞事件={} | 音频后端={} | HUD面板={} | HUD字符={} | 调试线={} | 三角形={}",
                  frame_index(),
                  stats.visible_draw_calls,
                  stats.shadow_draw_calls,
                  physics().body_count(),
                  collision_events_,
+                 vx::audio::to_string(audio().active_backend()),
+                 hud.panel_count,
+                 hud.text_chars,
                  stats.debug_line_count,
                  stats.triangle_count);
     }
 
 private:
     vx::ecs::Entity camera_entity_{vx::ecs::Entity::invalid()};
+    std::vector<vx::ecs::Entity> inspectable_entities_{};
+    vx::usize selected_idx_{0};
     vx::engine::TextureAssetHandle hud_tex_{vx::engine::TextureAssetHandle::invalid()};
+    vx::audio::AudioClipHandle impact_clip_{vx::audio::AudioClipHandle::invalid()};
     vx::event::ScopedConnection collision_conn_{};
     vx::u32 collision_events_{0};
 };
@@ -276,6 +319,8 @@ int main(int argc, char** argv) {
     cfg.window_width = 1280;
     cfg.window_height = 720;
     cfg.backend = vx::engine::RendererBackend::Auto;
+    cfg.overlay.show_perf_hud = true;
+    cfg.overlay.show_inspector_hud = true;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg{argv[i]};

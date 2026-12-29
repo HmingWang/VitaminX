@@ -5,6 +5,7 @@ import vx.core;
 import vx.math;
 import vx.reflect;
 import vx.ecs;
+import vx.audio;
 
 namespace vx::engine {
 
@@ -38,6 +39,16 @@ void register_builtin_components(reflect::TypeRegistry& registry) {
     registry.register_type<NameComponent>("vx::engine::NameComponent")
         .property("name", &NameComponent::name);
 
+    registry.register_type<TransformComponent>("vx::engine::TransformComponent")
+        .property<math::Vec3>(
+            "position",
+            [](const TransformComponent& tf) { return tf.local.position; },
+            [](TransformComponent& tf, const math::Vec3& v) { tf.set_position(v); })
+        .property<math::Vec3>(
+            "scale",
+            [](const TransformComponent& tf) { return tf.local.scale; },
+            [](TransformComponent& tf, const math::Vec3& v) { tf.set_scale(v); });
+
     registry.register_type<CameraComponent>("vx::engine::CameraComponent")
         .property("fov_y_deg", &CameraComponent::fov_y_deg)
         .property("ortho_size", &CameraComponent::ortho_size)
@@ -47,9 +58,27 @@ void register_builtin_components(reflect::TypeRegistry& registry) {
         .property("primary", &CameraComponent::primary);
 
     registry.register_type<MeshRendererComponent>("vx::engine::MeshRendererComponent")
-        .property("visible", &MeshRendererComponent::visible);
+        .property("visible", &MeshRendererComponent::visible)
+        .property("tint", &MeshRendererComponent::tint)
+        .property<f32>(
+            "metallic",
+            [](const MeshRendererComponent& mr) { return mr.material.metallic; },
+            [](MeshRendererComponent& mr, const f32& v) { mr.material.metallic = v; })
+        .property<f32>(
+            "roughness",
+            [](const MeshRendererComponent& mr) { return mr.material.roughness; },
+            [](MeshRendererComponent& mr, const f32& v) { mr.material.roughness = v; })
+        .property<f32>(
+            "ao",
+            [](const MeshRendererComponent& mr) { return mr.material.ao; },
+            [](MeshRendererComponent& mr, const f32& v) { mr.material.ao = v; })
+        .property<f32>(
+            "emissive_strength",
+            [](const MeshRendererComponent& mr) { return mr.material.emissive_strength; },
+            [](MeshRendererComponent& mr, const f32& v) { mr.material.emissive_strength = v; });
 
     registry.register_type<PointLightComponent>("vx::engine::PointLightComponent")
+        .property("color", &PointLightComponent::color)
         .property("intensity", &PointLightComponent::intensity)
         .property("range", &PointLightComponent::range)
         .property("enabled", &PointLightComponent::enabled);
@@ -59,6 +88,18 @@ void register_builtin_components(reflect::TypeRegistry& registry) {
         .property("linear_damping", &RigidBodyComponent::linear_damping)
         .property("gravity_scale", &RigidBodyComponent::gravity_scale)
         .property("is_trigger", &RigidBodyComponent::is_trigger);
+
+    registry.register_type<AudioListenerComponent>("vx::engine::AudioListenerComponent")
+        .property("primary", &AudioListenerComponent::primary);
+
+    registry.register_type<AudioSourceComponent>("vx::engine::AudioSourceComponent")
+        .property("volume", &AudioSourceComponent::volume)
+        .property("pitch", &AudioSourceComponent::pitch)
+        .property("looping", &AudioSourceComponent::looping)
+        .property("spatial", &AudioSourceComponent::spatial)
+        .property("play_on_start", &AudioSourceComponent::play_on_start)
+        .property("min_distance", &AudioSourceComponent::min_distance)
+        .property("max_distance", &AudioSourceComponent::max_distance);
 
     registry.register_type<VelocityComponent>("vx::engine::VelocityComponent")
         .property("linear", &VelocityComponent::linear)

@@ -13,7 +13,7 @@ const test::TestRegistrar kSpatialHashBroadphase{"physics", "spatial_hash_broadp
     SpatialHashGrid grid{2.0f};
     grid.insert(1, math::Aabb::from_center_extents({0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}));
     grid.insert(2, math::Aabb::from_center_extents({1.5f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}));
-    grid.insert(3, math::Aabb::from_center_extents({10.0f, 0.0f, 0.0f}, {0.5f, 0.5f, 0.5f}));
+    grid.insert(3, math::Aabb::from_center_extents({10.0f, 2.0f, 0.0f}, {0.5f, 0.5f, 0.5f}));
     // 超大地面包围盒（自动进入 large_entries_）
     grid.insert(100, math::Aabb::from_center_extents({0.0f, -1.0f, 0.0f}, {50.0f, 0.5f, 50.0f}));
 
@@ -21,7 +21,7 @@ const test::TestRegistrar kSpatialHashBroadphase{"physics", "spatial_hash_broadp
     // 预期重叠对：(1,2), (1,100), (2,100)
     test::expect_eq(pairs.size(), 3u);
 
-    const auto query = grid.query_aabb(math::Aabb::from_center_extents({10.0f, 0.0f, 0.0f}, {0.2f, 0.2f, 0.2f}));
+    const auto query = grid.query_aabb(math::Aabb::from_center_extents({10.0f, 2.0f, 0.0f}, {0.2f, 0.2f, 0.2f}));
     test::require_true(query.size() == 1u);
     test::expect_eq(query[0], 3u);
 }};

@@ -185,10 +185,10 @@ void SceneRenderer::shutdown(rhi::IDevice& device) {
     debug_draw_.shutdown(device);
     renderer2d_.shutdown(device);
 
-    for (const auto& [key, group] : bind_group_cache_) {
+    for (const auto& [key, entry] : bind_group_cache_) {
         (void)key;
-        if (group.is_valid()) {
-            device.destroy_bind_group(group);
+        if (entry.group.is_valid()) {
+            device.destroy_bind_group(entry.group);
         }
     }
     bind_group_cache_.clear();
@@ -228,14 +228,22 @@ Result<rhi::BindGroupHandle> SceneRenderer::get_or_create_bind_group(
         resolved = *white_res;
     }
 
-    if (const auto it = bind_group_cache_.find(resolved.raw()); it != bind_group_cache_.end()) {
-        return it->second;
-    }
-
     const GpuTexture* gpu_tex = assets.get_texture(resolved);
     if (!gpu_tex) {
         return err(ErrorCode::NotFound, "无法解析纹理资产用于 BindGroup");
     }
+
+    if (auto it = bind_group_cache_.find(resolved.raw()); it != bind_group_cache_.end()) {
+        if (it->second.rhi_texture == gpu_tex->texture && it->second.group.is_valid()) {
+            return it->second.group;
+        }
+        // 热重载更换底层纹理句柄时销毁旧 BindGroup 并重建
+        if (it->second.group.is_valid()) {
+            device.destroy_bind_group(it->second.group);
+        }
+        bind_group_cache_.erase(it);
+    }
+
     auto sampler_res = assets.default_sampler();
     if (!sampler_res) {
         return std::unexpected(sampler_res.error());
@@ -266,7 +274,7 @@ Result<rhi::BindGroupHandle> SceneRenderer::get_or_create_bind_group(
     if (!bg_res) {
         return std::unexpected(bg_res.error());
     }
-    bind_group_cache_.emplace(resolved.raw(), *bg_res);
+    bind_group_cache_.emplace(resolved.raw(), CachedBindGroup{gpu_tex->texture, *bg_res});
     return *bg_res;
 }
 

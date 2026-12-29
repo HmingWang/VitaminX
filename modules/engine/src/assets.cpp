@@ -261,6 +261,81 @@ Result<MeshHandle> AssetManager::load_gltf_mesh(std::string_view virtual_path) {
     return create_mesh(std::string{virtual_path}, *data_res);
 }
 
+Result<MeshHandle> AssetManager::reload_gltf_mesh(std::string_view virtual_path) {
+    const MeshHandle existing = find_mesh(virtual_path);
+    if (!existing.is_valid()) {
+        return load_gltf_mesh(virtual_path);
+    }
+    GpuMesh* gpu = meshes_.get(existing);
+    if (!gpu) {
+        return load_gltf_mesh(virtual_path);
+    }
+
+    auto data_res = vx::engine::load_gltf_mesh(*vfs_, virtual_path);
+    if (!data_res) {
+        return std::unexpected(data_res.error());
+    }
+    if (data_res->vertices.empty() || data_res->indices.empty()) {
+        return err(ErrorCode::InvalidArgument, "重载 glTF 网格的顶点或索引数组不能为空");
+    }
+
+    const auto vb_bytes = std::as_bytes(std::span{data_res->vertices});
+    const auto ib_bytes = std::as_bytes(std::span{data_res->indices});
+    const std::string name_str{virtual_path};
+
+    auto vb = device_->create_buffer({
+        .size = vb_bytes.size(),
+        .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Vertex},
+        .memory = rhi::MemoryUsage::CpuToGpu,
+        .debug_name = name_str + "_vb",
+    });
+    if (!vb) {
+        return std::unexpected(vb.error());
+    }
+    if (auto st = device_->write_buffer(*vb, vb_bytes, 0); !st) {
+        device_->destroy_buffer(*vb);
+        return std::unexpected(st.error());
+    }
+
+    auto ib = device_->create_buffer({
+        .size = ib_bytes.size(),
+        .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Index},
+        .memory = rhi::MemoryUsage::CpuToGpu,
+        .debug_name = name_str + "_ib",
+    });
+    if (!ib) {
+        device_->destroy_buffer(*vb);
+        return std::unexpected(ib.error());
+    }
+    if (auto st = device_->write_buffer(*ib, ib_bytes, 0); !st) {
+        device_->destroy_buffer(*ib);
+        device_->destroy_buffer(*vb);
+        return std::unexpected(st.error());
+    }
+
+    math::Aabb bounds = data_res->bounds;
+    if (!bounds.is_valid()) {
+        bounds = math::Aabb::empty();
+        for (const auto& v : data_res->vertices) {
+            bounds.expand(v.position);
+        }
+    }
+
+    device_->wait_idle();
+    if (gpu->index_buffer.is_valid()) {
+        device_->destroy_buffer(gpu->index_buffer);
+    }
+    if (gpu->vertex_buffer.is_valid()) {
+        device_->destroy_buffer(gpu->vertex_buffer);
+    }
+    gpu->vertex_buffer = *vb;
+    gpu->index_buffer = *ib;
+    gpu->vertex_count = static_cast<u32>(data_res->vertices.size());
+    gpu->index_count = static_cast<u32>(data_res->indices.size());
+    gpu->bounds = bounds;
+    return existing;
+}
+
 const GpuMesh* AssetManager::get_mesh(MeshHandle handle) const noexcept {
     return meshes_.get(handle);
 }
@@ -368,6 +443,66 @@ Result<TextureAssetHandle> AssetManager::load_texture(std::string_view virtual_p
         rhi::Format::R8G8B8A8_Srgb);
 }
 
+Result<TextureAssetHandle> AssetManager::reload_texture(std::string_view virtual_path) {
+    const TextureAssetHandle existing = find_texture(virtual_path);
+    if (!existing.is_valid()) {
+        return load_texture(virtual_path);
+    }
+    GpuTexture* gpu = textures_.get(existing);
+    if (!gpu) {
+        return load_texture(virtual_path);
+    }
+
+    auto bytes_res = vfs_->read_bytes(virtual_path);
+    if (!bytes_res) {
+        return std::unexpected(bytes_res.error());
+    }
+    const std::string lower = text::to_lower_ascii(virtual_path);
+    Result<ImageData> img_res = err(ErrorCode::Unsupported, "不支持的纹理格式");
+    if (lower.ends_with(".tga")) {
+        img_res = decode_tga(*bytes_res);
+    } else if (lower.ends_with(".bmp")) {
+        img_res = decode_bmp(*bytes_res);
+    } else {
+        return err(ErrorCode::Unsupported,
+                   std::format("暂不支持该纹理扩展名（当前支持 .tga / .bmp）: {}", virtual_path));
+    }
+    if (!img_res) {
+        return std::unexpected(img_res.error());
+    }
+
+    device_->wait_idle();
+    if (gpu->width == img_res->width && gpu->height == img_res->height && gpu->texture.is_valid()) {
+        if (auto st = device_->write_texture(gpu->texture, img_res->as_bytes()); !st) {
+            return std::unexpected(st.error());
+        }
+        return existing;
+    }
+
+    auto new_tex = device_->create_texture({
+        .width = img_res->width,
+        .height = img_res->height,
+        .mip_levels = 1,
+        .format = rhi::Format::R8G8B8A8_Srgb,
+        .usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::Sampled},
+        .debug_name = std::string{virtual_path},
+    });
+    if (!new_tex) {
+        return std::unexpected(new_tex.error());
+    }
+    if (auto st = device_->write_texture(*new_tex, img_res->as_bytes()); !st) {
+        device_->destroy_texture(*new_tex);
+        return std::unexpected(st.error());
+    }
+    if (gpu->texture.is_valid()) {
+        device_->destroy_texture(gpu->texture);
+    }
+    gpu->texture = *new_tex;
+    gpu->width = img_res->width;
+    gpu->height = img_res->height;
+    return existing;
+}
+
 const GpuTexture* AssetManager::get_texture(TextureAssetHandle handle) const noexcept {
     return textures_.get(handle);
 }
@@ -415,6 +550,25 @@ Result<rhi::SamplerHandle> AssetManager::default_sampler() {
     }
     default_sampler_ = *res;
     return default_sampler_;
+}
+
+Result<rhi::SamplerHandle> AssetManager::nearest_sampler() {
+    if (nearest_sampler_.is_valid()) {
+        return nearest_sampler_;
+    }
+    auto res = device_->create_sampler({
+        .min_filter = rhi::FilterMode::Nearest,
+        .mag_filter = rhi::FilterMode::Nearest,
+        .address_u = rhi::AddressMode::ClampToEdge,
+        .address_v = rhi::AddressMode::ClampToEdge,
+        .address_w = rhi::AddressMode::ClampToEdge,
+        .debug_name = "engine_nearest_sampler",
+    });
+    if (!res) {
+        return std::unexpected(res.error());
+    }
+    nearest_sampler_ = *res;
+    return nearest_sampler_;
 }
 
 Result<TextureAssetHandle> AssetManager::white_texture() {
@@ -498,6 +652,10 @@ void AssetManager::clear() {
     if (default_sampler_.is_valid()) {
         device_->destroy_sampler(default_sampler_);
         default_sampler_ = rhi::SamplerHandle::invalid();
+    }
+    if (nearest_sampler_.is_valid()) {
+        device_->destroy_sampler(nearest_sampler_);
+        nearest_sampler_ = rhi::SamplerHandle::invalid();
     }
 
     for (const auto& [key, shader] : shader_cache_) {
