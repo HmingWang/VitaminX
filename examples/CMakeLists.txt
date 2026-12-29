@@ -177,10 +177,30 @@ if (TARGET vx_engine_shaders)
     add_dependencies(vx_player vx_engine_shaders)
 endif ()
 
+# Phase 28: 第三人称角色控制与骨骼动画实战演示
+add_executable(vx_third_person_demo third_person_demo/main.cpp)
+target_link_libraries(vx_third_person_demo
+    PRIVATE
+        VitaminX::Engine
+        VitaminX::ProjectOptions
+)
+target_compile_definitions(vx_third_person_demo
+    PRIVATE
+        VX_PROJECT_ROOT="${CMAKE_SOURCE_DIR}"
+)
+if (TARGET vx_engine_shaders)
+    add_dependencies(vx_third_person_demo vx_engine_shaders)
+    target_compile_definitions(vx_third_person_demo
+        PRIVATE
+            VX_ENGINE_SHADER_DIR="${_eng_shader_dir}"
+    )
+endif ()
+
 if (VX_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME vx_arena_game_smoke COMMAND vx_arena_game --null --autoplay --frames=180)
     add_test(NAME vx_editor_smoke COMMAND vx_editor --null --frames=10)
     add_test(NAME vx_benchmarks_smoke COMMAND vx_benchmarks --quick)
     add_test(NAME vx_cook_smoke COMMAND vx_cook --self-test)
     add_test(NAME vx_player_smoke COMMAND vx_player --self-test)
+    add_test(NAME vx_third_person_demo_smoke COMMAND vx_third_person_demo --null --autoplay --frames=180)
 endif ()

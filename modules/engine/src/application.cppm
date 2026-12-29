@@ -30,6 +30,7 @@ import vx.script;
 import vx.rhi;
 import :components;
 import :assets;
+import :character;
 import :scene;
 import :renderer;
 import :hot_reload;

@@ -601,7 +601,9 @@ Status bind_engine_script_api(script::ScriptEngine& engine, ScriptApiContext ctx
                     try_get_prop_if_match<ParticleEmitterComponent>(world, e, *comp, *prop, *reg_ptr, out) ||
                     try_get_prop_if_match<ScriptComponent>(world, e, *comp, *prop, *reg_ptr, out) ||
                     try_get_prop_if_match<BoneSocketComponent>(world, e, *comp, *prop, *reg_ptr, out) ||
-                    try_get_prop_if_match<NavAgentComponent>(world, e, *comp, *prop, *reg_ptr, out)) {
+                    try_get_prop_if_match<NavAgentComponent>(world, e, *comp, *prop, *reg_ptr, out) ||
+                    try_get_prop_if_match<CharacterControllerComponent>(world, e, *comp, *prop, *reg_ptr, out) ||
+                    try_get_prop_if_match<SpringArmCameraComponent>(world, e, *comp, *prop, *reg_ptr, out)) {
                     return out;
                 }
                 return std::monostate{};
@@ -811,6 +813,148 @@ Status bind_engine_script_api(script::ScriptEngine& engine, ScriptApiContext ctx
                     return true;
                 }
                 return false;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_anim_set_float", "设置实体动画状态机的浮点条件参数",
+             {{"entity_id", "number", false}, {"param", "string", false}, {"value", "number", false}},
+             "boolean"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return false;
+                auto raw = arg_number(args, 0);
+                auto param = arg_string(args, 1);
+                auto val = arg_number(args, 2);
+                if (!raw || !param || !val) return false;
+                const ecs::Entity e = entity_from_number(*raw);
+                if (auto* anim = scene->world().try_get<AnimatorComponent>(e)) {
+                    anim->state_machine.set_float(*param, static_cast<f32>(*val));
+                    return true;
+                }
+                return false;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_anim_get_state", "获取实体动画状态机当前所处状态名称",
+             {{"entity_id", "number", false}},
+             "string"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return std::string{};
+                auto raw = arg_number(args, 0);
+                if (!raw) return std::string{};
+                const ecs::Entity e = entity_from_number(*raw);
+                if (const auto* anim = scene->world().try_get<AnimatorComponent>(e)) {
+                    return std::string{anim->state_machine.current_state_name()};
+                }
+                return std::string{};
+            });
+        !st) {
+        return st;
+    }
+
+    // --- 第三人称角色控制器与弹簧臂相机 ---
+    if (auto st = bind(
+            {"vx_char_set_input", "设置角色控制器的逻辑移动与动作输入（move_x/move_y/sprint/jump）",
+             {{"entity_id", "number", false}, {"move_x", "number", false}, {"move_y", "number", false},
+              {"sprint", "boolean", true}, {"jump", "boolean", true}},
+             "boolean"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return false;
+                auto raw = arg_number(args, 0);
+                auto mx = arg_number(args, 1);
+                auto my = arg_number(args, 2);
+                if (!raw || !mx || !my) return false;
+                const ecs::Entity e = entity_from_number(*raw);
+                if (auto* cc = scene->world().try_get<CharacterControllerComponent>(e)) {
+                    cc->move_input = {static_cast<f32>(*mx), static_cast<f32>(*my)};
+                    if (auto sp = arg_bool(args, 3)) cc->sprint_requested = *sp;
+                    if (auto jp = arg_bool(args, 4); jp && *jp) cc->jump_requested = true;
+                    return true;
+                }
+                return false;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_char_is_grounded", "查询角色控制器当前是否接地",
+             {{"entity_id", "number", false}},
+             "boolean"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return false;
+                auto raw = arg_number(args, 0);
+                if (!raw) return false;
+                const ecs::Entity e = entity_from_number(*raw);
+                if (const auto* cc = scene->world().try_get<CharacterControllerComponent>(e)) {
+                    return cc->grounded;
+                }
+                return false;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_char_get_speed", "获取角色控制器当前水平移动速度（m/s）",
+             {{"entity_id", "number", false}},
+             "number"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return 0.0;
+                auto raw = arg_number(args, 0);
+                if (!raw) return 0.0;
+                const ecs::Entity e = entity_from_number(*raw);
+                if (const auto* cc = scene->world().try_get<CharacterControllerComponent>(e)) {
+                    return static_cast<f64>(cc->horizontal_speed);
+                }
+                return 0.0;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_spring_arm_set_angles", "设置弹簧臂相机的偏航角与俯仰角（角度制）",
+             {{"entity_id", "number", false}, {"yaw_deg", "number", false}, {"pitch_deg", "number", false}},
+             "boolean"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return false;
+                auto raw = arg_number(args, 0);
+                auto yaw = arg_number(args, 1);
+                auto pitch = arg_number(args, 2);
+                if (!raw || !yaw || !pitch) return false;
+                const ecs::Entity e = entity_from_number(*raw);
+                if (auto* arm = scene->world().try_get<SpringArmCameraComponent>(e)) {
+                    arm->yaw_deg = static_cast<f32>(*yaw);
+                    const f32 lo = std::min(arm->min_pitch_deg, arm->max_pitch_deg);
+                    const f32 hi = std::max(arm->min_pitch_deg, arm->max_pitch_deg);
+                    arm->pitch_deg = std::clamp(static_cast<f32>(*pitch), lo, hi);
+                    return true;
+                }
+                return false;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_spring_arm_get_distance", "获取弹簧臂相机当前实际生效的臂长（防穿墙后距离）",
+             {{"entity_id", "number", false}},
+             "number"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return 0.0;
+                auto raw = arg_number(args, 0);
+                if (!raw) return 0.0;
+                const ecs::Entity e = entity_from_number(*raw);
+                if (const auto* arm = scene->world().try_get<SpringArmCameraComponent>(e)) {
+                    return static_cast<f64>(arm->current_arm_length);
+                }
+                return 0.0;
             });
         !st) {
         return st;

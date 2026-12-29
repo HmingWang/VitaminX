@@ -1,0 +1,309 @@
+import std;
+import vx.core;
+import vx.io;
+import vx.math;
+import vx.ecs;
+import vx.physics;
+import vx.audio;
+import vx.platform;
+import vx.script;
+import vx.rhi;
+import vx.engine;
+import vx.test;
+
+namespace {
+
+using namespace vx;
+using namespace vx::engine;
+
+const test::TestRegistrar kPhase28HumanoidAndFsm{"phase28", "phase28_humanoid_and_locomotion_fsm", [] {
+    auto asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+    test::expect_eq(asset->skeleton.joints.size(), usize{13});
+    test::expect_eq(asset->clips.size(), usize{5});
+    test::expect_true(asset->bounds.is_valid());
+    test::expect_near(asset->bounds.min.y, 0.0, 1e-3);
+
+    // 验证静息姿态下全部 13 根骨骼 global * inverse_bind_matrix 近似单位矩阵
+    std::array<math::Mat4, kMaxSkinJoints> bind_pal{};
+    AnimationClip empty_clip{.name = "Empty", .duration = 1.0f};
+    evaluate_animation(asset->skeleton, empty_clip, 0.0f, bind_pal);
+    f32 max_err = 0.0f;
+    for (usize ji = 0; ji < asset->skeleton.joints.size(); ++ji) {
+        for (usize col = 0; col < 4; ++col) {
+            for (usize row = 0; row < 4; ++row) {
+                const f32 expected = (col == row) ? 1.0f : 0.0f;
+                max_err = std::max(max_err, std::abs(bind_pal[ji].cols[col][row] - expected));
+            }
+        }
+    }
+    test::expect_true(max_err < 1e-3f);
+
+    const auto bindings = resolve_locomotion_clips(*asset);
+    test::expect_eq(bindings.idle_clip, usize{0});
+    test::expect_true(bindings.has_walk && bindings.walk_clip == usize{1});
+    test::expect_true(bindings.has_run && bindings.run_clip == usize{2});
+    test::expect_true(bindings.has_jump && bindings.jump_clip == usize{3});
+    test::expect_true(bindings.has_attack && bindings.attack_clip == usize{4});
+    test::expect_eq(resolve_socket_bone_name(*asset), std::string{"RightHand"});
+
+    AnimatorComponent anim{};
+    anim.asset = asset;
+    configure_locomotion_state_machine(anim, bindings, 0.2f, 3.6f);
+    test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Idle"});
+
+    // 速度阈值驱动 Idle -> Walk -> Run -> Idle
+    anim.state_machine.set_float("speed", 2.0f);
+    advance_animator(anim, 0.05f);
+    test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Walk"});
+    test::expect_true(anim.blending);
+
+    anim.state_machine.set_float("speed", 5.2f);
+    advance_animator(anim, 0.05f);
+    test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Run"});
+
+    anim.state_machine.set_float("speed", 0.0f);
+    advance_animator(anim, 0.05f);
+    test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Idle"});
+
+    // Attack 触发并在非循环播完后经 OnClipFinished 自动回归 Idle
+    anim.state_machine.fire_trigger("attack");
+    advance_animator(anim, 0.05f);
+    test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Attack"});
+    for (int i = 0; i < 16; ++i) {
+        advance_animator(anim, 0.05f);
+    }
+    test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Idle"});
+}};
+
+const test::TestRegistrar kPhase28CharController{"phase28", "phase28_character_controller_physics_and_animation", [] {
+    physics::PhysicsWorld phys;
+    phys.create_body({
+        .type = physics::BodyType::Static,
+        .shape = physics::ColliderShape::make_box({15.0f, 0.5f, 15.0f}),
+        .position = {0.0f, -0.5f, 0.0f},
+    });
+    phys.create_body({
+        .type = physics::BodyType::Static,
+        .shape = physics::ColliderShape::make_box({4.0f, 2.0f, 0.5f}),
+        .position = {0.0f, 2.0f, -5.5f},
+    });
+
+    TransformComponent tf{};
+    tf.set_position({0.0f, 0.05f, 0.0f});
+    CharacterControllerComponent cc{};
+    cc.walk_speed = 2.6f;
+    cc.run_speed = 5.8f;
+    cc.jump_speed = 6.2f;
+
+    AnimatorComponent anim{};
+    anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+    configure_locomotion_state_machine(anim, resolve_locomotion_clips(*anim.asset), cc.walk_threshold, cc.run_threshold);
+
+    constexpr f32 kDt = 1.0f / 60.0f;
+    // 先落稳在地面
+    for (int i = 0; i < 15; ++i) {
+        step_character_controller(tf, cc, &anim, phys, kDt);
+        advance_animator(anim, kDt);
+    }
+    test::expect_true(cc.grounded);
+    test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Idle"});
+
+    // 步行前进
+    cc.move_input = {0.0f, 1.0f};
+    cc.sprint_requested = false;
+    for (int i = 0; i < 20; ++i) {
+        step_character_controller(tf, cc, &anim, phys, kDt);
+        advance_animator(anim, kDt);
+    }
+    test::expect_true(tf.local.position.z < -0.2f);
+    test::expect_true(cc.horizontal_speed > 1.5f);
+    test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Walk"});
+
+    // 奔跑加速（在开阔区验证高速与 Run 状态）
+    cc.sprint_requested = true;
+    for (int i = 0; i < 30; ++i) {
+        step_character_controller(tf, cc, &anim, phys, kDt);
+        advance_animator(anim, kDt);
+    }
+    test::expect_true(cc.horizontal_speed > 4.0f);
+    test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Run"});
+
+    // 继续奔跑撞击北侧墙体（墙面 z=-5.0），验证胶囊体被阻挡无法穿越
+    for (int i = 0; i < 40; ++i) {
+        step_character_controller(tf, cc, &anim, phys, kDt);
+        advance_animator(anim, kDt);
+    }
+    test::expect_true(tf.local.position.z > -4.70f);
+
+    // 跳跃并切换至 Jump 状态
+    cc.move_input = {0.0f, 0.0f};
+    cc.jump_requested = true;
+    step_character_controller(tf, cc, &anim, phys, kDt);
+    advance_animator(anim, kDt);
+    test::expect_false(cc.grounded);
+    test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Jump"});
+}};
+
+const test::TestRegistrar kPhase28SpringArm{"phase28", "phase28_spring_arm_camera_anti_clipping", [] {
+    Scene scene;
+    physics::PhysicsWorld phys;
+
+    const auto hero = scene.spawn("Hero").with_position({0.0f, 0.0f, 0.0f}).entity();
+    const auto cam = scene.spawn("Cam").with_position({0.0f, 2.0f, 5.0f}).entity();
+    auto& cam_tf = scene.world().get<TransformComponent>(cam);
+
+    // 给主角挂上自身刚体，验证弹簧臂忽略目标自身碰撞
+    phys.create_body({
+        .type = physics::BodyType::Kinematic,
+        .shape = physics::ColliderShape::make_capsule(0.35f, 0.55f),
+        .position = {0.0f, 0.9f, 0.0f},
+        .user_entity = hero,
+    });
+
+    SpringArmCameraComponent arm{};
+    arm.target_entity = hero;
+    arm.target_offset = {0.0f, 1.4f, 0.0f};
+    arm.yaw_deg = 0.0f;
+    arm.pitch_deg = 0.0f;
+    arm.arm_length = 5.0f;
+    arm.probe_radius = 0.25f;
+
+    scene.update_transforms();
+    step_spring_arm_camera(scene.world(), phys, cam, cam_tf, arm, 1.0f / 60.0f);
+    test::expect_false(arm.collision_hit);
+    test::expect_near(arm.current_arm_length, 5.0, 1e-3);
+
+    // 在相机后方 z=2.2 放置厚墙（墙面位于 z=1.95），验证探针防穿墙回缩
+    phys.create_body({
+        .type = physics::BodyType::Static,
+        .shape = physics::ColliderShape::make_box({5.0f, 4.0f, 0.25f}),
+        .position = {0.0f, 2.0f, 2.2f},
+    });
+    for (int i = 0; i < 30; ++i) {
+        step_spring_arm_camera(scene.world(), phys, cam, cam_tf, arm, 1.0f / 60.0f);
+    }
+    test::expect_true(arm.collision_hit);
+    test::expect_true(arm.current_arm_length < 2.0f);
+    test::expect_true(cam_tf.local.position.z < 1.95f);
+
+    // 偏航角应同步回目标角色的 reference_yaw_rad
+    scene.world().emplace<CharacterControllerComponent>(hero, CharacterControllerComponent{});
+    arm.yaw_deg = 90.0f;
+    step_spring_arm_camera(scene.world(), phys, cam, cam_tf, arm, 1.0f / 60.0f);
+    const auto& hero_cc = scene.world().get<CharacterControllerComponent>(hero);
+    test::expect_near(hero_cc.reference_yaw_rad, math::to_radians(90.0f), 1e-4);
+}};
+
+const test::TestRegistrar kPhase28SocketWeapon{"phase28", "phase28_bone_socket_weapon_and_child_vfx_sync", [] {
+    Scene scene;
+    const auto hero = scene.spawn("Hero").with_position({1.0f, 0.0f, 2.0f}).entity();
+    AnimatorComponent anim{};
+    anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+    configure_locomotion_state_machine(anim, resolve_locomotion_clips(*anim.asset));
+    scene.world().emplace<AnimatorComponent>(hero, std::move(anim));
+
+    const auto weapon = scene.spawn("Blade").entity();
+    scene.world().emplace<BoneSocketComponent>(weapon, BoneSocketComponent{
+        .target_entity = hero,
+        .target_name = "Hero",
+        .bone_name = "RightHand",
+        .local_offset = {0.0f, -0.25f, 0.1f},
+        .enabled = true,
+        .follow_rotation = true,
+    });
+    const auto tip = scene.spawn("BladeTip").with_parent(weapon).with_position({0.0f, 0.6f, 0.0f}).entity();
+
+    scene.update_transforms();
+    sync_bone_sockets(scene);
+    const math::Vec3 tip_idle = scene.world().get<TransformComponent>(tip).world_matrix.cols[3].xyz();
+
+    // 触发 Attack 动画并推进完整挥砍前半段，剑尖子实体必须同帧跟随显著位移
+    auto& hero_anim = scene.world().get<AnimatorComponent>(hero);
+    hero_anim.state_machine.fire_trigger("attack");
+    f32 max_moved = 0.0f;
+    for (int i = 0; i < 24; ++i) {
+        advance_animator(hero_anim, 1.0f / 60.0f);
+        sync_bone_sockets(scene);
+        const math::Vec3 tip_swing = scene.world().get<TransformComponent>(tip).world_matrix.cols[3].xyz();
+        max_moved = std::max(max_moved, math::length(tip_swing - tip_idle));
+    }
+    test::expect_true(max_moved > 0.25f, std::format("Attack 挥砍最大位移过小: {:.4f} m", max_moved));
+}};
+
+const test::TestRegistrar kPhase28JsonAndScript{"phase28", "phase28_json_v2_and_script_api_roundtrip", [] {
+    auto dev = rhi::create_null_device("NullPhase28Test");
+    io::VirtualFileSystem vfs;
+    AssetManager assets(*dev, vfs);
+    audio::AudioEngine audio_eng;
+    test::expect_ok(audio_eng.initialize({.backend = audio::AudioBackend::Null}));
+
+    Scene src;
+    const auto hero = src.spawn("Hero").with_position({0.0f, 0.0f, 1.0f}).entity();
+    AnimatorComponent anim{};
+    anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+    anim.asset_path = "procedural:demo_humanoid";
+    configure_locomotion_state_machine(anim, resolve_locomotion_clips(*anim.asset));
+    src.world().emplace<AnimatorComponent>(hero, std::move(anim));
+    src.world().emplace<CharacterControllerComponent>(hero, CharacterControllerComponent{
+        .walk_speed = 3.3f,
+        .run_speed = 6.6f,
+        .jump_speed = 7.1f,
+    });
+    const auto cam = src.spawn("MainCam").with_camera({.primary = true}).entity();
+    src.world().emplace<SpringArmCameraComponent>(cam, SpringArmCameraComponent{
+        .target_name = "Hero",
+        .yaw_deg = 35.0f,
+        .pitch_deg = -18.0f,
+        .arm_length = 4.8f,
+    });
+
+    const std::string json_text = io::dump_json(src.to_json(), 2);
+    auto parsed = io::parse_json(json_text);
+    test::require_true(parsed.has_value());
+
+    Scene dst;
+    test::expect_ok(dst.from_json(*parsed, &assets, &audio_eng, &vfs));
+    const auto dst_hero = dst.find_by_name("Hero");
+    const auto dst_cam = dst.find_by_name("MainCam");
+    test::require_true(dst_hero.is_valid() && dst_cam.is_valid());
+
+    const auto* dst_cc = dst.world().try_get<CharacterControllerComponent>(dst_hero);
+    const auto* dst_anim = dst.world().try_get<AnimatorComponent>(dst_hero);
+    const auto* dst_arm = dst.world().try_get<SpringArmCameraComponent>(dst_cam);
+    test::require_true(dst_cc != nullptr && dst_anim != nullptr && dst_arm != nullptr);
+    test::expect_near(dst_cc->walk_speed, 3.3, 1e-4);
+    test::expect_near(dst_cc->run_speed, 6.6, 1e-4);
+    test::expect_eq(dst_anim->asset->skeleton.joints.size(), usize{13});
+    test::expect_eq(dst_anim->state_machine.current_state_name(), std::string_view{"Idle"});
+    test::expect_eq(dst_arm->target_name, std::string{"Hero"});
+    test::expect_near(dst_arm->arm_length, 4.8, 1e-4);
+
+    // 验证 Phase 28 脚本 API 与 LuaLS 补全生成
+    script::ScriptEngine scripts;
+    test::require_true(scripts.initialize().has_value());
+    test::require_true(bind_engine_script_api(scripts, {.scene = &dst}).has_value());
+
+    const std::string lua_code = std::format(R"(
+        g_set_ok = vx_char_set_input({}, 0.5, 1.0, true, false)
+        g_grounded = vx_char_is_grounded({})
+        g_speed = vx_char_get_speed({})
+        g_float_ok = vx_anim_set_float({}, "speed", 4.5)
+        g_state = vx_anim_get_state({})
+        g_arm_ok = vx_spring_arm_set_angles({}, 60.0, -22.0)
+        g_arm_dist = vx_spring_arm_get_distance({})
+    )", dst_hero.raw(), dst_hero.raw(), dst_hero.raw(), dst_hero.raw(), dst_hero.raw(),
+        dst_cam.raw(), dst_cam.raw());
+    test::require_true(scripts.execute(lua_code).has_value());
+    test::expect_true(*scripts.get_global_bool("g_set_ok"));
+    test::expect_true(*scripts.get_global_bool("g_float_ok"));
+    test::expect_true(*scripts.get_global_bool("g_arm_ok"));
+    test::expect_eq(*scripts.get_global_string("g_state"), std::string{"Idle"});
+    test::expect_near(*scripts.get_global_number("g_arm_dist"), 4.8, 1e-3);
+
+    const std::string meta = generate_luals_definitions(scripts);
+    test::expect_true(meta.find("function vx_anim_set_float(") != std::string::npos);
+    test::expect_true(meta.find("function vx_char_set_input(") != std::string::npos);
+    test::expect_true(meta.find("function vx_spring_arm_set_angles(") != std::string::npos);
+}};
+
+} // namespace

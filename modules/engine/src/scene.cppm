@@ -29,6 +29,7 @@ import vx.ai;
 import :components;
 import :assets;
 import :animation;
+import :character;
 import :particles;
 
 export namespace vx::engine {

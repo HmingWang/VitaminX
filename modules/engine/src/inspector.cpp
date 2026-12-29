@@ -307,6 +307,8 @@ Result<EntityInspection> ReflectInspector::inspect_entity(
     inspect_if_present<ScriptComponent>(world, entity, registry, out.components);
     inspect_if_present<BoneSocketComponent>(world, entity, registry, out.components);
     inspect_if_present<NavAgentComponent>(world, entity, registry, out.components);
+    inspect_if_present<CharacterControllerComponent>(world, entity, registry, out.components);
+    inspect_if_present<SpringArmCameraComponent>(world, entity, registry, out.components);
 
     return out;
 }
@@ -336,7 +338,9 @@ Status ReflectInspector::edit_entity_property(
         try_edit_if_match<ParticleEmitterComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
         try_edit_if_match<ScriptComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
         try_edit_if_match<BoneSocketComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
-        try_edit_if_match<NavAgentComponent>(world, entity, component_type, prop_name, value_text, registry, status)) {
+        try_edit_if_match<NavAgentComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
+        try_edit_if_match<CharacterControllerComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
+        try_edit_if_match<SpringArmCameraComponent>(world, entity, component_type, prop_name, value_text, registry, status)) {
         return status;
     }
 
@@ -769,6 +773,18 @@ void ReflectInspector::draw_entity_inspector(
     }
 
     draw_component_ui_if_present<BoneSocketComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<CharacterControllerComponent>(ui, world, selected_entity, registry);
+    if (const auto* cc = world.try_get<CharacterControllerComponent>(selected_entity)) {
+        ui.label(std::format("接地: {} | 水平速度: {:.2f} m/s | 滞空: {:.2f}s",
+                             cc->grounded ? "是" : "否", cc->horizontal_speed, cc->air_time),
+                 {0.62f, 0.84f, 0.72f, 1.0f});
+    }
+    draw_component_ui_if_present<SpringArmCameraComponent>(ui, world, selected_entity, registry);
+    if (const auto* arm = world.try_get<SpringArmCameraComponent>(selected_entity)) {
+        ui.label(std::format("当前臂长: {:.2f} m | 防穿墙: {}",
+                             arm->current_arm_length, arm->collision_hit ? "已回缩" : "畅通"),
+                 arm->collision_hit ? math::Color{1.0f, 0.80f, 0.32f, 1.0f} : math::Color{0.62f, 0.80f, 0.94f, 1.0f});
+    }
     draw_component_ui_if_present<NavAgentComponent>(ui, world, selected_entity, registry);
     if (auto* nav = world.try_get<NavAgentComponent>(selected_entity)) {
         ui.push_id("nav_agent_actions");
@@ -925,6 +941,22 @@ void ReflectInspector::draw_entity_inspector(
             }
         } else if (ui.button("- 移除 NavAgent", {-1.0f, 0.0f})) {
             world.remove<NavAgentComponent>(selected_entity);
+        }
+
+        if (!world.has<CharacterControllerComponent>(selected_entity)) {
+            if (ui.button("+ 添加角色控制器 (CharacterController)", {-1.0f, 0.0f})) {
+                world.emplace<CharacterControllerComponent>(selected_entity, CharacterControllerComponent{});
+            }
+        } else if (ui.button("- 移除 CharacterController", {-1.0f, 0.0f})) {
+            world.remove<CharacterControllerComponent>(selected_entity);
+        }
+
+        if (!world.has<SpringArmCameraComponent>(selected_entity)) {
+            if (ui.button("+ 添加弹簧臂相机 (SpringArmCamera)", {-1.0f, 0.0f})) {
+                world.emplace<SpringArmCameraComponent>(selected_entity, SpringArmCameraComponent{});
+            }
+        } else if (ui.button("- 移除 SpringArmCamera", {-1.0f, 0.0f})) {
+            world.remove<SpringArmCameraComponent>(selected_entity);
         }
     }
 }
@@ -1085,6 +1117,18 @@ void ReflectInspector::draw_ui(
     }
 
     draw_component_ui_if_present<BoneSocketComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<CharacterControllerComponent>(ui, world, selected_entity, registry);
+    if (const auto* cc = world.try_get<CharacterControllerComponent>(selected_entity)) {
+        ui.label(std::format("接地: {} | 水平速度: {:.2f} m/s | 滞空: {:.2f}s",
+                             cc->grounded ? "是" : "否", cc->horizontal_speed, cc->air_time),
+                 {0.62f, 0.84f, 0.72f, 1.0f});
+    }
+    draw_component_ui_if_present<SpringArmCameraComponent>(ui, world, selected_entity, registry);
+    if (const auto* arm = world.try_get<SpringArmCameraComponent>(selected_entity)) {
+        ui.label(std::format("当前臂长: {:.2f} m | 防穿墙: {}",
+                             arm->current_arm_length, arm->collision_hit ? "已回缩" : "畅通"),
+                 arm->collision_hit ? math::Color{1.0f, 0.80f, 0.32f, 1.0f} : math::Color{0.62f, 0.80f, 0.94f, 1.0f});
+    }
     draw_component_ui_if_present<NavAgentComponent>(ui, world, selected_entity, registry);
     if (auto* nav = world.try_get<NavAgentComponent>(selected_entity)) {
         ui.push_id("nav_agent_actions");

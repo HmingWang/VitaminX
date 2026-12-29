@@ -558,6 +558,126 @@ private:
         set_inspected_entity(selected_);
     }
 
+    void build_third_person_scene() {
+        scene().clear();
+        physics().clear();
+        selected_ = vx::ecs::Entity::invalid();
+
+        const auto checker = make_default_checker();
+        const auto bevel_norm = make_floor_normal();
+
+        // 1. 地面与防穿墙测试墙体
+        const auto floor_e = spawn_primitive(
+            "训练场地板 (Floor)", "primitive:cube", checker,
+            {0.0f, -0.5f, 0.0f}, {22.0f, 1.0f, 22.0f},
+            vx::math::Color::white(), 0.08f, 0.72f, 0.0f, true, vx::physics::BodyType::Static);
+        if (auto* mr = scene().world().try_get<vx::engine::MeshRendererComponent>(floor_e)) {
+            mr->normal_texture = bevel_norm;
+            mr->normal_texture_asset = "procedural:bevel_normal";
+        }
+        spawn_primitive(
+            "北侧防穿墙高墙 (Wall N)", "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
+            {0.0f, 1.8f, -5.8f}, {10.0f, 3.6f, 0.8f},
+            {0.44f, 0.52f, 0.66f, 1.0f}, 0.2f, 0.55f, 0.0f, false, vx::physics::BodyType::Static);
+        spawn_primitive(
+            "台阶平台 (Platform)", "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
+            {3.2f, 0.35f, -1.8f}, {2.8f, 0.7f, 2.4f},
+            {0.34f, 0.62f, 0.56f, 1.0f}, 0.2f, 0.52f, 0.0f, false, vx::physics::BodyType::Static);
+
+        // 2. 第三人称主角（优先 bloodelffemale_hd.glb，否则回退 procedural:demo_humanoid）
+        std::shared_ptr<vx::engine::SkeletonAsset> hero_asset;
+        std::string hero_key = "procedural:demo_humanoid";
+        constexpr std::string_view kGlbPath = "/workspace/examples/editor/assets/bloodelffemale_hd.glb";
+        if (vfs().exists(kGlbPath) && vx::engine::has_gltf_skin(vfs(), kGlbPath)) {
+            if (auto loaded = vx::engine::load_gltf_skinned_asset(vfs(), kGlbPath)) {
+                hero_asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(*loaded));
+                hero_key = std::string{kGlbPath};
+            }
+        }
+        if (!hero_asset) {
+            hero_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_humanoid());
+        }
+        const auto bindings = vx::engine::resolve_locomotion_clips(*hero_asset);
+        const std::string socket_bone = vx::engine::resolve_socket_bone_name(*hero_asset);
+
+        const auto hero_e = scene().spawn("第三人称主角 (Hero)").with_position({0.0f, 0.02f, 1.6f}).entity();
+        vx::engine::AnimatorComponent anim{};
+        anim.asset = hero_asset;
+        anim.asset_path = hero_key;
+        vx::engine::configure_locomotion_state_machine(anim, bindings, 0.20f, 3.6f);
+        scene().world().emplace<vx::engine::AnimatorComponent>(hero_e, std::move(anim));
+        scene().world().emplace<vx::engine::BoundsComponent>(hero_e, vx::engine::BoundsComponent{
+            .local_bounds = hero_asset->bounds.is_valid()
+                                ? hero_asset->bounds
+                                : vx::math::Aabb::from_center_extents({0.0f, 0.9f, 0.0f}, {0.4f, 0.95f, 0.4f}),
+        });
+        scene().world().emplace<vx::engine::CharacterControllerComponent>(hero_e, vx::engine::CharacterControllerComponent{});
+
+        // 3. 右手骨骼挂点武器 + 剑尖 HDR 粒子
+        const auto weapon_e = spawn_primitive(
+            "挂点能量剑 (EnergyBlade)", "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
+            {0.0f, 1.2f, 1.6f}, {0.06f, 0.95f, 0.08f},
+            {0.32f, 0.92f, 1.0f, 1.0f}, 0.72f, 0.18f, 1.6f, false, vx::physics::BodyType::Static);
+        scene().world().remove<vx::engine::RigidBodyComponent>(weapon_e);
+        scene().world().emplace<vx::engine::BoneSocketComponent>(weapon_e, vx::engine::BoneSocketComponent{
+            .target_entity = hero_e,
+            .target_name = "第三人称主角 (Hero)",
+            .bone_name = socket_bone,
+            .local_offset = {0.0f, -0.35f, 0.22f},
+            .local_euler_deg = {-65.0f, 0.0f, 0.0f},
+            .enabled = true,
+            .follow_rotation = true,
+        });
+        const auto tip_e = scene().spawn("剑尖粒子 (BladeTipVfx)")
+                               .with_parent(weapon_e)
+                               .with_position({0.0f, 0.55f, 0.0f})
+                               .entity();
+        scene().world().emplace<vx::engine::ParticleEmitterComponent>(tip_e, vx::engine::ParticleEmitterComponent{
+            .enabled = true,
+            .emit_rate = 18.0f,
+            .base_velocity = {0.0f, 0.5f, 0.0f},
+            .spread = 0.25f,
+            .gravity = {0.0f, 0.0f, 0.0f},
+            .start_size = 0.10f,
+            .end_size = 0.01f,
+            .start_color = {0.25f, 0.96f, 1.0f, 1.0f},
+            .end_color = {0.10f, 0.40f, 1.0f, 0.0f},
+            .max_particles = 48,
+        });
+
+        // 4. 照明与第三人称弹簧臂主相机
+        scene().spawn("暖光主灯 (Key Light)")
+            .with_position({4.8f, 6.2f, 4.2f})
+            .with<vx::engine::PointLightComponent>(vx::engine::PointLightComponent{
+                .color = {1.0f, 0.88f, 0.72f, 1.0f}, .intensity = 11.0f, .range = 22.0f, .enabled = true,
+            });
+        scene().spawn("青色轮廓灯 (Rim Light)")
+            .with_position({-4.8f, 3.8f, -3.8f})
+            .with<vx::engine::PointLightComponent>(vx::engine::PointLightComponent{
+                .color = {0.36f, 0.78f, 1.0f, 1.0f}, .intensity = 7.5f, .range = 18.0f, .enabled = true,
+            });
+        const auto cam_e = scene().spawn("弹簧臂主相机 (SpringArm Camera)")
+                               .with_position({0.0f, 2.8f, 6.0f})
+                               .with_camera({.fov_y_deg = 58.0f, .near_plane = 0.1f, .far_plane = 200.0f, .primary = true})
+                               .entity();
+        scene().world().emplace<vx::engine::SpringArmCameraComponent>(cam_e, vx::engine::SpringArmCameraComponent{
+            .target_entity = hero_e,
+            .target_name = "第三人称主角 (Hero)",
+            .target_offset = {0.0f, 1.45f, 0.0f},
+            .shoulder_offset = {0.42f, 0.12f, 0.0f},
+            .yaw_deg = 0.0f,
+            .pitch_deg = -15.0f,
+            .arm_length = 4.4f,
+            .probe_radius = 0.25f,
+        });
+
+        scene().update_transforms();
+        vx::engine::sync_bone_sockets(scene());
+        selected_ = hero_e;
+        set_inspected_entity(selected_);
+        vx::log::info("[Editor] 已创建第三人称演示场景 (Phase 28)，点击 Play 即可在 PIE 视口内操控角色（挂点骨骼={}）", socket_bone);
+    }
+
     vx::ecs::Entity spawn_primitive(
         std::string name,
         std::string_view mesh_key,
@@ -1177,6 +1297,10 @@ private:
             if (ui_ctx.menu_item("新建默认场景")) {
                 stop_play_mode();
                 build_default_scene();
+            }
+            if (ui_ctx.menu_item("新建第三人称演示场景 (Phase 28)")) {
+                stop_play_mode();
+                build_third_person_scene();
             }
             if (ui_ctx.menu_item("保存场景", "Ctrl+S")) save_scene(kDefaultScenePath);
             if (ui_ctx.menu_item("加载场景 (editor_scene.json)")) {

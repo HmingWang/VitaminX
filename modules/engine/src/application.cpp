@@ -111,12 +111,75 @@ void Application::register_builtin_systems() {
                                      });
                              })
             .exclusive();
+
+        // 第三人称胶囊体角色控制器步进系统（在物理步进后执行）
+        schedule_.add_system(ecs::Stage::FixedUpdate, "engine.character_controller_step",
+                             [this](ecs::SystemContext& ctx) {
+                                 const f32 dt = static_cast<f32>(ctx.dt);
+                                 const bool allow_input = window_ != nullptr && !(ui_ && ui_->wants_text_input());
+                                 ctx.world.view<TransformComponent, CharacterControllerComponent>().each(
+                                     [this, &ctx, dt, allow_input](ecs::Entity e, TransformComponent& tf, CharacterControllerComponent& cc) {
+                                         if (!cc.enabled) return;
+                                         if (cc.accept_input && allow_input) {
+                                             const auto& input = window_->input();
+                                             cc.move_input = actions_.axis_2d(input, "MoveX", "MoveY");
+                                             cc.sprint_requested = actions_.is_action_down(input, "Sprint");
+                                             if (actions_.is_action_pressed(input, "Jump")) {
+                                                 cc.jump_requested = true;
+                                             }
+                                             if (actions_.is_action_pressed(input, "Attack")) {
+                                                 cc.attack_requested = true;
+                                             }
+                                         }
+                                         auto* anim = ctx.world.try_get<AnimatorComponent>(e);
+                                         step_character_controller(tf, cc, anim, *physics_, dt);
+                                     });
+                             })
+            .exclusive();
     }
 
     // 后置变换传播系统：在逻辑更新后统一刷新世界矩阵
     schedule_.add_system(ecs::Stage::PostUpdate, "engine.propagate_transforms",
                          [this](ecs::SystemContext&) {
                              scene_.update_transforms();
+                         })
+        .exclusive();
+
+    // 弹簧臂防穿墙相机同步系统（依赖最新目标世界矩阵）
+    schedule_.add_system(ecs::Stage::PostUpdate, "engine.spring_arm_camera_sync",
+                         [this](ecs::SystemContext& ctx) {
+                             if (!physics_) return;
+                             const f32 dt = static_cast<f32>(ctx.dt);
+                             const bool allow_text = window_ != nullptr && !(ui_ && ui_->wants_text_input());
+                             const bool allow_mouse = allow_text && !(ui_ && ui_->wants_capture_mouse());
+                             ctx.world.view<TransformComponent, SpringArmCameraComponent>().each(
+                                 [this, dt, allow_text, allow_mouse](
+                                     ecs::Entity e, TransformComponent& tf, SpringArmCameraComponent& arm) {
+                                     if (!arm.enabled) return;
+                                     if (arm.accept_input && allow_text) {
+                                         const auto& input = window_->input();
+                                         const f32 look_x = actions_.axis_value(input, "LookX");
+                                         const f32 look_y = actions_.axis_value(input, "LookY");
+                                         if (std::abs(look_x) > 1e-4f || std::abs(look_y) > 1e-4f) {
+                                             arm.add_look_delta(
+                                                 -look_x * arm.gamepad_look_speed_deg * dt,
+                                                 look_y * arm.gamepad_look_speed_deg * dt);
+                                         }
+                                         if (allow_mouse) {
+                                             if (input.is_mouse_down(platform::MouseButton::Right)) {
+                                                 const auto md = input.mouse_delta();
+                                                 arm.add_look_delta(
+                                                     -md.x * arm.mouse_sensitivity,
+                                                     -md.y * arm.mouse_sensitivity);
+                                             }
+                                             const f32 wheel = input.scroll_delta().y;
+                                             if (std::abs(wheel) > 1e-4f) {
+                                                 arm.add_zoom_delta(wheel);
+                                             }
+                                         }
+                                     }
+                                     step_spring_arm_camera(scene_.world(), *physics_, e, tf, arm, dt);
+                                 });
                          })
         .exclusive();
 

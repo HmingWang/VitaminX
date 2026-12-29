@@ -210,6 +210,17 @@ bool AnimationStateMachine::get_bool(std::string_view name) const noexcept {
     return false;
 }
 
+void AnimationStateMachine::set_float(std::string_view name, f32 value) {
+    float_params.insert_or_assign(std::string{name}, value);
+}
+
+f32 AnimationStateMachine::get_float(std::string_view name) const noexcept {
+    if (auto it = float_params.find(std::string{name}); it != float_params.end()) {
+        return it->second;
+    }
+    return 0.0f;
+}
+
 void AnimationStateMachine::fire_trigger(std::string_view name) {
     triggers.emplace(name);
 }
@@ -325,18 +336,45 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             if (!tr.from_state.empty() && tr.from_state != "*" && tr.from_state != cur_name) {
                 continue;
             }
+            // 跳过通配符导致的自转移，防止误消费 trigger 或阻断后续转移
+            if (tr.to_state == cur_name) {
+                continue;
+            }
             bool matched = false;
-            if (tr.is_trigger) {
-                if (auto it = sm.triggers.find(tr.condition_param); it != sm.triggers.end()) {
-                    matched = true;
-                    sm.triggers.erase(it);
+            switch (tr.compare) {
+            case TransitionCompare::BoolOrTrigger:
+                if (tr.is_trigger) {
+                    if (auto it = sm.triggers.find(tr.condition_param); it != sm.triggers.end()) {
+                        matched = true;
+                        sm.triggers.erase(it);
+                    }
+                } else {
+                    if (auto it = sm.bool_params.find(tr.condition_param); it != sm.bool_params.end()) {
+                        matched = (it->second == tr.expected_value);
+                    }
                 }
-            } else {
-                if (auto it = sm.bool_params.find(tr.condition_param); it != sm.bool_params.end()) {
-                    matched = (it->second == tr.expected_value);
+                break;
+            case TransitionCompare::FloatGreater:
+                matched = (sm.get_float(tr.condition_param) > tr.threshold);
+                break;
+            case TransitionCompare::FloatLess:
+                matched = (sm.get_float(tr.condition_param) < tr.threshold);
+                break;
+            case TransitionCompare::FloatGreaterEqual:
+                matched = (sm.get_float(tr.condition_param) >= tr.threshold);
+                break;
+            case TransitionCompare::FloatLessEqual:
+                matched = (sm.get_float(tr.condition_param) <= tr.threshold);
+                break;
+            case TransitionCompare::OnClipFinished:
+                if (!anim.looping && anim.clip_index < clips.size()) {
+                    const f32 dur = std::max(clips[anim.clip_index].duration, 1e-4f);
+                    matched = (anim.time_sec >= dur - 1e-4f);
                 }
+                break;
             }
             if (matched) {
+                bool switched = false;
                 for (usize si = 0; si < sm.states.size(); ++si) {
                     if (sm.states[si].name == tr.to_state && si != sm.current_state) {
                         sm.current_state = si;
@@ -344,10 +382,13 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                         anim.speed = target.speed;
                         anim.looping = target.looping;
                         anim.crossfade_to(target.clip_index, tr.blend_duration);
+                        switched = true;
                         break;
                     }
                 }
-                break;
+                if (switched) {
+                    break;
+                }
             }
         }
     }

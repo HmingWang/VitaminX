@@ -45,6 +45,7 @@ target_sources(vx_engine
                 src/renderer2d.cppm
                 src/ui_renderer.cppm
                 src/animation.cppm
+                src/character.cppm
                 src/particles.cppm
                 src/async_loader.cppm
                 src/renderer.cppm
@@ -65,6 +66,7 @@ target_sources(vx_engine
         src/renderer2d.cpp
         src/ui_renderer.cpp
         src/animation.cpp
+        src/character.cpp
         src/particles.cpp
         src/async_loader.cpp
         src/renderer.cpp

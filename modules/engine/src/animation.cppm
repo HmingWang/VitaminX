@@ -139,19 +139,32 @@ struct AnimationState {
     bool looping{true};
 };
 
+// 动画状态机转移比较方式
+enum class TransitionCompare : u8 {
+    BoolOrTrigger = 0,
+    FloatGreater,
+    FloatLess,
+    FloatGreaterEqual,
+    FloatLessEqual,
+    OnClipFinished,
+};
+
 struct AnimationTransition {
     std::string from_state{};
     std::string to_state{};
-    std::string condition_param{}; // bool 参数或 trigger 参数名
+    std::string condition_param{}; // bool、float 或 trigger 参数名
     bool expected_value{true};
     bool is_trigger{false};
     f32 blend_duration{0.25f};
+    TransitionCompare compare{TransitionCompare::BoolOrTrigger};
+    f32 threshold{0.0f};
 };
 
 struct AnimationStateMachine {
     std::vector<AnimationState> states{};
     std::vector<AnimationTransition> transitions{};
     std::unordered_map<std::string, bool> bool_params{};
+    std::unordered_map<std::string, f32> float_params{};
     std::unordered_set<std::string> triggers{};
     usize current_state{0};
     bool active{false};
@@ -160,6 +173,8 @@ struct AnimationStateMachine {
     void add_transition(AnimationTransition transition);
     void set_bool(std::string_view name, bool value);
     bool get_bool(std::string_view name) const noexcept;
+    void set_float(std::string_view name, f32 value);
+    f32 get_float(std::string_view name) const noexcept;
     void fire_trigger(std::string_view name);
     const AnimationState* find_state(std::string_view name) const noexcept;
     std::string_view current_state_name() const noexcept;

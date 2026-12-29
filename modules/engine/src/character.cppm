@@ -1,0 +1,194 @@
+// ============================================================================
+// 模块分区：vx.engine:character（第三人称角色控制器、弹簧臂相机与人形骨骼资产）
+// 功能：提供与物理世界、动画状态机解耦的第三人称胶囊体角色控制器（含土狼时间、
+//       跳跃缓冲、相机相对移动、平滑转向与速度驱动融合）、带多射线探针防穿墙的
+//       弹簧臂过肩相机、13 骨骼程序化人形演示资产，以及面向 glTF 骨骼模型的
+//       动作剪辑与挂点骨骼名称智能适配工具。
+// 核心接口：
+//   LocomotionClipBindings
+//   CharacterControllerComponent
+//   SpringArmCameraComponent（add_look_delta/add_zoom_delta/yaw_rad/forward）
+//   make_demo_skinned_humanoid()
+//   resolve_locomotion_clips(), resolve_socket_bone_name()
+//   configure_locomotion_state_machine()
+//   step_character_controller(), step_spring_arm_camera()
+// 依赖：vx.core, vx.math, vx.ecs, vx.physics, vx.platform, :components, :animation
+// 用法：
+//   import vx.engine;
+//   auto asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_humanoid());
+//   auto binds = vx::engine::resolve_locomotion_clips(*asset);
+//   vx::engine::configure_locomotion_state_machine(anim, binds);
+//   vx::engine::step_character_controller(tf, cc, &anim, physics, dt);
+//   vx::engine::step_spring_arm_camera(world, physics, cam_e, cam_tf, arm, dt);
+// ============================================================================
+export module vx.engine:character;
+
+import std;
+import vx.core;
+import vx.math;
+import vx.ecs;
+import vx.physics;
+import vx.platform;
+import :components;
+import :animation;
+
+export namespace vx::engine {
+
+// 角色移动与动作动画剪辑索引映射
+struct LocomotionClipBindings {
+    usize idle_clip{0};
+    usize walk_clip{0};
+    usize run_clip{0};
+    usize jump_clip{0};
+    usize attack_clip{0};
+    bool has_walk{false};
+    bool has_run{false};
+    bool has_jump{false};
+    bool has_attack{false};
+};
+
+// 第三人称胶囊体角色控制器组件
+struct CharacterControllerComponent {
+    // 配置参数
+    bool enabled{true};
+    bool accept_input{true};
+    f32 capsule_radius{0.35f};
+    f32 capsule_half_height{0.55f};
+    u32 collision_layer_mask{0xFFFFFFFFu};
+    f32 max_slope_cos{0.65f};
+    f32 walk_speed{2.6f};
+    f32 run_speed{5.8f};
+    f32 acceleration{22.0f};
+    f32 deceleration{26.0f};
+    f32 air_control{0.35f};
+    f32 jump_speed{6.2f};
+    f32 coyote_time_sec{0.12f};
+    f32 jump_buffer_sec{0.12f};
+    f32 turn_speed_rad{11.0f};
+    f32 model_yaw_offset_deg{0.0f};
+    f32 walk_threshold{0.20f};
+    f32 run_threshold{3.6f};
+    bool drive_animator{true};
+    bool camera_relative_movement{true};
+
+    // 输入与运行态
+    math::Vec2 move_input{0.0f, 0.0f};
+    bool sprint_requested{false};
+    bool jump_requested{false};
+    bool attack_requested{false};
+    f32 reference_yaw_rad{0.0f};
+    math::Vec3 velocity{math::Vec3::zero()};
+    f32 horizontal_speed{0.0f};
+    f32 facing_yaw_rad{0.0f};
+    bool grounded{false};
+    math::Vec3 ground_normal{math::Vec3::up()};
+    f32 coyote_timer{0.0f};
+    f32 jump_buffer_timer{0.0f};
+    f32 air_time{0.0f};
+    u32 collision_count{0};
+
+    // 脚底原点到胶囊体中心的垂直偏移量
+    f32 capsule_center_offset_y() const noexcept {
+        return capsule_radius + capsule_half_height;
+    }
+};
+
+// 第三人称弹簧臂防穿墙相机组件
+struct SpringArmCameraComponent {
+    // 配置参数
+    bool enabled{true};
+    ecs::Entity target_entity{ecs::Entity::invalid()};
+    std::string target_name{};
+    math::Vec3 target_offset{0.0f, 1.45f, 0.0f};
+    math::Vec3 shoulder_offset{0.0f, 0.0f, 0.0f};
+    f32 yaw_deg{0.0f};
+    f32 pitch_deg{-16.0f};
+    f32 min_pitch_deg{-70.0f};
+    f32 max_pitch_deg{45.0f};
+    f32 arm_length{4.2f};
+    f32 min_arm_length{1.2f};
+    f32 max_arm_length{12.0f};
+    f32 probe_radius{0.25f};
+    u32 collision_layer_mask{0xFFFFFFFFu};
+    f32 follow_stiffness{14.0f};
+    f32 retract_speed{28.0f};
+    f32 recover_speed{7.5f};
+    f32 mouse_sensitivity{0.18f};
+    f32 gamepad_look_speed_deg{120.0f};
+    f32 zoom_sensitivity{0.55f};
+    bool accept_input{true};
+    bool sync_target_reference_yaw{true};
+
+    // 运行态
+    f32 current_arm_length{4.2f};
+    math::Vec3 smoothed_pivot{math::Vec3::zero()};
+    bool initialized{false};
+    bool collision_hit{false};
+    f32 hit_distance{4.2f};
+
+    void add_look_delta(f32 delta_yaw_deg, f32 delta_pitch_deg) noexcept {
+        yaw_deg += delta_yaw_deg;
+        while (yaw_deg > 180.0f) yaw_deg -= 360.0f;
+        while (yaw_deg < -180.0f) yaw_deg += 360.0f;
+        const f32 lo = std::min(min_pitch_deg, max_pitch_deg);
+        const f32 hi = std::max(min_pitch_deg, max_pitch_deg);
+        pitch_deg = std::clamp(pitch_deg + delta_pitch_deg, lo, hi);
+    }
+
+    void add_zoom_delta(f32 wheel_delta) noexcept {
+        const f32 lo = std::max(0.2f, std::min(min_arm_length, max_arm_length));
+        const f32 hi = std::max(lo, max_arm_length);
+        arm_length = std::clamp(arm_length - wheel_delta * zoom_sensitivity, lo, hi);
+    }
+
+    f32 yaw_rad() const noexcept {
+        return math::to_radians(yaw_deg);
+    }
+
+    math::Vec3 forward() const noexcept {
+        const f32 yaw = math::to_radians(yaw_deg);
+        const f32 pitch = math::to_radians(pitch_deg);
+        const f32 cp = std::cos(pitch);
+        return math::normalize_safe(
+            {-std::sin(yaw) * cp, std::sin(pitch), -std::cos(yaw) * cp},
+            math::Vec3::forward());
+    }
+};
+
+// 生成 13 骨骼程序化人形演示角色（含 Stand/Walk/Run/Jump/Attack 5 个动作与事件）
+SkeletonAsset make_demo_skinned_humanoid();
+
+// 按名称规则自动匹配骨骼资产中的 Idle/Walk/Run/Jump/Attack 动作剪辑
+LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noexcept;
+
+// 自动解析武器/特效挂点骨骼名（忽略大小写精确优先，其次子串回退）
+std::string resolve_socket_bone_name(
+    const SkeletonAsset& asset,
+    std::span<const std::string_view> preferred = {},
+    std::string_view fallback_substring = "Hand");
+
+// 基于动作剪辑绑定构建 Idle/Walk/Run/Jump/Attack 移动融合状态机
+void configure_locomotion_state_machine(
+    AnimatorComponent& anim,
+    const LocomotionClipBindings& bindings,
+    f32 walk_threshold = 0.20f,
+    f32 run_threshold = 3.6f);
+
+// 推进单个第三人称胶囊体角色控制器并同步动画状态机参数
+void step_character_controller(
+    TransformComponent& tf,
+    CharacterControllerComponent& cc,
+    AnimatorComponent* anim,
+    const physics::PhysicsWorld& physics,
+    f32 dt);
+
+// 推进单个带 5 射线探针防穿墙的弹簧臂相机并回写目标参考朝向
+void step_spring_arm_camera(
+    ecs::World& world,
+    const physics::PhysicsWorld& physics,
+    ecs::Entity camera_entity,
+    TransformComponent& cam_tf,
+    SpringArmCameraComponent& arm,
+    f32 dt);
+
+} // namespace vx::engine

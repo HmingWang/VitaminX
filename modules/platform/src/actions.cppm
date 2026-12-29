@@ -156,6 +156,17 @@ public:
         bind_action("Pause", ActionBinding::from_gamepad(GamepadButton::Start));
 
         bind_action("Fullscreen", ActionBinding::from_key(KeyCode::F11));
+
+        // 第三人称角色控制与视角默认绑定
+        bind_action("Sprint", ActionBinding::from_key(KeyCode::LeftShift));
+        bind_action("Sprint", ActionBinding::from_key(KeyCode::RightShift));
+        bind_action("Sprint", ActionBinding::from_gamepad(GamepadButton::LeftBumper));
+
+        bind_action("Attack", ActionBinding::from_key(KeyCode::F));
+        bind_action("Attack", ActionBinding::from_gamepad(GamepadButton::B));
+
+        bind_axis("LookX", AxisBinding::from_gamepad_axis(GamepadAxis::RightX, 0.15f, 1.0f));
+        bind_axis("LookY", AxisBinding::from_gamepad_axis(GamepadAxis::RightY, 0.15f, -1.0f));
     }
 
     bool is_action_down(const InputState& input, std::string_view name) const noexcept {

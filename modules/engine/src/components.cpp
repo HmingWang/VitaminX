@@ -127,7 +127,35 @@ void register_builtin_components(reflect::TypeRegistry& registry) {
         .property("bone_name", &BoneSocketComponent::bone_name)
         .property("local_offset", &BoneSocketComponent::local_offset)
         .property("local_euler_deg", &BoneSocketComponent::local_euler_deg)
-        .property("enabled", &BoneSocketComponent::enabled);
+        .property("enabled", &BoneSocketComponent::enabled)
+        .property("follow_rotation", &BoneSocketComponent::follow_rotation);
+
+    registry.register_type<CharacterControllerComponent>("vx::engine::CharacterControllerComponent")
+        .property("enabled", &CharacterControllerComponent::enabled)
+        .property("accept_input", &CharacterControllerComponent::accept_input)
+        .property("capsule_radius", &CharacterControllerComponent::capsule_radius)
+        .property("capsule_half_height", &CharacterControllerComponent::capsule_half_height)
+        .property("walk_speed", &CharacterControllerComponent::walk_speed)
+        .property("run_speed", &CharacterControllerComponent::run_speed)
+        .property("jump_speed", &CharacterControllerComponent::jump_speed)
+        .property("turn_speed_rad", &CharacterControllerComponent::turn_speed_rad)
+        .property("model_yaw_offset_deg", &CharacterControllerComponent::model_yaw_offset_deg)
+        .property("drive_animator", &CharacterControllerComponent::drive_animator)
+        .property("camera_relative_movement", &CharacterControllerComponent::camera_relative_movement);
+
+    registry.register_type<SpringArmCameraComponent>("vx::engine::SpringArmCameraComponent")
+        .property("enabled", &SpringArmCameraComponent::enabled)
+        .property("target_name", &SpringArmCameraComponent::target_name)
+        .property("target_offset", &SpringArmCameraComponent::target_offset)
+        .property("shoulder_offset", &SpringArmCameraComponent::shoulder_offset)
+        .property("yaw_deg", &SpringArmCameraComponent::yaw_deg)
+        .property("pitch_deg", &SpringArmCameraComponent::pitch_deg)
+        .property("arm_length", &SpringArmCameraComponent::arm_length)
+        .property("min_arm_length", &SpringArmCameraComponent::min_arm_length)
+        .property("max_arm_length", &SpringArmCameraComponent::max_arm_length)
+        .property("probe_radius", &SpringArmCameraComponent::probe_radius)
+        .property("accept_input", &SpringArmCameraComponent::accept_input)
+        .property("sync_target_reference_yaw", &SpringArmCameraComponent::sync_target_reference_yaw);
 
     registry.register_type<NavAgentComponent>("vx::engine::NavAgentComponent")
         .property("enabled", &NavAgentComponent::enabled)

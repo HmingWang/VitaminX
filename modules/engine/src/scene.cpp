@@ -351,7 +351,57 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             bs_obj.set("local_offset", vec3_to_json(bs->local_offset));
             bs_obj.set("local_euler_deg", vec3_to_json(bs->local_euler_deg));
             bs_obj.set("enabled", bs->enabled);
+            bs_obj.set("follow_rotation", bs->follow_rotation);
             item.set("bone_socket", std::move(bs_obj));
+        }
+
+        if (const auto* cc = world.try_get<CharacterControllerComponent>(e)) {
+            io::JsonValue cc_obj = io::JsonValue::object();
+            cc_obj.set("enabled", cc->enabled);
+            cc_obj.set("accept_input", cc->accept_input);
+            cc_obj.set("capsule_radius", static_cast<f64>(cc->capsule_radius));
+            cc_obj.set("capsule_half_height", static_cast<f64>(cc->capsule_half_height));
+            cc_obj.set("max_slope_cos", static_cast<f64>(cc->max_slope_cos));
+            cc_obj.set("walk_speed", static_cast<f64>(cc->walk_speed));
+            cc_obj.set("run_speed", static_cast<f64>(cc->run_speed));
+            cc_obj.set("acceleration", static_cast<f64>(cc->acceleration));
+            cc_obj.set("deceleration", static_cast<f64>(cc->deceleration));
+            cc_obj.set("air_control", static_cast<f64>(cc->air_control));
+            cc_obj.set("jump_speed", static_cast<f64>(cc->jump_speed));
+            cc_obj.set("coyote_time_sec", static_cast<f64>(cc->coyote_time_sec));
+            cc_obj.set("jump_buffer_sec", static_cast<f64>(cc->jump_buffer_sec));
+            cc_obj.set("turn_speed_rad", static_cast<f64>(cc->turn_speed_rad));
+            cc_obj.set("model_yaw_offset_deg", static_cast<f64>(cc->model_yaw_offset_deg));
+            cc_obj.set("walk_threshold", static_cast<f64>(cc->walk_threshold));
+            cc_obj.set("run_threshold", static_cast<f64>(cc->run_threshold));
+            cc_obj.set("drive_animator", cc->drive_animator);
+            cc_obj.set("camera_relative_movement", cc->camera_relative_movement);
+            item.set("character_controller", std::move(cc_obj));
+        }
+
+        if (const auto* arm = world.try_get<SpringArmCameraComponent>(e)) {
+            io::JsonValue arm_obj = io::JsonValue::object();
+            arm_obj.set("enabled", arm->enabled);
+            arm_obj.set("target_name", arm->target_name);
+            arm_obj.set("target_offset", vec3_to_json(arm->target_offset));
+            arm_obj.set("shoulder_offset", vec3_to_json(arm->shoulder_offset));
+            arm_obj.set("yaw_deg", static_cast<f64>(arm->yaw_deg));
+            arm_obj.set("pitch_deg", static_cast<f64>(arm->pitch_deg));
+            arm_obj.set("min_pitch_deg", static_cast<f64>(arm->min_pitch_deg));
+            arm_obj.set("max_pitch_deg", static_cast<f64>(arm->max_pitch_deg));
+            arm_obj.set("arm_length", static_cast<f64>(arm->arm_length));
+            arm_obj.set("min_arm_length", static_cast<f64>(arm->min_arm_length));
+            arm_obj.set("max_arm_length", static_cast<f64>(arm->max_arm_length));
+            arm_obj.set("probe_radius", static_cast<f64>(arm->probe_radius));
+            arm_obj.set("follow_stiffness", static_cast<f64>(arm->follow_stiffness));
+            arm_obj.set("retract_speed", static_cast<f64>(arm->retract_speed));
+            arm_obj.set("recover_speed", static_cast<f64>(arm->recover_speed));
+            arm_obj.set("mouse_sensitivity", static_cast<f64>(arm->mouse_sensitivity));
+            arm_obj.set("gamepad_look_speed_deg", static_cast<f64>(arm->gamepad_look_speed_deg));
+            arm_obj.set("zoom_sensitivity", static_cast<f64>(arm->zoom_sensitivity));
+            arm_obj.set("accept_input", arm->accept_input);
+            arm_obj.set("sync_target_reference_yaw", arm->sync_target_reference_yaw);
+            item.set("spring_arm_camera", std::move(arm_obj));
         }
 
         if (const auto* nav = world.try_get<NavAgentComponent>(e)) {
@@ -709,6 +759,8 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             }
             if (anim.asset_path == "procedural:demo_beacon") {
                 anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_beacon());
+            } else if (anim.asset_path == "procedural:demo_humanoid") {
+                anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
             } else if (anim.asset_path.starts_with('/') && vfs != nullptr) {
                 if (auto loaded = load_gltf_skinned_asset(*vfs, anim.asset_path)) {
                     anim.asset = std::make_shared<SkeletonAsset>(std::move(*loaded));
@@ -751,7 +803,94 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             if (const auto* en = bs_val->find("enabled")) {
                 if (auto b = en->as_bool()) bs.enabled = *b;
             }
+            if (const auto* fr = bs_val->find("follow_rotation")) {
+                if (auto b = fr->as_bool()) bs.follow_rotation = *b;
+            }
             world.emplace<BoneSocketComponent>(e, std::move(bs));
+        }
+
+        if (const auto* cc_val = item.find("character_controller"); cc_val && cc_val->is_object()) {
+            CharacterControllerComponent cc{};
+            auto load_f32 = [&](std::string_view key, f32& dst) {
+                if (const auto* jv = cc_val->find(key)) {
+                    if (auto v = jv->as_f64()) dst = static_cast<f32>(*v);
+                }
+            };
+            auto load_bool = [&](std::string_view key, bool& dst) {
+                if (const auto* jv = cc_val->find(key)) {
+                    if (auto b = jv->as_bool()) dst = *b;
+                }
+            };
+            load_bool("enabled", cc.enabled);
+            load_bool("accept_input", cc.accept_input);
+            load_f32("capsule_radius", cc.capsule_radius);
+            load_f32("capsule_half_height", cc.capsule_half_height);
+            load_f32("max_slope_cos", cc.max_slope_cos);
+            load_f32("walk_speed", cc.walk_speed);
+            load_f32("run_speed", cc.run_speed);
+            load_f32("acceleration", cc.acceleration);
+            load_f32("deceleration", cc.deceleration);
+            load_f32("air_control", cc.air_control);
+            load_f32("jump_speed", cc.jump_speed);
+            load_f32("coyote_time_sec", cc.coyote_time_sec);
+            load_f32("jump_buffer_sec", cc.jump_buffer_sec);
+            load_f32("turn_speed_rad", cc.turn_speed_rad);
+            load_f32("model_yaw_offset_deg", cc.model_yaw_offset_deg);
+            load_f32("walk_threshold", cc.walk_threshold);
+            load_f32("run_threshold", cc.run_threshold);
+            load_bool("drive_animator", cc.drive_animator);
+            load_bool("camera_relative_movement", cc.camera_relative_movement);
+            if (cc.drive_animator) {
+                if (auto* anim = world.try_get<AnimatorComponent>(e);
+                    anim && anim->asset && anim->state_machine.states.empty()) {
+                    configure_locomotion_state_machine(
+                        *anim, resolve_locomotion_clips(*anim->asset),
+                        cc.walk_threshold, cc.run_threshold);
+                }
+            }
+            world.emplace<CharacterControllerComponent>(e, std::move(cc));
+        }
+
+        if (const auto* arm_val = item.find("spring_arm_camera"); arm_val && arm_val->is_object()) {
+            SpringArmCameraComponent arm{};
+            auto load_f32 = [&](std::string_view key, f32& dst) {
+                if (const auto* jv = arm_val->find(key)) {
+                    if (auto v = jv->as_f64()) dst = static_cast<f32>(*v);
+                }
+            };
+            auto load_bool = [&](std::string_view key, bool& dst) {
+                if (const auto* jv = arm_val->find(key)) {
+                    if (auto b = jv->as_bool()) dst = *b;
+                }
+            };
+            load_bool("enabled", arm.enabled);
+            if (const auto* tn = arm_val->find("target_name")) {
+                if (auto s = tn->as_string()) arm.target_name = std::string{*s};
+            }
+            if (const auto* to = arm_val->find("target_offset")) {
+                if (auto v = json_to_vec3(*to)) arm.target_offset = *v;
+            }
+            if (const auto* so = arm_val->find("shoulder_offset")) {
+                if (auto v = json_to_vec3(*so)) arm.shoulder_offset = *v;
+            }
+            load_f32("yaw_deg", arm.yaw_deg);
+            load_f32("pitch_deg", arm.pitch_deg);
+            load_f32("min_pitch_deg", arm.min_pitch_deg);
+            load_f32("max_pitch_deg", arm.max_pitch_deg);
+            load_f32("arm_length", arm.arm_length);
+            load_f32("min_arm_length", arm.min_arm_length);
+            load_f32("max_arm_length", arm.max_arm_length);
+            load_f32("probe_radius", arm.probe_radius);
+            load_f32("follow_stiffness", arm.follow_stiffness);
+            load_f32("retract_speed", arm.retract_speed);
+            load_f32("recover_speed", arm.recover_speed);
+            load_f32("mouse_sensitivity", arm.mouse_sensitivity);
+            load_f32("gamepad_look_speed_deg", arm.gamepad_look_speed_deg);
+            load_f32("zoom_sensitivity", arm.zoom_sensitivity);
+            load_bool("accept_input", arm.accept_input);
+            load_bool("sync_target_reference_yaw", arm.sync_target_reference_yaw);
+            arm.current_arm_length = arm.arm_length;
+            world.emplace<SpringArmCameraComponent>(e, std::move(arm));
         }
 
         if (const auto* nav_val = item.find("nav_agent"); nav_val && nav_val->is_object()) {
@@ -1203,6 +1342,7 @@ void Scene::rebuild_nav_grid_from_static_bodies(f32 agent_radius) {
 
 void sync_bone_sockets(Scene& scene) {
     auto& world = scene.world();
+    bool any_updated = false;
     world.view<TransformComponent, BoneSocketComponent>().each(
         [&](TransformComponent& tf, BoneSocketComponent& bs) {
             if (!bs.enabled) return;
@@ -1229,17 +1369,24 @@ void sync_bone_sockets(Scene& scene) {
             };
             const math::Mat4 world_m = target_tf->world_matrix * (*bone_pose) * offset.to_mat4();
             tf.local.position = world_m.cols[3].xyz();
-            const math::Vec3 c0 = math::normalize_safe(world_m.cols[0].xyz(), math::Vec3::right());
-            const math::Vec3 c1 = math::normalize_safe(world_m.cols[1].xyz(), math::Vec3::up());
-            const math::Vec3 c2 = math::normalize_safe(world_m.cols[2].xyz(), {0.0f, 0.0f, 1.0f});
-            math::Mat3 rot_m{};
-            rot_m.cols[0] = c0;
-            rot_m.cols[1] = c1;
-            rot_m.cols[2] = c2;
-            tf.local.rotation = math::Quat::from_mat3(rot_m).normalize();
+            if (bs.follow_rotation) {
+                const math::Vec3 c0 = math::normalize_safe(world_m.cols[0].xyz(), math::Vec3::right());
+                const math::Vec3 c1 = math::normalize_safe(world_m.cols[1].xyz(), math::Vec3::up());
+                const math::Vec3 c2 = math::normalize_safe(world_m.cols[2].xyz(), {0.0f, 0.0f, 1.0f});
+                math::Mat3 rot_m{};
+                rot_m.cols[0] = c0;
+                rot_m.cols[1] = c1;
+                rot_m.cols[2] = c2;
+                tf.local.rotation = math::Quat::from_mat3(rot_m).normalize();
+            }
             tf.world_matrix = tf.local.to_mat4();
             tf.dirty = true;
+            any_updated = true;
         });
+    // 立即传播世界矩阵，确保挂点武器子实体（如剑尖粒子/光源）同帧零延迟同步
+    if (any_updated) {
+        scene.update_transforms();
+    }
 }
 
 } // namespace vx::engine
