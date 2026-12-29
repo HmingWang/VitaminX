@@ -408,4 +408,43 @@ void EditorLogBuffer::clear() {
     }
 }
 
+void UndoStack::push(UndoAction action) {
+    redo_stack_.clear();
+    undo_stack_.push_back(std::move(action));
+    if (undo_stack_.size() > max_steps_) {
+        undo_stack_.erase(undo_stack_.begin());
+    }
+}
+
+bool UndoStack::undo() {
+    if (undo_stack_.empty()) {
+        return false;
+    }
+    UndoAction act = std::move(undo_stack_.back());
+    undo_stack_.pop_back();
+    if (act.undo) {
+        act.undo();
+    }
+    redo_stack_.push_back(std::move(act));
+    return true;
+}
+
+bool UndoStack::redo() {
+    if (redo_stack_.empty()) {
+        return false;
+    }
+    UndoAction act = std::move(redo_stack_.back());
+    redo_stack_.pop_back();
+    if (act.redo) {
+        act.redo();
+    }
+    undo_stack_.push_back(std::move(act));
+    return true;
+}
+
+void UndoStack::clear() noexcept {
+    undo_stack_.clear();
+    redo_stack_.clear();
+}
+
 } // namespace vx::engine

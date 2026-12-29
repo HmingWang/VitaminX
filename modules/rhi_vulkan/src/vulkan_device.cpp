@@ -24,6 +24,7 @@ vk::Format to_vk_format(Format fmt) noexcept {
     case Format::R32G32_Float: return vk::Format::eR32G32Sfloat;
     case Format::R32G32B32_Float: return vk::Format::eR32G32B32Sfloat;
     case Format::R32G32B32A32_Float: return vk::Format::eR32G32B32A32Sfloat;
+    case Format::R16G16B16A16_Float: return vk::Format::eR16G16B16A16Sfloat;
     case Format::D32_Float: return vk::Format::eD32Sfloat;
     case Format::D24_Unorm_S8_Uint: return vk::Format::eD24UnormS8Uint;
     }
@@ -40,6 +41,7 @@ Format from_vk_format(vk::Format fmt) noexcept {
     case vk::Format::eR32G32Sfloat: return Format::R32G32_Float;
     case vk::Format::eR32G32B32Sfloat: return Format::R32G32B32_Float;
     case vk::Format::eR32G32B32A32Sfloat: return Format::R32G32B32A32_Float;
+    case vk::Format::eR16G16B16A16Sfloat: return Format::R16G16B16A16_Float;
     case vk::Format::eD32Sfloat: return Format::D32_Float;
     case vk::Format::eD24UnormS8Uint: return Format::D24_Unorm_S8_Uint;
     default: return Format::Undefined;
@@ -1020,10 +1022,16 @@ public:
             if (desc.enable_blend) {
                 color_blend_att.blendEnable = vk::True;
                 color_blend_att.srcColorBlendFactor = vk::BlendFactor::eSrcAlpha;
-                color_blend_att.dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
+                color_blend_att.dstColorBlendFactor =
+                    (desc.blend_mode == BlendMode::Additive)
+                        ? vk::BlendFactor::eOne
+                        : vk::BlendFactor::eOneMinusSrcAlpha;
                 color_blend_att.colorBlendOp = vk::BlendOp::eAdd;
                 color_blend_att.srcAlphaBlendFactor = vk::BlendFactor::eOne;
-                color_blend_att.dstAlphaBlendFactor = vk::BlendFactor::eZero;
+                color_blend_att.dstAlphaBlendFactor =
+                    (desc.blend_mode == BlendMode::Additive)
+                        ? vk::BlendFactor::eOne
+                        : vk::BlendFactor::eZero;
                 color_blend_att.alphaBlendOp = vk::BlendOp::eAdd;
             }
             vk::PipelineColorBlendStateCreateInfo color_blend{};

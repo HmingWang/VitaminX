@@ -5,7 +5,7 @@ struct PointLight {
     vec4 color_intensity;
 };
 
-// Set 0 Binding 0：每帧 PBR 场景 Uniform 缓冲（320B）
+// Set 0 Binding 0：每帧 PBR 场景 Uniform 缓冲（384B）
 layout(set = 0, binding = 0) uniform SceneUBO {
     mat4 view_proj;
     mat4 light_view_proj;
@@ -13,14 +13,19 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 dir_light_color_ambient;
     vec4 camera_pos_light_count;
     vec4 shadow_params;
+    vec4 env_params;   // x=hdr_output, y=env_intensity, z=exposure, w=reserved
+    vec4 sky_zenith;
+    vec4 sky_horizon;
+    vec4 sky_ground;
     PointLight point_lights[4];
 } u_scene;
 
-// 每绘制调用 PBR 推送常量（96B）
+// 每绘制调用 PBR 推送常量（112B）
 layout(push_constant) uniform DrawPC {
     mat4 model;
     vec4 base_color;
-    vec4 pbr_params; // x=metallic, y=roughness, z=ao, w=emissive
+    vec4 pbr_params;   // x=metallic, y=roughness, z=ao, w=emissive
+    vec4 extra_params; // x=normal_scale
 } pc;
 
 layout(location = 0) in vec3 in_pos;
@@ -34,6 +39,7 @@ layout(location = 2) out vec4 out_color;
 layout(location = 3) out vec2 out_uv;
 layout(location = 4) out vec4 out_light_clip_pos;
 layout(location = 5) out vec4 out_pbr_params;
+layout(location = 6) out vec4 out_extra_params;
 
 void main() {
     vec4 world_pos = pc.model * vec4(in_pos, 1.0);
@@ -44,4 +50,5 @@ void main() {
     out_uv = in_uv;
     out_light_clip_pos = u_scene.light_view_proj * world_pos;
     out_pbr_params = pc.pbr_params;
+    out_extra_params = pc.extra_params;
 }

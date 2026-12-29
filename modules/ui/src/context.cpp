@@ -982,6 +982,45 @@ void UiContext::tree_pop() {
     ImGui::TreePop();
 }
 
+bool UiContext::begin_drag_drop_source() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    return ImGui::BeginDragDropSource(ImGuiDragDropFlags_None);
+}
+
+void UiContext::set_drag_drop_payload_u64(std::string_view type, u64 value) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const std::string t = to_null_terminated(type);
+    ImGui::SetDragDropPayload(t.c_str(), &value, sizeof(u64));
+}
+
+void UiContext::end_drag_drop_source() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::EndDragDropSource();
+}
+
+bool UiContext::begin_drag_drop_target() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    return ImGui::BeginDragDropTarget();
+}
+
+std::optional<u64> UiContext::accept_drag_drop_payload_u64(std::string_view type) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const std::string t = to_null_terminated(type);
+    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(t.c_str())) {
+        if (payload->Data && payload->DataSize == static_cast<int>(sizeof(u64))) {
+            u64 val = 0;
+            std::memcpy(&val, payload->Data, sizeof(u64));
+            return val;
+        }
+    }
+    return std::nullopt;
+}
+
+void UiContext::end_drag_drop_target() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::EndDragDropTarget();
+}
+
 bool UiContext::begin_child(std::string_view id, math::Vec2 size, bool border) {
     ImGui::SetCurrentContext(impl_->ctx);
     const std::string s = to_null_terminated(id);

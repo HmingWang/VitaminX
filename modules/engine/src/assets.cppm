@@ -110,10 +110,11 @@ public:
     TextureAssetHandle find_texture(std::string_view name) const noexcept;
     bool destroy_texture(TextureAssetHandle handle);
 
-    // 延迟创建的默认线性重复采样器、像素最近邻采样器与 1x1 白色兜底纹理
+    // 延迟创建的默认线性重复采样器、像素最近邻采样器、1x1 白色兜底纹理与平坦法线纹理
     Result<rhi::SamplerHandle> default_sampler();
     Result<rhi::SamplerHandle> nearest_sampler();
     Result<TextureAssetHandle> white_texture();
+    Result<TextureAssetHandle> flat_normal_texture();
 
     // 从 VFS 读取并校验 SPIR-V 字节码（按 4 字节 u32 对齐）
     Result<std::vector<u32>> load_spirv_words(std::string_view virtual_path) const;
@@ -142,6 +143,7 @@ private:
     rhi::SamplerHandle default_sampler_{rhi::SamplerHandle::invalid()};
     rhi::SamplerHandle nearest_sampler_{rhi::SamplerHandle::invalid()};
     TextureAssetHandle white_texture_{TextureAssetHandle::invalid()};
+    TextureAssetHandle flat_normal_texture_{TextureAssetHandle::invalid()};
 };
 
 } // namespace vx::engine

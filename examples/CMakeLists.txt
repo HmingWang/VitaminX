@@ -76,6 +76,7 @@ if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
     set(_eng_shaders
         mesh3d.vert
         mesh3d.frag
+        skinned_mesh3d.vert
         shadow_depth.vert
         debug_line.vert
         debug_line.frag
@@ -83,6 +84,14 @@ if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
         sprite2d.frag
         imgui.vert
         imgui.frag
+        fullscreen.vert
+        skybox.vert
+        skybox.frag
+        post_bright.frag
+        post_blur.frag
+        post_tonemap.frag
+        particle.vert
+        particle.frag
     )
     foreach (_sh IN LISTS _eng_shaders)
         set(_sh_in "${CMAKE_CURRENT_SOURCE_DIR}/engine_sandbox/shaders/${_sh}")

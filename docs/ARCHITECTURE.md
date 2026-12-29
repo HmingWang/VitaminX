@@ -112,7 +112,10 @@ flowchart TD
 | **Phase 14** | `vx.ui` / `vx.platform` / `vx.engine` | **交互式 UI 与纯 C++23 TrueType 中文字体系统**：SDL3 UTF-8 输入法支持、零第三方依赖 `.ttf`/`.ttc` 解析（`cmap` 4/12、简单/复合字形、4× 垂直超采样抗锯齿、`1024×1024` 动态图集与系统 CJK 字体自动探测）、栈式行列布局、即时模式交互控件、交互式中文反射检查器 `ReflectInspector::draw_ui()` 及升级版 `vx_engine_sandbox` / `vx_arena_game` | 已完成 |
 | **Phase 15** | `vx.ui` / `vx.engine` | **现代 SDF UI 升级**：单 Quad 硬件抗锯齿圆角/垂直渐变/阴影/图标与 HiDPI 字体光栅化（历史演进，已于 Phase 16 替换为 Dear ImGui） | 已完成 |
 | **Phase 16** | `third_party/imgui` / `vx.ui` / `vx.engine` | **Dear ImGui (`v1.93.1-docking`) 模块化集成**：在 `.cpp` 实现单元严格隔离 `imgui.h`，对外保持纯 C++23 模块接口（`:draw_data` / `:context`）；支持 Docking、键盘导航、`RendererHasTextures` 动态中文字体图集、`imgui.{vert,frag}` sRGB 颜色准确转换、双缓冲 RHI 原生 `UiRenderer` 与编辑器级反射检查器 | 已完成 |
-| **Phase 17** | `vx.ui` / `vx.engine` / `vx_editor` | **可视化引擎编辑器工作台**：离屏 `SceneRenderer` 3D 视口纹理自适应缩放与外部纹理注册、自由漫游 `EditorCamera`、世界 AABB 射线拾取、3D `TransformGizmo`（平移/旋转/缩放 + 层级局部空间换算）、增强场景 JSON 序列化（网格/光源/刚体）、可增删组件检查器、实时日志控制台、VFS 资产浏览器、四联 ImGui Docking 布局及 Play/Pause/Stop 场景快照还原（共 **20 项** CTest） | 已完成（当前） |
+| **Phase 17** | `vx.ui` / `vx.engine` / `vx_editor` | **可视化引擎编辑器工作台**：离屏 `SceneRenderer` 3D 视口纹理自适应缩放与外部纹理注册、自由漫游 `EditorCamera`、世界 AABB 射线拾取、3D `TransformGizmo`（平移/旋转/缩放 + 层级局部空间换算）、增强场景 JSON 序列化（网格/光源/刚体）、可增删组件检查器、实时日志控制台、VFS 资产浏览器、四联 ImGui Docking 布局及 Play/Pause/Stop 场景快照还原 | 已完成 |
+| **Phase 18** | `vx.rhi` / `vx.rhi.vulkan` / `vx.engine` | **现代 3D 渲染画质升级**：`R16G16B16A16_Float` HDR 目标 + `BlendMode::Additive`、纯 C++23 PNG 编解码器（完整 RFC 1950/1951 Inflate + 5 种滤波）与程序化斜切法线贴图、多贴图 PBR（`normal`/`mr`/`emissive`）+ 屏幕空间切线架 + IBL 天空反射近似、程序化物理天空盒与半分辨率 Bloom + ACES Filmic 色调映射多 Pass `RenderGraph` | 已完成 |
+| **Phase 19** | `vx.engine` | **骨骼动画、3D 粒子与异步资产加载**：64 骨骼 `SkeletonAsset` / `AnimatorComponent` 与 GPU 蒙皮着色器（`skinned_mesh3d.vert`）、程序化三节摆动灯塔与 glTF 蒙皮加载接口；HDR 叠加发光 3D 广告牌粒子系统（`ParticleEmitterComponent` + `ParticleRenderer`）；基于 `vx.async` 线程池的 `AsyncAssetLoader` 多线程解码 + 主线程 GPU 上传 | 已完成 |
+| **Phase 20** | `third_party/lua` / `vx.script` / `vx.engine` / `vx_editor` | **Lua 5.4.8 脚本热更与编辑器进阶**：C++23 模块化 `vx.script`（PIMPL 零 `lua.h` 泄漏 + FNV-1a VFS 热重载 + 原生 ECS/反射绑定）、编辑器 `UndoStack`（`Ctrl+Z/Y`）、层级树拖拽改父节点、环境/后处理实时调参面板、内置 `Profiler` 耗时图表、`.gitignore` 与全套单元测试（共 **21 项** CTest） | 已完成（当前） |
 
 ## 跨平台策略（Windows / macOS / Linux）
 

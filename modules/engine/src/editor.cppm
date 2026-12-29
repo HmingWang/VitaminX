@@ -138,4 +138,35 @@ private:
     bool attached_{false};
 };
 
+// 可撤销/重做操作项
+struct UndoAction {
+    std::string label{};
+    std::function<void()> undo{};
+    std::function<void()> redo{};
+};
+
+// 编辑器 Undo / Redo 命令栈（默认上限 128 步）
+class UndoStack {
+public:
+    explicit UndoStack(usize max_steps = 128) noexcept : max_steps_(std::max<usize>(max_steps, 1u)) {}
+
+    void push(UndoAction action);
+    bool undo();
+    bool redo();
+    void clear() noexcept;
+
+    bool can_undo() const noexcept { return !undo_stack_.empty(); }
+    bool can_redo() const noexcept { return !redo_stack_.empty(); }
+    usize undo_count() const noexcept { return undo_stack_.size(); }
+    usize redo_count() const noexcept { return redo_stack_.size(); }
+    std::string_view last_undo_label() const noexcept {
+        return undo_stack_.empty() ? std::string_view{} : std::string_view{undo_stack_.back().label};
+    }
+
+private:
+    usize max_steps_{128};
+    std::vector<UndoAction> undo_stack_{};
+    std::vector<UndoAction> redo_stack_{};
+};
+
 } // namespace vx::engine

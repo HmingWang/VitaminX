@@ -1,14 +1,20 @@
-# 构建产物
-build/
-out/
-.vs/
-.cache/
-compile_commands.json
-
-# IDE 与操作系统临时文件
+# 构建输出与缓存
+/build/
+/out/
+/cmake-build-*/
 *.user
 *.suo
+*.db
 *.VC.db
-*.VC.VC.opendb
+*.ipch
+.vs/
+.vscode/ipch/
+
+# 编辑器运行时布局文件
+*.ini
+editor_scene.json
+imgui_log.txt
+
+# 操作系统临时文件
 .DS_Store
 Thumbs.db

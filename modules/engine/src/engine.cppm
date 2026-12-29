@@ -10,8 +10,11 @@
 //   :scene       — EntityBuilder 流式构造器、Scene 层级变换传播与 JSON 序列化/反序列化
 //   :debug_draw  — 3D 线框调试绘制（线段/射线/AABB/坐标轴/网格/球体/视锥体）
 //   :renderer2d  — 2D 精灵批渲染器（按图层与纹理排序合批、旋转/锚点/UV/Alpha 混合）
-//   :ui_renderer — 现代 SDF UI 硬件抗锯齿批渲染器（圆角/渐变/外阴影/矢量图标/逐批次 Scissor）
-//   :renderer    — PBR 场景渲染器（320B 场景 UBO、多点光源、PCF 阴影贴图与 3-Pass RenderGraph）
+//   :ui_renderer — Dear ImGui RHI 原生批渲染器（双缓冲 + 动态纹理管理 + 逐命令 Scissor）
+//   :animation   — 骨骼蒙皮动画（64 骨骼调色板求值、程序化灯塔、glTF 蒙皮加载）
+//   :particles   — 3D 广告牌粒子发射器与 HDR 叠加批渲染器
+//   :async_loader — 基于 JobSystem 的多线程异步纹理/网格加载器
+//   :renderer    — HDR PBR 场景渲染器（Skybox/IBL、Bloom、ACES 色调映射、PCF 阴影与多 Pass RenderGraph）
 //   :hot_reload  — 跨平台 VFS 资产内容哈希热重载器（支持纹理/glTF 原位重载与自定义回调）
 //   :inspector   — 基于 vx.reflect 的实时实体属性检查、字符串编辑与 JSON 导出器
 //   :overlay     — 纯 C++23 内置 8x8 位图字体图集与实时 Profiler/RenderStats/检查器 HUD
@@ -35,6 +38,9 @@ export import :scene;
 export import :debug_draw;
 export import :renderer2d;
 export import :ui_renderer;
+export import :animation;
+export import :particles;
+export import :async_loader;
 export import :renderer;
 export import :hot_reload;
 export import :inspector;

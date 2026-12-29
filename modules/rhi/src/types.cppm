@@ -67,8 +67,15 @@ enum class Format : u8 {
     R32G32_Float,
     R32G32B32_Float,
     R32G32B32A32_Float,
+    R16G16B16A16_Float,
     D32_Float,
     D24_Unorm_S8_Uint,
+};
+
+// 混合模式
+enum class BlendMode : u8 {
+    Alpha = 0,
+    Additive,
 };
 
 // 缓冲区用途标志
@@ -277,6 +284,7 @@ struct GraphicsPipelineDesc {
     f32 depth_bias_constant{1.25f};
     f32 depth_bias_slope{1.75f};
     bool enable_blend{false};
+    BlendMode blend_mode{BlendMode::Alpha};
     u32 push_constant_size{0};
     std::vector<BindingType> bind_group_layout{}; // Set 0 中 binding 0..N-1 的类型布局
     std::string debug_name{};

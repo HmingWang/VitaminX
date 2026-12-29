@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.30)
 # 必须在 project() 启用 CXX 编译器之前开启实验性 C++23 `import std;` 支持。
 include(cmake/ImportStd.cmake)
 
-project(VitaminX VERSION 0.1.0 LANGUAGES CXX)
+project(VitaminX VERSION 0.1.0 LANGUAGES C CXX)
 
 if (NOT "23" IN_LIST CMAKE_CXX_COMPILER_IMPORT_STD)
     message(FATAL_ERROR
@@ -100,7 +100,7 @@ endif ()
 
 message(STATUS "VitaminX ${PROJECT_VERSION} | OS=${CMAKE_SYSTEM_NAME} (${CMAKE_SYSTEM_PROCESSOR}) | "
                "CXX=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} | "
-               "import_std=[${CMAKE_CXX_COMPILER_IMPORT_STD}] | SDL3=${VX_HAS_SDL3} | Vulkan=${VX_HAS_VULKAN} | Miniaudio=${VX_HAS_MINIAUDIO} | ImGui=ON (1.93.1-docking)")
+               "import_std=[${CMAKE_CXX_COMPILER_IMPORT_STD}] | SDL3=${VX_HAS_SDL3} | Vulkan=${VX_HAS_VULKAN} | Miniaudio=${VX_HAS_MINIAUDIO} | ImGui=ON (1.93.1-docking) | Lua=ON (5.4.8)")
 
 # 仅作用于项目自身的编译选项；切勿使用全局 add_compile_options()，
 # 以免 CMake 自动生成的 `__cmake_cxx23` 目标（编译 `std.ixx`）被注入警告选项。
@@ -147,6 +147,8 @@ add_subdirectory(modules/physics)
 add_subdirectory(modules/audio)
 add_subdirectory(modules/platform)
 add_subdirectory(third_party/imgui)
+add_subdirectory(third_party/lua)
+add_subdirectory(modules/script)
 add_subdirectory(modules/ui)
 add_subdirectory(modules/rhi)
 if (VX_HAS_VULKAN)

@@ -16,6 +16,7 @@ target_link_libraries(vx_engine
         VitaminX::Audio
         VitaminX::Platform
         VitaminX::UI
+        VitaminX::Script
         VitaminX::Rhi
     PRIVATE
         VitaminX::ProjectOptions
@@ -41,6 +42,9 @@ target_sources(vx_engine
                 src/debug_draw.cppm
                 src/renderer2d.cppm
                 src/ui_renderer.cppm
+                src/animation.cppm
+                src/particles.cppm
+                src/async_loader.cppm
                 src/renderer.cppm
                 src/hot_reload.cppm
                 src/inspector.cppm
@@ -55,6 +59,9 @@ target_sources(vx_engine
         src/debug_draw.cpp
         src/renderer2d.cpp
         src/ui_renderer.cpp
+        src/animation.cpp
+        src/particles.cpp
+        src/async_loader.cpp
         src/renderer.cpp
         src/hot_reload.cpp
         src/inspector.cpp

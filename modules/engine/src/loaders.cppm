@@ -49,6 +49,9 @@ ImageData make_checkerboard_image(
     u32 tile_size,
     math::Color color_a,
     math::Color color_b);
+// 程序化切线空间法线贴图生成（平坦法线 / 斜面地砖凹凸法线）
+ImageData make_flat_normal_image(u32 width = 1, u32 height = 1);
+ImageData make_bevel_normal_image(u32 width, u32 height, u32 tile_size, f32 strength = 2.0f);
 
 // TGA 图像编解码（支持 24/32 位未压缩 type 2 与 RLE type 10）
 Result<ImageData> decode_tga(std::span<const byte> bytes);
@@ -56,6 +59,10 @@ Result<std::vector<byte>> encode_tga(const ImageData& image);
 
 // BMP 图像解码（支持 24/32 位无压缩 Windows BITMAPINFOHEADER）
 Result<ImageData> decode_bmp(std::span<const byte> bytes);
+
+// 纯 C++23 PNG 图像编解码（支持 Gray/RGB/RGBA/Palette + 全部 5 种滤波 + 完整 Inflate）
+Result<ImageData> decode_png(std::span<const byte> bytes);
+Result<std::vector<byte>> encode_png(const ImageData& image);
 
 // 纯 C++23 glTF 2.0 网格加载器（支持 .glb 与 .gltf + 外部 .bin / base64 data URI）
 Result<MeshData> load_gltf_mesh(const io::VirtualFileSystem& vfs, std::string_view virtual_path);

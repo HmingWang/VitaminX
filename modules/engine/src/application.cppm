@@ -26,6 +26,7 @@ import vx.physics;
 import vx.audio;
 import vx.platform;
 import vx.ui;
+import vx.script;
 import vx.rhi;
 import :components;
 import :assets;
@@ -34,6 +35,7 @@ import :renderer;
 import :hot_reload;
 import :inspector;
 import :overlay;
+import :async_loader;
 
 namespace vx::engine::detail {
 
@@ -128,6 +130,9 @@ public:
     const DebugOverlay& overlay() const noexcept { return overlay_; }
     ui::UiContext& ui() noexcept { return *ui_; }
     const ui::UiContext& ui() const noexcept { return *ui_; }
+    script::ScriptEngine& scripts() noexcept { return *scripts_; }
+    const script::ScriptEngine& scripts() const noexcept { return *scripts_; }
+    AsyncAssetLoader& async_loader() noexcept { return *async_loader_; }
     void set_inspected_entity(ecs::Entity entity) noexcept { inspected_entity_ = entity; }
     ecs::Entity inspected_entity() const noexcept { return inspected_entity_; }
     void set_simulation_paused(bool paused) noexcept { simulation_paused_ = paused; }
@@ -169,6 +174,8 @@ private:
     AssetHotReloader hot_reloader_{};
     DebugOverlay overlay_{};
     std::unique_ptr<ui::UiContext> ui_{};
+    std::unique_ptr<script::ScriptEngine> scripts_{};
+    std::unique_ptr<AsyncAssetLoader> async_loader_{};
     ecs::Entity inspected_entity_{ecs::Entity::invalid()};
     OverlayStats last_overlay_stats_{};
     time::FrameTimer timer_{1.0 / 60.0};

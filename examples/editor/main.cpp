@@ -17,7 +17,10 @@ constexpr std::string_view kWinViewport = "3D 视口";
 constexpr std::string_view kWinInspector = "属性检查器";
 constexpr std::string_view kWinConsole = "控制台";
 constexpr std::string_view kWinAssets = "资产浏览器";
+constexpr std::string_view kWinEnvironment = "环境与后处理";
+constexpr std::string_view kWinProfiler = "性能剖析";
 constexpr std::string_view kDefaultScenePath = "/workspace/editor_scene.json";
+constexpr std::string_view kHierarchyPayload = "VX_HIERARCHY_ENTITY";
 
 enum class EditorState : vx::u8 {
     Edit = 0,
@@ -54,14 +57,8 @@ protected:
 
     vx::Status on_init() override {
         log_buffer_.attach_to_default_logger();
+        ui().set_ini_filename(options_.headless ? std::string_view{} : std::string_view{"vitaminx_editor.ini"});
 
-        if (!options_.headless) {
-            ui().set_ini_filename("vitaminx_editor.ini");
-        } else {
-            ui().set_ini_filename({});
-        }
-
-        // 启动默认进入编辑态：暂停物理/脚本系统，启用自由编辑相机与离屏视口
         editor_state_ = EditorState::Edit;
         set_simulation_paused(true);
 
@@ -74,9 +71,9 @@ protected:
         refresh_asset_entries();
 
         vx::log::CategoryLogger log{"editor"};
-        log.info("VitaminX 编辑器启动完成 | 后端={} | 无头={} | 实体数={}",
+        log.info("VitaminX 编辑器启动完成 | 后端={} | HDR管线={} | 实体数={}",
                  vx::rhi::to_string(device().info().backend),
-                 device().info().headless,
+                 renderer().has_hdr_pipelines(),
                  scene().world().entity_count());
         return vx::ok();
     }
@@ -84,8 +81,21 @@ protected:
     void on_update(vx::f64 dt) override {
         const auto fdt = static_cast<vx::f32>(dt);
 
-        // 1. 维护编辑态相机覆写
+        // 编辑态下也持续预览骨骼摆动与粒子火花，所见即所得
         if (editor_state_ == EditorState::Edit) {
+            scene().world().view<vx::engine::AnimatorComponent>().each([fdt](vx::engine::AnimatorComponent& anim) {
+                if (!anim.asset || anim.asset->clips.empty()) return;
+                const auto& clip = anim.asset->clips[std::min(anim.clip_index, anim.asset->clips.size() - 1)];
+                if (anim.playing) {
+                    anim.time_sec = std::fmod(anim.time_sec + fdt * anim.speed, std::max(0.01f, clip.duration));
+                }
+                vx::engine::evaluate_animation(anim.asset->skeleton, clip, anim.time_sec, anim.bone_palette);
+            });
+            scene().world().view<vx::engine::TransformComponent, vx::engine::ParticleEmitterComponent>().each(
+                [fdt](const vx::engine::TransformComponent& tf, vx::engine::ParticleEmitterComponent& em) {
+                    vx::engine::update_particle_emitter(em, tf.world_matrix.cols[3].xyz(), fdt);
+                });
+
             const auto vp_sz = renderer().has_viewport_target()
                                    ? renderer().viewport_target_size()
                                    : desired_vp_size_;
@@ -103,12 +113,23 @@ protected:
             renderer().clear_camera_override();
         }
 
-        // 2. 编辑态视口漫游与快捷键（仅在编辑文本框时禁用键盘快捷键，避免 Docking WantCaptureKeyboard 误拦）
+        // 输入处理：仅在 editing text 时拦截键盘快捷键，避免 Docking WantCaptureKeyboard 误吞
         if (auto* win = window(); win && editor_state_ == EditorState::Edit) {
             const auto& input = win->input();
             const bool typing_text = ui().wants_text_input();
+            const bool ctrl_down = input.is_key_down(vx::platform::KeyCode::LeftCtrl) ||
+                                   input.is_key_down(vx::platform::KeyCode::RightCtrl);
 
-            // 右键漫游与中键平移在视口内按下后锁存，防止拖出视口边缘中断
+            if (!typing_text && ctrl_down) {
+                if (input.is_key_pressed(vx::platform::KeyCode::Z)) {
+                    perform_undo();
+                } else if (input.is_key_pressed(vx::platform::KeyCode::Y)) {
+                    perform_redo();
+                } else if (input.is_key_pressed(vx::platform::KeyCode::S)) {
+                    save_scene(kDefaultScenePath);
+                }
+            }
+
             if (viewport_hovered_ && input.is_mouse_pressed(vx::platform::MouseButton::Right)) {
                 rmb_navigating_ = true;
             }
@@ -126,9 +147,7 @@ protected:
                 const auto md = input.mouse_delta();
                 editor_cam_.rotate(md.x, md.y);
                 if (!typing_text) {
-                    vx::f32 fwd = 0.0f;
-                    vx::f32 rgt = 0.0f;
-                    vx::f32 up = 0.0f;
+                    vx::f32 fwd = 0.0f, rgt = 0.0f, up = 0.0f;
                     if (input.is_key_down(vx::platform::KeyCode::W) || input.is_key_down(vx::platform::KeyCode::Up)) fwd += 1.0f;
                     if (input.is_key_down(vx::platform::KeyCode::S) || input.is_key_down(vx::platform::KeyCode::Down)) fwd -= 1.0f;
                     if (input.is_key_down(vx::platform::KeyCode::D) || input.is_key_down(vx::platform::KeyCode::Right)) rgt += 1.0f;
@@ -139,8 +158,7 @@ protected:
                                        input.is_key_down(vx::platform::KeyCode::RightShift);
                     editor_cam_.move_local(fwd, rgt, up, fdt, boost);
                 }
-            } else if (!typing_text) {
-                // 非漫游状态下的编辑器快捷键：W/E/R 切换 Gizmo 模式，F 聚焦，Delete 删除，方向键平移视角
+            } else if (!typing_text && !ctrl_down) {
                 if (input.is_key_pressed(vx::platform::KeyCode::W)) gizmo_.set_mode(vx::engine::GizmoMode::Translate);
                 if (input.is_key_pressed(vx::platform::KeyCode::E)) gizmo_.set_mode(vx::engine::GizmoMode::Rotate);
                 if (input.is_key_pressed(vx::platform::KeyCode::R)) gizmo_.set_mode(vx::engine::GizmoMode::Scale);
@@ -149,18 +167,17 @@ protected:
                     editor_cam_.focus_on(tf.world_matrix.cols[3].xyz(), 5.2f);
                 }
                 if (input.is_key_pressed(vx::platform::KeyCode::Delete) && is_selected_valid()) {
-                    delete_entity(selected_);
+                    delete_entity_with_undo(selected_);
                 }
-                vx::f32 arrow_fwd = 0.0f;
-                vx::f32 arrow_rgt = 0.0f;
-                if (input.is_key_down(vx::platform::KeyCode::Up)) arrow_fwd += 1.0f;
-                if (input.is_key_down(vx::platform::KeyCode::Down)) arrow_fwd -= 1.0f;
-                if (input.is_key_down(vx::platform::KeyCode::Right)) arrow_rgt += 1.0f;
-                if (input.is_key_down(vx::platform::KeyCode::Left)) arrow_rgt -= 1.0f;
-                if (arrow_fwd != 0.0f || arrow_rgt != 0.0f) {
+                vx::f32 af = 0.0f, ar = 0.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Up)) af += 1.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Down)) af -= 1.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Right)) ar += 1.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Left)) ar -= 1.0f;
+                if (af != 0.0f || ar != 0.0f) {
                     const bool boost = input.is_key_down(vx::platform::KeyCode::LeftShift) ||
                                        input.is_key_down(vx::platform::KeyCode::RightShift);
-                    editor_cam_.move_local(arrow_fwd, arrow_rgt, 0.0f, fdt, boost);
+                    editor_cam_.move_local(af, ar, 0.0f, fdt, boost);
                 }
             }
 
@@ -179,7 +196,11 @@ protected:
             mmb_panning_ = false;
         }
 
-        // 3. 视口调试线框（地面参考网格 + 选中实体橙色 AABB + 点光源指示框）
+        // 记录 FPS 折线样本
+        fps_history_[fps_cursor_] = static_cast<vx::f32>(timer().fps());
+        fps_cursor_ = (fps_cursor_ + 1) % fps_history_.size();
+
+        // 视口调试线框
         auto& dbg = renderer().debug_draw();
         if (show_grid_) {
             dbg.grid(16.0f, 16, {0.26f, 0.30f, 0.36f, 0.55f});
@@ -193,7 +214,6 @@ protected:
                                                 : vx::math::Color{pl.color.r, pl.color.g, pl.color.b, 0.85f};
                 dbg.aabb(vx::math::Aabb::from_center_extents(pos, {0.22f, 0.22f, 0.22f}), col);
             });
-
         if (is_selected_valid() && editor_state_ == EditorState::Edit) {
             const auto& tf = scene().world().get<vx::engine::TransformComponent>(selected_);
             vx::math::Aabb local_b = vx::math::Aabb::from_center_extents(vx::math::Vec3::zero(), {0.5f, 0.5f, 0.5f});
@@ -212,24 +232,14 @@ protected:
         ui_ctx.setup_default_editor_docking(
             dock_id, kWinHierarchy, kWinViewport, kWinInspector, kWinConsole, kWinAssets);
 
-        if (show_hierarchy_) {
-            draw_hierarchy_panel(ui_ctx);
-        }
-        if (show_viewport_) {
-            draw_viewport_panel(ui_ctx);
-        }
-        if (show_inspector_) {
-            draw_inspector_panel(ui_ctx);
-        }
-        if (show_console_) {
-            draw_console_panel(ui_ctx);
-        }
-        if (show_assets_) {
-            draw_assets_panel(ui_ctx);
-        }
-        if (show_imgui_demo_) {
-            ui_ctx.show_demo_window(&show_imgui_demo_);
-        }
+        if (show_hierarchy_) draw_hierarchy_panel(ui_ctx);
+        if (show_viewport_) draw_viewport_panel(ui_ctx);
+        if (show_inspector_) draw_inspector_panel(ui_ctx);
+        if (show_environment_) draw_environment_panel(ui_ctx);
+        if (show_profiler_) draw_profiler_panel(ui_ctx);
+        if (show_console_) draw_console_panel(ui_ctx);
+        if (show_assets_) draw_assets_panel(ui_ctx);
+        if (show_imgui_demo_) ui_ctx.show_demo_window(&show_imgui_demo_);
     }
 
     void on_pre_render() override {
@@ -245,13 +255,13 @@ protected:
     void on_shutdown() override {
         const auto& st = last_render_stats();
         vx::log::CategoryLogger log{"editor"};
-        log.info("编辑器关闭 | 帧数={} | 离屏视口={}x{} | 实体数={} | 可见绘制={} | 阴影绘制={} | UI顶点={}",
+        log.info("编辑器关闭 | 帧数={} | 离屏视口={}x{} | 蒙皮={} | 粒子={} | Pass数={} | UI顶点={}",
                  frame_index(),
                  renderer().viewport_target_size().x,
                  renderer().viewport_target_size().y,
-                 scene().world().entity_count(),
-                 st.visible_draw_calls,
-                 st.shadow_draw_calls,
+                 st.skinned_draw_calls,
+                 st.particle_count,
+                 st.executed_passes.size(),
                  st.ui_vertex_count);
     }
 
@@ -260,76 +270,117 @@ private:
         return selected_.is_valid() && scene().world().alive(selected_);
     }
 
+    vx::engine::TextureAssetHandle make_default_checker() {
+        const auto img = vx::engine::make_checkerboard_image(
+            128, 128, 16,
+            {0.28f, 0.32f, 0.38f, 1.0f},
+            {0.16f, 0.19f, 0.24f, 1.0f});
+        if (auto res = assets().get_or_create_texture("procedural:checker", img.width, img.height, img.as_bytes())) {
+            return *res;
+        }
+        return vx::engine::TextureAssetHandle::invalid();
+    }
+
+    vx::engine::TextureAssetHandle make_floor_normal() {
+        const auto img = vx::engine::make_bevel_normal_image(128, 128, 16, 2.2f);
+        if (auto res = assets().get_or_create_texture(
+                "procedural:bevel_normal", img.width, img.height, img.as_bytes(), vx::rhi::Format::R8G8B8A8_Unorm)) {
+            return *res;
+        }
+        return vx::engine::TextureAssetHandle::invalid();
+    }
+
     void build_default_scene() {
+        scene().world().view<vx::engine::AnimatorComponent>().each([this](vx::engine::AnimatorComponent& a) {
+            vx::engine::destroy_gpu_skinned_mesh(device(), a.gpu_mesh);
+        });
         scene().clear();
         physics().clear();
+        undo_stack_.clear();
         selected_ = vx::ecs::Entity::invalid();
 
         const auto checker = make_default_checker();
+        const auto bevel_norm = make_floor_normal();
 
-        // 地面（静态物理盒）
-        spawn_primitive("地板 (Floor)", "primitive:cube", checker, {0.0f, -0.5f, 0.0f}, {16.0f, 1.0f, 16.0f},
-                        vx::math::Color::white(), 0.05f, 0.85f, 0.0f, true, vx::physics::BodyType::Static);
+        // 1. 程序化法线贴图地板（Static）
+        const auto floor_e = spawn_primitive(
+            "法线地砖 (Floor)", "primitive:cube", checker,
+            {0.0f, -0.5f, 0.0f}, {16.0f, 1.0f, 16.0f},
+            vx::math::Color::white(), 0.08f, 0.72f, 0.0f, true, vx::physics::BodyType::Static);
+        if (auto* mr = scene().world().try_get<vx::engine::MeshRendererComponent>(floor_e)) {
+            mr->normal_texture = bevel_norm;
+            mr->normal_texture_asset = "procedural:bevel_normal";
+            mr->normal_scale = 1.0f;
+        }
 
-        // 中心 PBR 金属球（动态物理球）
-        const auto sphere = spawn_primitive("金属球 (Sphere)", "primitive:sphere",
-                                            vx::engine::TextureAssetHandle::invalid(),
-                                            {-1.8f, 2.2f, 0.0f}, {1.2f, 1.2f, 1.2f},
-                                            {0.26f, 0.78f, 0.98f, 1.0f}, 0.85f, 0.22f, 0.0f,
-                                            true, vx::physics::BodyType::Dynamic);
+        // 2. 高金属度球体（反射天空 IBL）
+        const auto sphere = spawn_primitive(
+            "金属球 (Sphere)", "primitive:sphere",
+            vx::engine::TextureAssetHandle::invalid(),
+            {-1.8f, 2.2f, 0.0f}, {1.2f, 1.2f, 1.2f},
+            {0.32f, 0.80f, 1.00f, 1.0f}, 0.92f, 0.16f, 0.0f,
+            true, vx::physics::BodyType::Dynamic);
 
-        // 铜色立方体（带物理）
-        spawn_primitive("铜色立方体 (Cube)", "primitive:cube",
-                        vx::engine::TextureAssetHandle::invalid(),
-                        {1.8f, 1.2f, -0.4f}, {1.1f, 1.1f, 1.1f},
-                        {0.96f, 0.62f, 0.34f, 1.0f}, 0.72f, 0.32f, 0.0f,
-                        true, vx::physics::BodyType::Dynamic);
+        // 3. 铜色立方体（附带示例 Lua 热更脚本）
+        const auto cube = spawn_primitive(
+            "铜色立方体 (Cube)", "primitive:cube",
+            vx::engine::TextureAssetHandle::invalid(),
+            {1.8f, 1.2f, -0.4f}, {1.1f, 1.1f, 1.1f},
+            {0.96f, 0.62f, 0.34f, 1.0f}, 0.78f, 0.26f, 0.0f,
+            true, vx::physics::BodyType::Dynamic);
+        scene().world().emplace<vx::engine::ScriptComponent>(cube, vx::engine::ScriptComponent{
+            .script_path = "/workspace/examples/editor/demo_pulse.lua",
+            .enabled = false, // 默认关闭，勾选或 Play 后演示脚本驱动上下浮动
+        });
 
-        // 发光金字塔（静态装饰）
-        spawn_primitive("琥珀金字塔 (Pyramid)", "primitive:pyramid",
-                        vx::engine::TextureAssetHandle::invalid(),
-                        {0.0f, 0.0f, -2.4f}, {1.4f, 1.4f, 1.4f},
-                        {1.0f, 0.82f, 0.28f, 1.0f}, 0.25f, 0.4f, 0.35f,
-                        false, vx::physics::BodyType::Static);
+        // 4. 发光琥珀金字塔（触发 HDR Bloom）
+        spawn_primitive(
+            "琥珀金字塔 (Pyramid)", "primitive:pyramid",
+            vx::engine::TextureAssetHandle::invalid(),
+            {0.0f, 0.0f, -2.6f}, {1.4f, 1.4f, 1.4f},
+            {1.0f, 0.80f, 0.28f, 1.0f}, 0.25f, 0.35f, 1.35f,
+            false, vx::physics::BodyType::Static);
 
-        // 暖色与冷色点光源
+        // 5. 骨骼蒙皮动画灯塔
+        auto beacon_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_beacon());
+        const auto beacon_e = scene().spawn("骨骼灯塔 (Skinned)").with_position({-3.6f, 0.0f, -2.0f}).entity();
+        vx::engine::AnimatorComponent anim{};
+        anim.asset = std::move(beacon_asset);
+        anim.emissive_strength = 0.55f;
+        scene().world().emplace<vx::engine::AnimatorComponent>(beacon_e, std::move(anim));
+        scene().world().emplace<vx::engine::BoundsComponent>(beacon_e, vx::engine::BoundsComponent{
+            .local_bounds = vx::math::Aabb::from_center_extents({0.0f, 1.25f, 0.0f}, {0.4f, 1.3f, 0.4f}),
+        });
+
+        // 6. HDR 发光火焰粒子发射器
+        const auto fire_e = scene().spawn("火焰粒子 (Particles)").with_position({3.3f, 0.4f, -1.8f}).entity();
+        scene().world().emplace<vx::engine::ParticleEmitterComponent>(fire_e, vx::engine::ParticleEmitterComponent{});
+
+        // 7. 双点光源 + 主相机
         scene().spawn("暖光主灯 (Key Light)")
             .with_position({3.2f, 3.6f, 2.6f})
             .with<vx::engine::PointLightComponent>(vx::engine::PointLightComponent{
                 .color = {1.0f, 0.88f, 0.70f, 1.0f},
-                .intensity = 6.5f,
+                .intensity = 7.0f,
                 .range = 14.0f,
                 .enabled = true,
             });
         scene().spawn("青色轮廓灯 (Rim Light)")
-            .with_position({-3.6f, 2.6f, -2.4f})
+            .with_position({-3.6f, 2.8f, -2.4f})
             .with<vx::engine::PointLightComponent>(vx::engine::PointLightComponent{
                 .color = {0.32f, 0.78f, 1.0f, 1.0f},
-                .intensity = 5.0f,
+                .intensity = 5.5f,
                 .range = 14.0f,
                 .enabled = true,
             });
-
-        // 场景主相机（Play 模式自动切换）
         scene().spawn("主相机 (Main Camera)")
-            .with_position({0.0f, 3.2f, 7.6f})
+            .with_position({0.0f, 3.4f, 8.2f})
             .with_rotation(vx::math::Quat::from_euler_xyz({vx::math::to_radians(-16.0f), 0.0f, 0.0f}))
             .with_camera({.fov_y_deg = 55.0f, .near_plane = 0.1f, .far_plane = 200.0f, .primary = true});
 
         scene().update_transforms();
         selected_ = sphere;
         set_inspected_entity(selected_);
-    }
-
-    vx::engine::TextureAssetHandle make_default_checker() {
-        const auto img = vx::engine::make_checkerboard_image(
-            128, 128, 16,
-            {0.26f, 0.30f, 0.36f, 1.0f},
-            {0.16f, 0.19f, 0.24f, 1.0f});
-        if (auto res = assets().get_or_create_texture("procedural:checker", img.width, img.height, img.as_bytes())) {
-            return *res;
-        }
-        return vx::engine::TextureAssetHandle::invalid();
     }
 
     vx::ecs::Entity spawn_primitive(
@@ -346,19 +397,14 @@ private:
         vx::physics::BodyType body_type,
         vx::ecs::Entity parent = vx::ecs::Entity::invalid()) {
         vx::engine::MeshData data{};
-        if (mesh_key == "primitive:sphere") {
-            data = vx::engine::make_uv_sphere(0.5f, 24, 16);
-        } else if (mesh_key == "primitive:pyramid") {
-            data = vx::engine::make_pyramid(1.0f, 1.2f);
-        } else if (mesh_key == "primitive:quad") {
-            data = vx::engine::make_quad(1.0f, 1.0f);
-        } else {
-            data = vx::engine::make_cube(1.0f);
-        }
+        if (mesh_key == "primitive:sphere") data = vx::engine::make_uv_sphere(0.5f, 24, 16);
+        else if (mesh_key == "primitive:pyramid") data = vx::engine::make_pyramid(1.0f, 1.2f);
+        else if (mesh_key == "primitive:quad") data = vx::engine::make_quad(1.0f, 1.0f);
+        else data = vx::engine::make_cube(1.0f);
+
         auto mh_res = assets().get_or_create_mesh(std::string{mesh_key}, data);
-        if (!mh_res) {
-            return vx::ecs::Entity::invalid();
-        }
+        if (!mh_res) return vx::ecs::Entity::invalid();
+
         auto builder = scene().spawn(std::move(name)).with_position(pos).with_scale(scale);
         if (parent.is_valid() && scene().world().alive(parent)) {
             builder.with_parent(parent);
@@ -373,9 +419,7 @@ private:
             .visible = true,
             .material = {.metallic = metallic, .roughness = roughness, .ao = 1.0f, .emissive_strength = emissive},
         });
-        scene().world().emplace<vx::engine::BoundsComponent>(e, vx::engine::BoundsComponent{
-            .local_bounds = data.bounds,
-        });
+        scene().world().emplace<vx::engine::BoundsComponent>(e, vx::engine::BoundsComponent{.local_bounds = data.bounds});
         if (add_rb) {
             const auto shape = (mesh_key == "primitive:sphere")
                                    ? vx::physics::ColliderShape::make_sphere(0.5f)
@@ -391,15 +435,61 @@ private:
         return e;
     }
 
-    void delete_entity(vx::ecs::Entity e) {
-        if (!e.is_valid() || !scene().world().alive(e)) {
-            return;
+    void push_scene_undo(std::string label, vx::io::JsonValue before_json) {
+        const vx::io::JsonValue after_json = scene().to_json();
+        undo_stack_.push(vx::engine::UndoAction{
+            .label = std::move(label),
+            .undo = [this, before = std::move(before_json)]() {
+                physics().clear();
+                (void)scene().from_json(before, &assets());
+                selected_ = vx::ecs::Entity::invalid();
+                set_inspected_entity(selected_);
+            },
+            .redo = [this, after = after_json]() {
+                physics().clear();
+                (void)scene().from_json(after, &assets());
+                selected_ = vx::ecs::Entity::invalid();
+                set_inspected_entity(selected_);
+            },
+        });
+    }
+
+    void perform_undo() {
+        if (undo_stack_.undo()) {
+            vx::log::info("[Editor] 已撤销");
         }
+    }
+
+    void perform_redo() {
+        if (undo_stack_.redo()) {
+            vx::log::info("[Editor] 已重做");
+        }
+    }
+
+    void delete_entity_with_undo(vx::ecs::Entity e) {
+        if (!e.is_valid() || !scene().world().alive(e)) return;
+        const auto before = scene().to_json();
         scene().destroy_recursive(e);
         if (selected_ == e || !is_selected_valid()) {
             selected_ = vx::ecs::Entity::invalid();
         }
         set_inspected_entity(selected_);
+        push_scene_undo("删除实体", before);
+    }
+
+    void reparent_with_undo(vx::ecs::Entity child, vx::ecs::Entity new_parent) {
+        if (!child.is_valid() || !scene().world().alive(child)) return;
+        const auto before = scene().to_json();
+        if (new_parent.is_valid()) {
+            if (auto st = scene().set_parent(child, new_parent); !st) {
+                vx::log::warn("[Editor] 层级绑定失败: {}", st.error().format());
+                return;
+            }
+        } else {
+            scene().detach_parent(child);
+        }
+        scene().update_transforms();
+        push_scene_undo("修改父子层级", before);
     }
 
     void save_scene(std::string_view vfs_path) {
@@ -431,22 +521,18 @@ private:
         }
         selected_ = vx::ecs::Entity::invalid();
         set_inspected_entity(selected_);
+        undo_stack_.clear();
         vx::log::info("[Editor] 已加载场景: {} (实体数={})", vfs_path, scene().world().entity_count());
     }
 
     void enter_play_mode() {
-        if (editor_state_ == EditorState::Play) {
-            return;
-        }
+        if (editor_state_ == EditorState::Play) return;
         if (editor_state_ == EditorState::Edit) {
             play_snapshot_ = scene().to_json();
             has_play_snapshot_ = true;
             physics().clear();
-            // 清除旧的刚体句柄，让 ECS 物理同步系统在首帧重建
             scene().world().view<vx::engine::RigidBodyComponent>().each(
-                [](vx::engine::RigidBodyComponent& rb) {
-                    rb.handle = vx::physics::BodyHandle::invalid();
-                });
+                [](vx::engine::RigidBodyComponent& rb) { rb.handle = vx::physics::BodyHandle::invalid(); });
         }
         editor_state_ = EditorState::Play;
         set_simulation_paused(false);
@@ -458,18 +544,14 @@ private:
         if (editor_state_ == EditorState::Play) {
             editor_state_ = EditorState::Pause;
             set_simulation_paused(true);
-            vx::log::info("[Editor] 暂停运行 (Pause)");
         } else if (editor_state_ == EditorState::Pause) {
             editor_state_ = EditorState::Play;
             set_simulation_paused(false);
-            vx::log::info("[Editor] 继续运行 (Resume)");
         }
     }
 
     void stop_play_mode() {
-        if (editor_state_ == EditorState::Edit) {
-            return;
-        }
+        if (editor_state_ == EditorState::Edit) return;
         editor_state_ = EditorState::Edit;
         set_simulation_paused(true);
         physics().clear();
@@ -479,7 +561,7 @@ private:
         }
         selected_ = vx::ecs::Entity::invalid();
         set_inspected_entity(selected_);
-        vx::log::info("[Editor] 停止运行并已还原编辑态场景快照");
+        vx::log::info("[Editor] 停止运行并还原编辑态场景快照");
     }
 
     void refresh_asset_entries() {
@@ -491,67 +573,67 @@ private:
     }
 
     void draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
-        if (!ui_ctx.begin_main_menu_bar()) {
-            return;
-        }
+        if (!ui_ctx.begin_main_menu_bar()) return;
 
         if (ui_ctx.begin_menu("文件")) {
             if (ui_ctx.menu_item("新建默认场景")) {
                 stop_play_mode();
                 build_default_scene();
             }
-            if (ui_ctx.menu_item("保存场景 (editor_scene.json)")) {
-                save_scene(kDefaultScenePath);
-            }
+            if (ui_ctx.menu_item("保存场景", "Ctrl+S")) save_scene(kDefaultScenePath);
             if (ui_ctx.menu_item("加载场景 (editor_scene.json)")) {
                 stop_play_mode();
                 load_scene(kDefaultScenePath);
             }
             ui_ctx.separator();
-            if (ui_ctx.menu_item("退出")) {
-                request_quit();
-            }
+            if (ui_ctx.menu_item("退出")) request_quit();
+            ui_ctx.end_menu();
+        }
+
+        if (ui_ctx.begin_menu("编辑")) {
+            if (ui_ctx.menu_item("撤销", "Ctrl+Z", false, undo_stack_.can_undo())) perform_undo();
+            if (ui_ctx.menu_item("重做", "Ctrl+Y", false, undo_stack_.can_redo())) perform_redo();
             ui_ctx.end_menu();
         }
 
         if (ui_ctx.begin_menu("实体")) {
             const vx::ecs::Entity parent = is_selected_valid() ? selected_ : vx::ecs::Entity::invalid();
-            if (ui_ctx.menu_item("新建空实体")) {
-                selected_ = scene().spawn("新实体").with_parent(parent).entity();
-                set_inspected_entity(selected_);
-            }
             if (ui_ctx.menu_item("新建立方体")) {
+                const auto before = scene().to_json();
                 selected_ = spawn_primitive("立方体", "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
                                             {0.0f, 1.5f, 0.0f}, {1.0f, 1.0f, 1.0f},
                                             {0.75f, 0.80f, 0.88f, 1.0f}, 0.1f, 0.5f, 0.0f,
                                             false, vx::physics::BodyType::Dynamic, parent);
+                push_scene_undo("新建立方体", before);
             }
             if (ui_ctx.menu_item("新建球体")) {
+                const auto before = scene().to_json();
                 selected_ = spawn_primitive("球体", "primitive:sphere", vx::engine::TextureAssetHandle::invalid(),
                                             {0.0f, 1.8f, 0.0f}, {1.0f, 1.0f, 1.0f},
                                             {0.35f, 0.82f, 0.96f, 1.0f}, 0.8f, 0.25f, 0.0f,
                                             false, vx::physics::BodyType::Dynamic, parent);
+                push_scene_undo("新建球体", before);
             }
-            if (ui_ctx.menu_item("新建金字塔")) {
-                selected_ = spawn_primitive("金字塔", "primitive:pyramid", vx::engine::TextureAssetHandle::invalid(),
-                                            {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f},
-                                            {0.98f, 0.78f, 0.30f, 1.0f}, 0.2f, 0.45f, 0.2f,
-                                            false, vx::physics::BodyType::Static, parent);
+            if (ui_ctx.menu_item("新建粒子发射器")) {
+                selected_ = scene().spawn("粒子发射器").with_position({0.0f, 0.6f, 0.0f}).entity();
+                scene().world().emplace<vx::engine::ParticleEmitterComponent>(selected_, vx::engine::ParticleEmitterComponent{});
             }
             if (ui_ctx.menu_item("新建点光源")) {
+                const auto before = scene().to_json();
                 selected_ = scene().spawn("点光源")
                                 .with_position({0.0f, 3.0f, 0.0f})
                                 .with_parent(parent)
                                 .with<vx::engine::PointLightComponent>(vx::engine::PointLightComponent{
                                     .color = {1.0f, 0.92f, 0.75f, 1.0f},
-                                    .intensity = 4.5f,
+                                    .intensity = 5.0f,
                                     .range = 10.0f,
                                 })
                                 .entity();
+                push_scene_undo("新建点光源", before);
             }
             ui_ctx.separator();
             if (ui_ctx.menu_item("删除选中实体", "Del", false, is_selected_valid())) {
-                delete_entity(selected_);
+                delete_entity_with_undo(selected_);
             }
             ui_ctx.end_menu();
         }
@@ -560,6 +642,8 @@ private:
             if (ui_ctx.menu_item("场景层级树", {}, show_hierarchy_)) show_hierarchy_ = !show_hierarchy_;
             if (ui_ctx.menu_item("3D 视口", {}, show_viewport_)) show_viewport_ = !show_viewport_;
             if (ui_ctx.menu_item("属性检查器", {}, show_inspector_)) show_inspector_ = !show_inspector_;
+            if (ui_ctx.menu_item("环境与后处理", {}, show_environment_)) show_environment_ = !show_environment_;
+            if (ui_ctx.menu_item("性能剖析", {}, show_profiler_)) show_profiler_ = !show_profiler_;
             if (ui_ctx.menu_item("控制台", {}, show_console_)) show_console_ = !show_console_;
             if (ui_ctx.menu_item("资产浏览器", {}, show_assets_)) show_assets_ = !show_assets_;
             ui_ctx.separator();
@@ -568,46 +652,25 @@ private:
             ui_ctx.end_menu();
         }
 
-        // 顶部运行控制与 Gizmo 工具条（紧跟菜单项，节省纵向空间）
-        ui_ctx.same_line(260.0f);
+        ui_ctx.same_line(290.0f);
         const bool is_playing = (editor_state_ == EditorState::Play);
         const bool is_paused = (editor_state_ == EditorState::Pause);
-        if (is_playing) {
-            ui_ctx.push_button_colors({0.16f, 0.56f, 0.30f, 1.0f}, {0.20f, 0.66f, 0.36f, 1.0f}, {0.14f, 0.48f, 0.26f, 1.0f});
-        }
-        if (ui_ctx.button("播放")) {
-            enter_play_mode();
-        }
-        if (is_playing) {
-            ui_ctx.pop_button_colors();
-        }
+        if (is_playing) ui_ctx.push_button_colors({0.16f, 0.56f, 0.30f, 1.0f}, {0.20f, 0.66f, 0.36f, 1.0f}, {0.14f, 0.48f, 0.26f, 1.0f});
+        if (ui_ctx.button("播放")) enter_play_mode();
+        if (is_playing) ui_ctx.pop_button_colors();
         ui_ctx.same_line(0.0f, 4.0f);
-        if (is_paused) {
-            ui_ctx.push_button_colors({0.68f, 0.48f, 0.14f, 1.0f}, {0.78f, 0.56f, 0.18f, 1.0f}, {0.58f, 0.40f, 0.12f, 1.0f});
-        }
-        if (ui_ctx.button("暂停")) {
-            toggle_pause_mode();
-        }
-        if (is_paused) {
-            ui_ctx.pop_button_colors();
-        }
+        if (is_paused) ui_ctx.push_button_colors({0.68f, 0.48f, 0.14f, 1.0f}, {0.78f, 0.56f, 0.18f, 1.0f}, {0.58f, 0.40f, 0.12f, 1.0f});
+        if (ui_ctx.button("暂停")) toggle_pause_mode();
+        if (is_paused) ui_ctx.pop_button_colors();
         ui_ctx.same_line(0.0f, 4.0f);
-        if (ui_ctx.button("停止")) {
-            stop_play_mode();
-        }
+        if (ui_ctx.button("停止")) stop_play_mode();
 
-        ui_ctx.same_line(0.0f, 18.0f);
+        ui_ctx.same_line(0.0f, 16.0f);
         auto gizmo_btn = [&](const char* label, vx::engine::GizmoMode mode) {
             const bool active = (gizmo_.mode() == mode);
-            if (active) {
-                ui_ctx.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
-            }
-            if (ui_ctx.button(label)) {
-                gizmo_.set_mode(mode);
-            }
-            if (active) {
-                ui_ctx.pop_button_colors();
-            }
+            if (active) ui_ctx.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+            if (ui_ctx.button(label)) gizmo_.set_mode(mode);
+            if (active) ui_ctx.pop_button_colors();
             ui_ctx.same_line(0.0f, 4.0f);
         };
         gizmo_btn("移动[W]", vx::engine::GizmoMode::Translate);
@@ -616,16 +679,16 @@ private:
 
         ui_ctx.same_line(0.0f, 12.0f);
         const char* mode_tag = is_playing ? "运行中" : (is_paused ? "已暂停" : "编辑态");
-        ui_ctx.label(std::format("{} | {:.0f} FPS | 实体 {}", mode_tag, timer().fps(), scene().world().entity_count()),
+        ui_ctx.label(std::format("{} | {:.0f} FPS | HDR:{} | Undo:{}",
+                                 mode_tag, timer().fps(),
+                                 renderer().has_hdr_pipelines() && renderer().post_process().enable_hdr ? "开" : "关",
+                                 undo_stack_.undo_count()),
                      {0.62f, 0.72f, 0.84f, 1.0f});
-
         ui_ctx.end_main_menu_bar();
     }
 
     void draw_hierarchy_node(vx::ui::UiContext& ui_ctx, vx::ecs::Entity e) {
-        if (!scene().world().alive(e)) {
-            return;
-        }
+        if (!scene().world().alive(e)) return;
         std::string label = "未命名实体";
         if (const auto* nc = scene().world().try_get<vx::engine::NameComponent>(e); nc && !nc->name.empty()) {
             label = nc->name;
@@ -634,93 +697,96 @@ private:
 
         bool has_children = false;
         const auto* h = scene().world().try_get<vx::engine::HierarchyComponent>(e);
-        if (h && !h->children.empty()) {
-            has_children = true;
-        }
+        if (h && !h->children.empty()) has_children = true;
 
         const bool opened = ui_ctx.tree_node_ex(label, !has_children, e == selected_, true);
         if (ui_ctx.is_item_clicked(0)) {
             selected_ = e;
             set_inspected_entity(selected_);
         }
-        if (opened && has_children) {
-            // 拷贝列表以防止绘制期间结构修改导致迭代器失效
-            const auto children = h->children;
-            for (vx::ecs::Entity c : children) {
-                draw_hierarchy_node(ui_ctx, c);
+        // 拖放源：拖动实体节点
+        if (ui_ctx.begin_drag_drop_source()) {
+            ui_ctx.set_drag_drop_payload_u64(kHierarchyPayload, e.raw());
+            ui_ctx.label(label.substr(0, label.find("##")));
+            ui_ctx.end_drag_drop_source();
+        }
+        // 拖放目标：放到此节点上即成为子节点
+        if (ui_ctx.begin_drag_drop_target()) {
+            if (auto dragged_raw = ui_ctx.accept_drag_drop_payload_u64(kHierarchyPayload)) {
+                const vx::ecs::Entity dragged = vx::ecs::Entity::from_raw(*dragged_raw);
+                if (dragged != e) {
+                    reparent_with_undo(dragged, e);
+                }
             }
+            ui_ctx.end_drag_drop_target();
+        }
+
+        if (opened && has_children) {
+            const auto children = h->children;
+            for (vx::ecs::Entity c : children) draw_hierarchy_node(ui_ctx, c);
             ui_ctx.tree_pop();
         }
     }
 
     void draw_hierarchy_panel(vx::ui::UiContext& ui_ctx) {
-        if (!ui_ctx.begin_window(kWinHierarchy, {10.0f, 30.0f}, {260.0f, 480.0f}, &show_hierarchy_)) {
-            return;
-        }
+        if (!ui_ctx.begin_window(kWinHierarchy, {10.0f, 30.0f}, {260.0f, 480.0f}, &show_hierarchy_)) return;
 
         if (ui_ctx.button("+ 立方体")) {
+            const auto before = scene().to_json();
             selected_ = spawn_primitive("立方体", "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
                                         {0.0f, 1.2f, 0.0f}, {1.0f, 1.0f, 1.0f},
                                         {0.80f, 0.84f, 0.90f, 1.0f}, 0.1f, 0.5f, 0.0f,
                                         false, vx::physics::BodyType::Dynamic);
+            push_scene_undo("新建立方体", before);
         }
         ui_ctx.same_line();
         if (ui_ctx.button("+ 球体")) {
+            const auto before = scene().to_json();
             selected_ = spawn_primitive("球体", "primitive:sphere", vx::engine::TextureAssetHandle::invalid(),
                                         {0.0f, 1.5f, 0.0f}, {1.0f, 1.0f, 1.0f},
                                         {0.35f, 0.82f, 0.96f, 1.0f}, 0.8f, 0.25f, 0.0f,
                                         false, vx::physics::BodyType::Dynamic);
+            push_scene_undo("新建球体", before);
         }
         ui_ctx.same_line();
-        if (ui_ctx.button("+ 灯")) {
-            selected_ = scene().spawn("点光源")
-                            .with_position({0.0f, 3.0f, 0.0f})
-                            .with<vx::engine::PointLightComponent>(vx::engine::PointLightComponent{
-                                .color = {1.0f, 0.90f, 0.72f, 1.0f},
-                                .intensity = 4.5f,
-                                .range = 10.0f,
-                            })
-                            .entity();
+        if (ui_ctx.button("+ 粒子")) {
+            selected_ = scene().spawn("粒子发射器").with_position({0.0f, 0.6f, 0.0f}).entity();
+            scene().world().emplace<vx::engine::ParticleEmitterComponent>(selected_, vx::engine::ParticleEmitterComponent{});
         }
         ui_ctx.separator();
 
-        // 收集所有根节点（无有效父实体）
-        std::vector<vx::ecs::Entity> roots;
-        if (const auto* tf_pool = scene().world().find_pool<vx::engine::TransformComponent>()) {
-            for (vx::u32 idx : tf_pool->dense_indices()) {
-                const vx::ecs::Entity e = scene().world().entity_from_index(idx);
-                if (!e.is_valid()) {
-                    continue;
-                }
-                const auto* h = scene().world().try_get<vx::engine::HierarchyComponent>(e);
-                if (!h || !h->parent.is_valid() || !scene().world().alive(h->parent)) {
-                    roots.push_back(e);
+        if (ui_ctx.begin_child("hierarchy_tree_area", {0.0f, 0.0f}, false)) {
+            std::vector<vx::ecs::Entity> roots;
+            if (const auto* tf_pool = scene().world().find_pool<vx::engine::TransformComponent>()) {
+                for (vx::u32 idx : tf_pool->dense_indices()) {
+                    const vx::ecs::Entity e = scene().world().entity_from_index(idx);
+                    if (!e.is_valid()) continue;
+                    const auto* h = scene().world().try_get<vx::engine::HierarchyComponent>(e);
+                    if (!h || !h->parent.is_valid() || !scene().world().alive(h->parent)) {
+                        roots.push_back(e);
+                    }
                 }
             }
+            for (vx::ecs::Entity root : roots) draw_hierarchy_node(ui_ctx, root);
+            ui_ctx.end_child();
         }
-        for (vx::ecs::Entity root : roots) {
-            draw_hierarchy_node(ui_ctx, root);
+        // 拖放至空白区解除父子关系
+        if (ui_ctx.begin_drag_drop_target()) {
+            if (auto dragged_raw = ui_ctx.accept_drag_drop_payload_u64(kHierarchyPayload)) {
+                reparent_with_undo(vx::ecs::Entity::from_raw(*dragged_raw), vx::ecs::Entity::invalid());
+            }
+            ui_ctx.end_drag_drop_target();
         }
 
         if (ui_ctx.begin_popup_context_window("hierarchy_ctx")) {
-            if (ui_ctx.menu_item("新建空实体")) {
-                selected_ = scene().spawn("新实体").entity();
-            }
-            if (ui_ctx.menu_item("新建子立方体", {}, false, is_selected_valid())) {
-                selected_ = spawn_primitive("子立方体", "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
-                                            {0.0f, 1.4f, 0.0f}, {0.6f, 0.6f, 0.6f},
-                                            {0.45f, 0.92f, 0.62f, 1.0f}, 0.2f, 0.4f, 0.0f,
-                                            false, vx::physics::BodyType::Dynamic, selected_);
-            }
             if (ui_ctx.menu_item("解除父级", {}, false, is_selected_valid())) {
-                scene().detach_parent(selected_);
+                reparent_with_undo(selected_, vx::ecs::Entity::invalid());
             }
             if (ui_ctx.menu_item("删除选中", "Del", false, is_selected_valid())) {
-                delete_entity(selected_);
+                delete_entity_with_undo(selected_);
             }
             ui_ctx.end_popup();
         }
-
         ui_ctx.end_window();
     }
 
@@ -729,7 +795,6 @@ private:
             viewport_hovered_ = false;
             return;
         }
-
         const vx::math::Vec2 avail = ui_ctx.content_region_avail();
         const vx::math::Vec2 origin = ui_ctx.cursor_screen_pos();
         const vx::f32 vw = std::max(64.0f, avail.x);
@@ -739,21 +804,47 @@ private:
         if (renderer().has_viewport_target()) {
             ui_ctx.image(renderer().viewport_texture_id(), {vw, vh});
         } else {
-            ui_ctx.label("离屏视口未就绪（Null 或未初始化着色器）");
+            ui_ctx.label("离屏视口未就绪");
         }
-
         viewport_hovered_ = ui_ctx.is_window_hovered();
 
-        // 编辑态叠加 3D Gizmo 并处理左键射线拾取
         if (editor_state_ == EditorState::Edit) {
             const vx::f32 aspect = vw / vh;
             const auto view = editor_cam_.view_matrix();
             const auto proj_vk = editor_cam_.projection_matrix(aspect, true);
 
-            const bool gizmo_changed = gizmo_.draw_and_interact(
-                ui_ctx, scene(), selected_, editor_cam_.position, view, proj_vk, origin, {vw, vh});
-            if (gizmo_changed) {
+            const bool was_using = gizmo_.is_using();
+            if (gizmo_.draw_and_interact(ui_ctx, scene(), selected_, editor_cam_.position, view, proj_vk, origin, {vw, vh})) {
                 scene().update_transforms();
+                gizmo_dirty_ = true;
+            }
+            if (!was_using && gizmo_.is_using() && is_selected_valid()) {
+                gizmo_before_tf_ = scene().world().get<vx::engine::TransformComponent>(selected_).local;
+                gizmo_entity_ = selected_;
+                gizmo_dirty_ = false;
+            }
+            if (was_using && !gizmo_.is_using() && gizmo_dirty_ && gizmo_entity_.is_valid() && scene().world().alive(gizmo_entity_)) {
+                const auto after_tf = scene().world().get<vx::engine::TransformComponent>(gizmo_entity_).local;
+                const auto before_tf = gizmo_before_tf_;
+                const auto target = gizmo_entity_;
+                undo_stack_.push(vx::engine::UndoAction{
+                    .label = "变换实体",
+                    .undo = [this, target, before_tf]() {
+                        if (auto* tf = scene().world().try_get<vx::engine::TransformComponent>(target)) {
+                            tf->local = before_tf;
+                            tf->dirty = true;
+                            scene().update_transforms();
+                        }
+                    },
+                    .redo = [this, target, after_tf]() {
+                        if (auto* tf = scene().world().try_get<vx::engine::TransformComponent>(target)) {
+                            tf->local = after_tf;
+                            tf->dirty = true;
+                            scene().update_transforms();
+                        }
+                    },
+                });
+                gizmo_dirty_ = false;
             }
 
             if (viewport_hovered_ && !gizmo_.is_using() && !gizmo_.is_hovered() && ui_ctx.is_mouse_clicked(0)) {
@@ -761,40 +852,80 @@ private:
                 const vx::math::Vec2 uv{(mp.x - origin.x) / vw, (mp.y - origin.y) / vh};
                 if (uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f) {
                     const auto ray = editor_cam_.screen_point_to_ray(uv, aspect);
-                    if (const auto hit = vx::engine::pick_entity_by_ray(scene(), ray)) {
-                        selected_ = hit->entity;
-                    } else {
-                        selected_ = vx::ecs::Entity::invalid();
-                    }
+                    if (const auto hit = vx::engine::pick_entity_by_ray(scene(), ray)) selected_ = hit->entity;
+                    else selected_ = vx::ecs::Entity::invalid();
                     set_inspected_entity(selected_);
                 }
             }
 
-            // 视口左上角操作提示
             ui_ctx.draw_text_at(
                 {origin.x + 10.0f, origin.y + 8.0f},
-                "右键+WASD/QE 漫游 | 中键平移 | 滚轮缩放 | 左键拾取 | W/E/R 变换 | F 聚焦",
-                {0.88f, 0.92f, 0.98f, 0.85f});
+                "右键+WASD/QE 漫游 | 方向键平移 | 滚轮缩放 | 左键拾取 | W/E/R Gizmo | Ctrl+Z/Y 撤销重做",
+                {0.92f, 0.95f, 1.0f, 0.88f});
         }
-
         ui_ctx.end_window();
     }
 
     void draw_inspector_panel(vx::ui::UiContext& ui_ctx) {
-        if (!ui_ctx.begin_window(kWinInspector, {960.0f, 30.0f}, {310.0f, 480.0f}, &show_inspector_)) {
-            return;
-        }
+        if (!ui_ctx.begin_window(kWinInspector, {960.0f, 30.0f}, {310.0f, 480.0f}, &show_inspector_)) return;
         vx::engine::ReflectInspector::draw_entity_inspector(ui_ctx, scene(), selected_, &assets());
         ui_ctx.end_window();
     }
 
+    void draw_environment_panel(vx::ui::UiContext& ui_ctx) {
+        if (!ui_ctx.begin_window(kWinEnvironment, {640.0f, 60.0f}, {300.0f, 360.0f}, &show_environment_)) return;
+        auto& cfg = renderer().mutable_config();
+        auto& pp = renderer().post_process();
+
+        if (ui_ctx.collapsing_header("HDR 与色调映射", true)) {
+            ui_ctx.toggle_switch("启用 HDR 管线", pp.enable_hdr);
+            ui_ctx.slider_float("曝光度", pp.exposure, 0.2f, 3.0f);
+            ui_ctx.slider_float("环境反射 (IBL)", pp.env_intensity, 0.0f, 2.0f);
+        }
+        if (ui_ctx.collapsing_header("Bloom 辉光", true)) {
+            ui_ctx.toggle_switch("启用 Bloom", pp.enable_bloom);
+            ui_ctx.slider_float("亮度阈值", pp.bloom_threshold, 0.2f, 3.0f);
+            ui_ctx.slider_float("辉光强度", pp.bloom_intensity, 0.0f, 1.5f);
+        }
+        if (ui_ctx.collapsing_header("天空盒与太阳光", true)) {
+            ui_ctx.toggle_switch("显示天空盒", pp.enable_skybox);
+            ui_ctx.drag_float3("太阳方向", cfg.light_direction, 0.02f, -1.0f, 1.0f);
+            ui_ctx.slider_float("太阳强度", cfg.dir_light_intensity, 0.0f, 8.0f);
+            ui_ctx.color_edit3("天顶颜色", pp.sky_zenith);
+            ui_ctx.color_edit3("地平线颜色", pp.sky_horizon);
+            ui_ctx.color_edit3("地面颜色", pp.sky_ground);
+        }
+        ui_ctx.end_window();
+    }
+
+    void draw_profiler_panel(vx::ui::UiContext& ui_ctx) {
+        if (!ui_ctx.begin_window(kWinProfiler, {320.0f, 60.0f}, {360.0f, 280.0f}, &show_profiler_)) return;
+        const auto cur_fps = static_cast<vx::f32>(timer().fps());
+        ui_ctx.label(std::format("FPS: {:.1f}  |  DrawCall: {}  |  蒙皮: {}  |  粒子: {}",
+                                 cur_fps,
+                                 last_render_stats().visible_draw_calls,
+                                 last_render_stats().skinned_draw_calls,
+                                 last_render_stats().particle_count));
+        ui_ctx.plot_lines("FPS", fps_history_, 0.0f, 144.0f, {0.0f, 52.0f}, std::format("{:.0f} FPS", cur_fps));
+        ui_ctx.separator();
+
+        const auto entries = vx::time::Profiler::global().snapshot();
+        for (const auto& e : entries) {
+            const double avg_ms = e.average().milliseconds();
+            ui_ctx.progress_bar(
+                static_cast<vx::f32>(avg_ms / 16.67),
+                std::format("{}  {:.2f} ms ({}次)", e.name, avg_ms, e.call_count),
+                18.0f);
+        }
+        if (ui_ctx.button("重置采样")) {
+            vx::time::Profiler::global().reset();
+        }
+        ui_ctx.end_window();
+    }
+
     void draw_console_panel(vx::ui::UiContext& ui_ctx) {
-        if (!ui_ctx.begin_window(kWinConsole, {10.0f, 520.0f}, {1260.0f, 180.0f}, &show_console_)) {
-            return;
-        }
-        if (ui_ctx.button("清空")) {
-            log_buffer_.clear();
-        }
+        if (!ui_ctx.begin_window(kWinConsole, {10.0f, 520.0f}, {1260.0f, 180.0f}, &show_console_)) return;
+        if (ui_ctx.button("清空")) log_buffer_.clear();
         ui_ctx.same_line();
         ui_ctx.checkbox("Info", console_show_info_);
         ui_ctx.same_line();
@@ -807,17 +938,14 @@ private:
         ui_ctx.separator();
 
         if (ui_ctx.begin_child("console_scroll", {0.0f, 0.0f}, false)) {
-            const auto recs = log_buffer_.records();
-            for (const auto& rec : recs) {
+            for (const auto& rec : log_buffer_.records()) {
                 if (rec.level == vx::log::Level::Info && !console_show_info_) continue;
                 if (rec.level == vx::log::Level::Warn && !console_show_warn_) continue;
                 if ((rec.level == vx::log::Level::Error || rec.level == vx::log::Level::Fatal) && !console_show_error_) continue;
                 if (rec.level == vx::log::Level::Trace || rec.level == vx::log::Level::Debug) continue;
                 if (!console_filter_.empty() &&
                     rec.message.find(console_filter_) == std::string::npos &&
-                    rec.category.find(console_filter_) == std::string::npos) {
-                    continue;
-                }
+                    rec.category.find(console_filter_) == std::string::npos) continue;
                 vx::math::Color col{0.84f, 0.89f, 0.96f, 1.0f};
                 if (rec.level == vx::log::Level::Warn) col = {0.98f, 0.82f, 0.28f, 1.0f};
                 else if (rec.level >= vx::log::Level::Error) col = {1.0f, 0.36f, 0.34f, 1.0f};
@@ -829,12 +957,8 @@ private:
     }
 
     void draw_assets_panel(vx::ui::UiContext& ui_ctx) {
-        if (!ui_ctx.begin_window(kWinAssets, {10.0f, 520.0f}, {1260.0f, 180.0f}, &show_assets_)) {
-            return;
-        }
-        if (ui_ctx.button("刷新")) {
-            refresh_asset_entries();
-        }
+        if (!ui_ctx.begin_window(kWinAssets, {10.0f, 520.0f}, {1260.0f, 180.0f}, &show_assets_)) return;
+        if (ui_ctx.button("刷新")) refresh_asset_entries();
         ui_ctx.same_line();
         if (asset_dir_ != "/workspace") {
             if (ui_ctx.button("上级目录")) {
@@ -875,8 +999,13 @@ private:
     vx::engine::EditorCamera editor_cam_{};
     vx::engine::TransformGizmo gizmo_{};
     vx::engine::EditorLogBuffer log_buffer_{512};
+    vx::engine::UndoStack undo_stack_{128};
 
     vx::ecs::Entity selected_{vx::ecs::Entity::invalid()};
+    vx::ecs::Entity gizmo_entity_{vx::ecs::Entity::invalid()};
+    vx::math::Transform gizmo_before_tf_{vx::math::Transform::identity()};
+    bool gizmo_dirty_{false};
+
     vx::math::Vec2u desired_vp_size_{960, 540};
     bool viewport_hovered_{false};
     bool rmb_navigating_{false};
@@ -885,9 +1014,14 @@ private:
     vx::io::JsonValue play_snapshot_{vx::io::JsonValue::object()};
     bool has_play_snapshot_{false};
 
+    std::array<vx::f32, 60> fps_history_{};
+    vx::usize fps_cursor_{0};
+
     bool show_hierarchy_{true};
     bool show_viewport_{true};
     bool show_inspector_{true};
+    bool show_environment_{false};
+    bool show_profiler_{false};
     bool show_console_{true};
     bool show_assets_{true};
     bool show_grid_{true};
@@ -934,6 +1068,7 @@ int main(int argc, char** argv) {
     if (cfg.backend != vx::engine::RendererBackend::Null && vx::engine::has_vulkan_backend()) {
         cfg.renderer.vertex_shader_path = "/shaders/mesh3d.vert.spv";
         cfg.renderer.fragment_shader_path = "/shaders/mesh3d.frag.spv";
+        cfg.renderer.skinned_vertex_shader_path = "/shaders/skinned_mesh3d.vert.spv";
         cfg.renderer.shadow_vertex_shader_path = "/shaders/shadow_depth.vert.spv";
         cfg.renderer.debug_vertex_shader_path = "/shaders/debug_line.vert.spv";
         cfg.renderer.debug_fragment_shader_path = "/shaders/debug_line.frag.spv";
@@ -941,6 +1076,14 @@ int main(int argc, char** argv) {
         cfg.renderer.sprite_fragment_shader_path = "/shaders/sprite2d.frag.spv";
         cfg.renderer.ui_vertex_shader_path = "/shaders/imgui.vert.spv";
         cfg.renderer.ui_fragment_shader_path = "/shaders/imgui.frag.spv";
+        cfg.renderer.skybox_vertex_shader_path = "/shaders/skybox.vert.spv";
+        cfg.renderer.skybox_fragment_shader_path = "/shaders/skybox.frag.spv";
+        cfg.renderer.fullscreen_vertex_shader_path = "/shaders/fullscreen.vert.spv";
+        cfg.renderer.post_bright_fragment_shader_path = "/shaders/post_bright.frag.spv";
+        cfg.renderer.post_blur_fragment_shader_path = "/shaders/post_blur.frag.spv";
+        cfg.renderer.post_tonemap_fragment_shader_path = "/shaders/post_tonemap.frag.spv";
+        cfg.renderer.particle_vertex_shader_path = "/shaders/particle.vert.spv";
+        cfg.renderer.particle_fragment_shader_path = "/shaders/particle.frag.spv";
     }
 #endif
 

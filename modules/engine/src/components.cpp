@@ -75,7 +75,8 @@ void register_builtin_components(reflect::TypeRegistry& registry) {
         .property<f32>(
             "emissive_strength",
             [](const MeshRendererComponent& mr) { return mr.material.emissive_strength; },
-            [](MeshRendererComponent& mr, const f32& v) { mr.material.emissive_strength = v; });
+            [](MeshRendererComponent& mr, const f32& v) { mr.material.emissive_strength = v; })
+        .property("normal_scale", &MeshRendererComponent::normal_scale);
 
     registry.register_type<PointLightComponent>("vx::engine::PointLightComponent")
         .property("color", &PointLightComponent::color)
@@ -104,6 +105,21 @@ void register_builtin_components(reflect::TypeRegistry& registry) {
     registry.register_type<VelocityComponent>("vx::engine::VelocityComponent")
         .property("linear", &VelocityComponent::linear)
         .property("angular_euler", &VelocityComponent::angular_euler);
+
+    registry.register_type<ParticleEmitterComponent>("vx::engine::ParticleEmitterComponent")
+        .property("enabled", &ParticleEmitterComponent::enabled)
+        .property("emit_rate", &ParticleEmitterComponent::emit_rate)
+        .property("spread", &ParticleEmitterComponent::spread)
+        .property("start_size", &ParticleEmitterComponent::start_size)
+        .property("end_size", &ParticleEmitterComponent::end_size)
+        .property("base_velocity", &ParticleEmitterComponent::base_velocity)
+        .property("gravity", &ParticleEmitterComponent::gravity)
+        .property("start_color", &ParticleEmitterComponent::start_color)
+        .property("end_color", &ParticleEmitterComponent::end_color);
+
+    registry.register_type<ScriptComponent>("vx::engine::ScriptComponent")
+        .property("script_path", &ScriptComponent::script_path)
+        .property("enabled", &ScriptComponent::enabled);
 }
 
 } // namespace vx::engine

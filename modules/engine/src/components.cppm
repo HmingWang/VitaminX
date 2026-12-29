@@ -108,8 +108,13 @@ struct MaterialParams {
 struct MeshRendererComponent {
     MeshHandle mesh{MeshHandle::invalid()};
     TextureAssetHandle texture{TextureAssetHandle::invalid()};
-    std::string mesh_asset{};    // 可选资产标识（如 "primitive:cube" 或 VFS 路径）
-    std::string texture_asset{}; // 可选纹理标识（如 "procedural:checker" 或 VFS 路径）
+    TextureAssetHandle normal_texture{TextureAssetHandle::invalid()};
+    TextureAssetHandle mr_texture{TextureAssetHandle::invalid()};
+    TextureAssetHandle emissive_texture{TextureAssetHandle::invalid()};
+    std::string mesh_asset{};           // 可选资产标识（如 "primitive:cube" 或 VFS 路径）
+    std::string texture_asset{};        // 可选反照率纹理标识
+    std::string normal_texture_asset{}; // 可选切线空间法线贴图标识
+    f32 normal_scale{1.0f};
     math::Color tint{math::Color::white()};
     bool visible{true};
     MaterialParams material{};
@@ -160,6 +165,13 @@ struct AudioSourceComponent {
 struct VelocityComponent {
     math::Vec3 linear{math::Vec3::zero()};
     math::Vec3 angular_euler{math::Vec3::zero()};
+};
+
+// Lua 5.4 脚本组件（支持 VFS 内容哈希自动热重载）
+struct ScriptComponent {
+    std::string script_path{};
+    bool enabled{true};
+    u64 loaded_hash{0};
 };
 
 // 局部空间包围盒组件（用于视锥剔除与空间查询）

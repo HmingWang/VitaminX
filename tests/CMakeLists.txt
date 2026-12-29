@@ -184,6 +184,20 @@ target_link_libraries(vx_platform_tests
 
 add_test(NAME vx_platform_tests COMMAND vx_platform_tests)
 
+add_executable(vx_script_tests
+    script/main.cpp
+    script/test_script.cpp
+)
+
+target_link_libraries(vx_script_tests
+    PRIVATE
+        VitaminX::Test
+        VitaminX::Script
+        VitaminX::ProjectOptions
+)
+
+add_test(NAME vx_script_tests COMMAND vx_script_tests)
+
 add_executable(vx_ui_tests
     ui/main.cpp
     ui/test_imgui_ui.cpp
@@ -264,6 +278,7 @@ add_executable(vx_tools_tests
     tools/test_inspector_and_hot_reload.cpp
     tools/test_overlay.cpp
     tools/test_editor.cpp
+    tools/test_phase18_19_20.cpp
 )
 
 target_link_libraries(vx_tools_tests

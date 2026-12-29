@@ -532,6 +532,8 @@ void ReflectInspector::draw_entity_inspector(
     draw_component_ui_if_present<AudioSourceComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<RigidBodyComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<VelocityComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<ParticleEmitterComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<ScriptComponent>(ui, world, selected_entity, registry);
 
     // 添加 / 移除常用组件工具区
     ui.separator();
@@ -598,6 +600,25 @@ void ReflectInspector::draw_entity_inspector(
         } else if (ui.button("- 移除 Camera", {-1.0f, 0.0f})) {
             world.remove<CameraComponent>(selected_entity);
         }
+
+        if (!world.has<ParticleEmitterComponent>(selected_entity)) {
+            if (ui.button("+ 添加粒子发射器 (Particles)", {-1.0f, 0.0f})) {
+                world.emplace<ParticleEmitterComponent>(selected_entity, ParticleEmitterComponent{});
+            }
+        } else if (ui.button("- 移除 ParticleEmitter", {-1.0f, 0.0f})) {
+            world.remove<ParticleEmitterComponent>(selected_entity);
+        }
+
+        if (!world.has<ScriptComponent>(selected_entity)) {
+            if (ui.button("+ 添加 Lua 脚本 (Script)", {-1.0f, 0.0f})) {
+                world.emplace<ScriptComponent>(selected_entity, ScriptComponent{
+                    .script_path = "/workspace/examples/editor/demo_pulse.lua",
+                    .enabled = true,
+                });
+            }
+        } else if (ui.button("- 移除 Script", {-1.0f, 0.0f})) {
+            world.remove<ScriptComponent>(selected_entity);
+        }
     }
 }
 
@@ -646,6 +667,8 @@ void ReflectInspector::draw_ui(
     draw_component_ui_if_present<AudioSourceComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<RigidBodyComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<VelocityComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<ParticleEmitterComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<ScriptComponent>(ui, world, selected_entity, registry);
 
     ui.end_window();
 }

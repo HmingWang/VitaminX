@@ -687,4 +687,566 @@ Result<MeshData> load_gltf_mesh(const io::VirtualFileSystem& vfs, std::string_vi
     return out;
 }
 
+// ============================================================================
+// 程序化切线空间法线贴图与纯 C++23 PNG 编解码器（RFC 1950/1951 Inflate）
+// ============================================================================
+
+namespace {
+
+u32 read_u32_be(const u8* p) noexcept {
+    return (static_cast<u32>(p[0]) << 24) |
+           (static_cast<u32>(p[1]) << 16) |
+           (static_cast<u32>(p[2]) << 8) |
+           static_cast<u32>(p[3]);
+}
+
+void write_u32_be(std::vector<byte>& out, u32 v) {
+    out.push_back(static_cast<byte>((v >> 24) & 0xFFu));
+    out.push_back(static_cast<byte>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<byte>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<byte>(v & 0xFFu));
+}
+
+u32 crc32_ieee(std::span<const u8> data) noexcept {
+    u32 crc = 0xFFFFFFFFu;
+    for (u8 b : data) {
+        crc ^= b;
+        for (int i = 0; i < 8; ++i) {
+            crc = (crc >> 1) ^ ((crc & 1u) ? 0xEDB88320u : 0u);
+        }
+    }
+    return ~crc;
+}
+
+u32 adler32_checksum(std::span<const u8> data) noexcept {
+    u32 a = 1;
+    u32 b = 0;
+    for (u8 v : data) {
+        a = (a + v) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return (b << 16) | a;
+}
+
+struct BitReader {
+    const u8* data{nullptr};
+    usize size{0};
+    usize byte_pos{0};
+    u64 bit_buf{0};
+    int bit_count{0};
+
+    void ensure(int n) noexcept {
+        while (bit_count < n && byte_pos < size) {
+            bit_buf |= static_cast<u64>(data[byte_pos++]) << bit_count;
+            bit_count += 8;
+        }
+    }
+
+    Result<u32> read_bits(int n) noexcept {
+        ensure(n);
+        if (bit_count < n) {
+            return err(ErrorCode::InvalidArgument, "Deflate 数据流意外结束");
+        }
+        const u32 mask = (n >= 32) ? 0xFFFFFFFFu : ((1u << n) - 1u);
+        const u32 v = static_cast<u32>(bit_buf) & mask;
+        bit_buf >>= n;
+        bit_count -= n;
+        return v;
+    }
+
+    void align_byte() noexcept {
+        const int drop = bit_count & 7;
+        bit_buf >>= drop;
+        bit_count -= drop;
+    }
+};
+
+struct HuffTable {
+    static constexpr int kMaxBits = 15;
+    std::array<int, kMaxBits + 1> count{};
+    std::vector<int> symbols{};
+
+    Status build(std::span<const int> lengths) {
+        count.fill(0);
+        for (int len : lengths) {
+            if (len < 0 || len > kMaxBits) {
+                return err(ErrorCode::InvalidArgument, "Huffman 码长超出范围");
+            }
+            if (len > 0) {
+                ++count[static_cast<usize>(len)];
+            }
+        }
+        std::array<int, kMaxBits + 1> offsets{};
+        for (int i = 1; i < kMaxBits; ++i) {
+            offsets[static_cast<usize>(i + 1)] =
+                offsets[static_cast<usize>(i)] + count[static_cast<usize>(i)];
+        }
+        symbols.assign(lengths.size(), 0);
+        for (usize sym = 0; sym < lengths.size(); ++sym) {
+            const int len = lengths[sym];
+            if (len > 0) {
+                symbols[static_cast<usize>(offsets[static_cast<usize>(len)]++)] = static_cast<int>(sym);
+            }
+        }
+        return ok();
+    }
+
+    Result<int> decode(BitReader& br) const {
+        int code = 0;
+        int first = 0;
+        int index = 0;
+        for (int len = 1; len <= kMaxBits; ++len) {
+            auto bit = br.read_bits(1);
+            if (!bit) {
+                return std::unexpected(bit.error());
+            }
+            code |= static_cast<int>(*bit);
+            const int cnt = count[static_cast<usize>(len)];
+            if (code - cnt < first) {
+                const usize pos = static_cast<usize>(index + (code - first));
+                if (pos >= symbols.size()) {
+                    return err(ErrorCode::InvalidArgument, "Huffman 解码索引越界");
+                }
+                return symbols[pos];
+            }
+            index += cnt;
+            first += cnt;
+            first <<= 1;
+            code <<= 1;
+        }
+        return err(ErrorCode::InvalidArgument, "无效的 Huffman 编码");
+    }
+};
+
+Result<std::vector<u8>> inflate_zlib(std::span<const u8> zlib) {
+    if (zlib.size() < 6) {
+        return err(ErrorCode::InvalidArgument, "zlib 数据长度过短");
+    }
+    const u8 cmf = zlib[0];
+    const u8 flg = zlib[1];
+    if ((cmf & 0x0Fu) != 8u || (((static_cast<u32>(cmf) << 8) + flg) % 31u) != 0u) {
+        return err(ErrorCode::InvalidArgument, "无效的 zlib 头");
+    }
+    if ((flg & 0x20u) != 0u) {
+        return err(ErrorCode::Unsupported, "不支持预设字典的 zlib 数据");
+    }
+
+    static constexpr std::array<int, 29> kLenBase = {
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+    };
+    static constexpr std::array<int, 29> kLenExtra = {
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+    };
+    static constexpr std::array<int, 30> kDistBase = {
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+        257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+    };
+    static constexpr std::array<int, 30> kDistExtra = {
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+        7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+    };
+    static constexpr std::array<int, 19> kCodeLenOrder = {
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
+    };
+
+    BitReader br{zlib.data() + 2, zlib.size() - 6};
+    std::vector<u8> out;
+    bool bfinal = false;
+    while (!bfinal) {
+        auto bf = br.read_bits(1);
+        auto bt = br.read_bits(2);
+        if (!bf || !bt) {
+            return err(ErrorCode::InvalidArgument, "Deflate 块头解析失败");
+        }
+        bfinal = (*bf != 0u);
+        if (*bt == 0u) {
+            br.align_byte();
+            auto lo = br.read_bits(16);
+            auto nlo = br.read_bits(16);
+            if (!lo || !nlo || ((*lo ^ 0xFFFFu) != *nlo)) {
+                return err(ErrorCode::InvalidArgument, "Deflate 无压缩块长度校验失败");
+            }
+            const usize len = *lo;
+            for (usize i = 0; i < len; ++i) {
+                auto bv = br.read_bits(8);
+                if (!bv) {
+                    return std::unexpected(bv.error());
+                }
+                out.push_back(static_cast<u8>(*bv));
+            }
+            continue;
+        }
+        if (*bt == 3u) {
+            return err(ErrorCode::InvalidArgument, "Deflate 保留块类型无效");
+        }
+
+        HuffTable litlen{};
+        HuffTable dist{};
+        if (*bt == 1u) {
+            std::vector<int> ll(288, 8);
+            for (int i = 144; i <= 255; ++i) ll[static_cast<usize>(i)] = 9;
+            for (int i = 256; i <= 279; ++i) ll[static_cast<usize>(i)] = 7;
+            if (auto st = litlen.build(ll); !st) return std::unexpected(st.error());
+            std::vector<int> dl(32, 5);
+            if (auto st = dist.build(dl); !st) return std::unexpected(st.error());
+        } else {
+            auto hlit_r = br.read_bits(5);
+            auto hdist_r = br.read_bits(5);
+            auto hclen_r = br.read_bits(4);
+            if (!hlit_r || !hdist_r || !hclen_r) {
+                return err(ErrorCode::InvalidArgument, "Deflate 动态 Huffman 头解析失败");
+            }
+            const usize hlit = *hlit_r + 257u;
+            const usize hdist = *hdist_r + 1u;
+            const usize hclen = *hclen_r + 4u;
+            std::array<int, 19> cl_lens{};
+            for (usize i = 0; i < hclen; ++i) {
+                auto v = br.read_bits(3);
+                if (!v) return std::unexpected(v.error());
+                cl_lens[static_cast<usize>(kCodeLenOrder[i])] = static_cast<int>(*v);
+            }
+            HuffTable cl_tab{};
+            if (auto st = cl_tab.build(cl_lens); !st) return std::unexpected(st.error());
+
+            std::vector<int> all_lens;
+            all_lens.reserve(hlit + hdist);
+            while (all_lens.size() < hlit + hdist) {
+                auto sym_r = cl_tab.decode(br);
+                if (!sym_r) return std::unexpected(sym_r.error());
+                const int sym = *sym_r;
+                if (sym < 16) {
+                    all_lens.push_back(sym);
+                } else if (sym == 16) {
+                    if (all_lens.empty()) return err(ErrorCode::InvalidArgument, "Huffman 重复前码无前值");
+                    auto ex = br.read_bits(2);
+                    if (!ex) return std::unexpected(ex.error());
+                    all_lens.insert(all_lens.end(), static_cast<usize>(*ex + 3u), all_lens.back());
+                } else if (sym == 17) {
+                    auto ex = br.read_bits(3);
+                    if (!ex) return std::unexpected(ex.error());
+                    all_lens.insert(all_lens.end(), static_cast<usize>(*ex + 3u), 0);
+                } else if (sym == 18) {
+                    auto ex = br.read_bits(7);
+                    if (!ex) return std::unexpected(ex.error());
+                    all_lens.insert(all_lens.end(), static_cast<usize>(*ex + 11u), 0);
+                } else {
+                    return err(ErrorCode::InvalidArgument, "无效的码长符号");
+                }
+            }
+            if (auto st = litlen.build(std::span{all_lens.data(), hlit}); !st) {
+                return std::unexpected(st.error());
+            }
+            if (auto st = dist.build(std::span{all_lens.data() + hlit, hdist}); !st) {
+                return std::unexpected(st.error());
+            }
+        }
+
+        while (true) {
+            auto sym_r = litlen.decode(br);
+            if (!sym_r) return std::unexpected(sym_r.error());
+            const int sym = *sym_r;
+            if (sym < 256) {
+                out.push_back(static_cast<u8>(sym));
+            } else if (sym == 256) {
+                break;
+            } else {
+                const int li = sym - 257;
+                if (li < 0 || li >= 29) {
+                    return err(ErrorCode::InvalidArgument, "Deflate 长度符号越界");
+                }
+                auto lex = br.read_bits(kLenExtra[static_cast<usize>(li)]);
+                if (!lex) return std::unexpected(lex.error());
+                const usize copy_len = static_cast<usize>(kLenBase[static_cast<usize>(li)] + static_cast<int>(*lex));
+
+                auto ds_r = dist.decode(br);
+                if (!ds_r) return std::unexpected(ds_r.error());
+                const int di = *ds_r;
+                if (di < 0 || di >= 30) {
+                    return err(ErrorCode::InvalidArgument, "Deflate 距离符号越界");
+                }
+                auto dex = br.read_bits(kDistExtra[static_cast<usize>(di)]);
+                if (!dex) return std::unexpected(dex.error());
+                const usize back = static_cast<usize>(kDistBase[static_cast<usize>(di)] + static_cast<int>(*dex));
+                if (back == 0 || back > out.size()) {
+                    return err(ErrorCode::InvalidArgument, "Deflate 回溯距离越界");
+                }
+                for (usize i = 0; i < copy_len; ++i) {
+                    out.push_back(out[out.size() - back]);
+                }
+            }
+        }
+    }
+    return out;
+}
+
+u8 paeth_predictor(int a, int b, int c) noexcept {
+    const int p = a + b - c;
+    const int pa = std::abs(p - a);
+    const int pb = std::abs(p - b);
+    const int pc = std::abs(p - c);
+    if (pa <= pb && pa <= pc) return static_cast<u8>(a);
+    if (pb <= pc) return static_cast<u8>(b);
+    return static_cast<u8>(c);
+}
+
+} // namespace
+
+ImageData make_flat_normal_image(u32 width, u32 height) {
+    ImageData img{};
+    img.width = std::max<u32>(width, 1u);
+    img.height = std::max<u32>(height, 1u);
+    const usize count = static_cast<usize>(img.width) * static_cast<usize>(img.height);
+    img.rgba8.resize(count * 4u);
+    for (usize i = 0; i < count; ++i) {
+        img.rgba8[i * 4u + 0u] = 128;
+        img.rgba8[i * 4u + 1u] = 128;
+        img.rgba8[i * 4u + 2u] = 255;
+        img.rgba8[i * 4u + 3u] = 255;
+    }
+    return img;
+}
+
+ImageData make_bevel_normal_image(u32 width, u32 height, u32 tile_size, f32 strength) {
+    ImageData img{};
+    img.width = std::max<u32>(width, 4u);
+    img.height = std::max<u32>(height, 4u);
+    const u32 ts = std::max<u32>(tile_size, 4u);
+    img.rgba8.resize(static_cast<usize>(img.width) * static_cast<usize>(img.height) * 4u);
+
+    auto height_at = [&](u32 x, u32 y) -> f32 {
+        const u32 tx = x % ts;
+        const u32 ty = y % ts;
+        const f32 edge = static_cast<f32>(std::min({tx, ty, ts - 1u - tx, ts - 1u - ty}));
+        return math::saturate(edge / std::max(1.0f, static_cast<f32>(ts) * 0.14f));
+    };
+
+    for (u32 y = 0; y < img.height; ++y) {
+        for (u32 x = 0; x < img.width; ++x) {
+            const f32 hl = height_at((x + img.width - 1u) % img.width, y);
+            const f32 hr = height_at((x + 1u) % img.width, y);
+            const f32 hd = height_at(x, (y + img.height - 1u) % img.height);
+            const f32 hu = height_at(x, (y + 1u) % img.height);
+            const math::Vec3 n = math::normalize_safe(
+                {(hl - hr) * strength, (hd - hu) * strength, 1.0f},
+                {0.0f, 0.0f, 1.0f});
+            const usize off = (static_cast<usize>(y) * img.width + x) * 4u;
+            img.rgba8[off + 0u] = static_cast<u8>(math::saturate(n.x * 0.5f + 0.5f) * 255.0f + 0.5f);
+            img.rgba8[off + 1u] = static_cast<u8>(math::saturate(n.y * 0.5f + 0.5f) * 255.0f + 0.5f);
+            img.rgba8[off + 2u] = static_cast<u8>(math::saturate(n.z * 0.5f + 0.5f) * 255.0f + 0.5f);
+            img.rgba8[off + 3u] = 255;
+        }
+    }
+    return img;
+}
+
+Result<ImageData> decode_png(std::span<const byte> bytes) {
+    static constexpr std::array<u8, 8> kSig = {137, 80, 78, 71, 13, 10, 26, 10};
+    if (bytes.size() < 8) {
+        return err(ErrorCode::InvalidArgument, "PNG 文件过短");
+    }
+    const auto* raw = reinterpret_cast<const u8*>(bytes.data());
+    if (std::memcmp(raw, kSig.data(), 8) != 0) {
+        return err(ErrorCode::InvalidArgument, "PNG 文件签名无效");
+    }
+
+    u32 w = 0, h = 0;
+    u8 bit_depth = 0, color_type = 0, interlace = 0;
+    std::vector<u8> idat;
+    std::vector<u8> plte;
+    std::vector<u8> trns;
+
+    usize pos = 8;
+    while (pos + 12 <= bytes.size()) {
+        const u32 len = read_u32_be(raw + pos);
+        const char* type = reinterpret_cast<const char*>(raw + pos + 4);
+        if (pos + 12 + len > bytes.size()) {
+            return err(ErrorCode::InvalidArgument, "PNG 块长度越界");
+        }
+        const u8* payload = raw + pos + 8;
+        if (std::memcmp(type, "IHDR", 4) == 0) {
+            if (len != 13) return err(ErrorCode::InvalidArgument, "PNG IHDR 长度无效");
+            w = read_u32_be(payload);
+            h = read_u32_be(payload + 4);
+            bit_depth = payload[8];
+            color_type = payload[9];
+            interlace = payload[12];
+            if (bit_depth != 8 || interlace != 0) {
+                return err(ErrorCode::Unsupported, "当前纯 C++ PNG 解码器仅支持 8-bit 非隔行格式");
+            }
+        } else if (std::memcmp(type, "PLTE", 4) == 0) {
+            plte.assign(payload, payload + len);
+        } else if (std::memcmp(type, "tRNS", 4) == 0) {
+            trns.assign(payload, payload + len);
+        } else if (std::memcmp(type, "IDAT", 4) == 0) {
+            idat.insert(idat.end(), payload, payload + len);
+        } else if (std::memcmp(type, "IEND", 4) == 0) {
+            break;
+        }
+        pos += 12 + len;
+    }
+
+    if (w == 0 || h == 0 || idat.empty()) {
+        return err(ErrorCode::InvalidArgument, "PNG 缺少 IHDR 或 IDAT 数据");
+    }
+    usize bpp = 0;
+    switch (color_type) {
+    case 0: bpp = 1; break; // Gray
+    case 2: bpp = 3; break; // RGB
+    case 3: bpp = 1; break; // Palette
+    case 4: bpp = 2; break; // GrayA
+    case 6: bpp = 4; break; // RGBA
+    default: return err(ErrorCode::Unsupported, "不支持的 PNG 颜色类型");
+    }
+
+    auto inflated = inflate_zlib(idat);
+    if (!inflated) {
+        return std::unexpected(inflated.error());
+    }
+    const usize stride = static_cast<usize>(w) * bpp;
+    const usize expected = static_cast<usize>(h) * (stride + 1u);
+    if (inflated->size() < expected) {
+        return err(ErrorCode::InvalidArgument, "PNG 解压后像素数据不足");
+    }
+
+    std::vector<u8> recon(static_cast<usize>(h) * stride, 0);
+    for (u32 y = 0; y < h; ++y) {
+        const u8 filter = (*inflated)[static_cast<usize>(y) * (stride + 1u)];
+        const u8* src = inflated->data() + static_cast<usize>(y) * (stride + 1u) + 1u;
+        u8* dst = recon.data() + static_cast<usize>(y) * stride;
+        const u8* prev = (y > 0) ? (recon.data() + static_cast<usize>(y - 1u) * stride) : nullptr;
+        for (usize i = 0; i < stride; ++i) {
+            const u8 a = (i >= bpp) ? dst[i - bpp] : 0;
+            const u8 b = prev ? prev[i] : 0;
+            const u8 c = (prev && i >= bpp) ? prev[i - bpp] : 0;
+            switch (filter) {
+            case 0: dst[i] = src[i]; break;
+            case 1: dst[i] = static_cast<u8>(src[i] + a); break;
+            case 2: dst[i] = static_cast<u8>(src[i] + b); break;
+            case 3: dst[i] = static_cast<u8>(src[i] + ((static_cast<int>(a) + b) >> 1)); break;
+            case 4: dst[i] = static_cast<u8>(src[i] + paeth_predictor(a, b, c)); break;
+            default: return err(ErrorCode::InvalidArgument, "未知的 PNG 行滤波类型");
+            }
+        }
+    }
+
+    ImageData img{};
+    img.width = w;
+    img.height = h;
+    img.rgba8.resize(static_cast<usize>(w) * static_cast<usize>(h) * 4u);
+    for (u32 y = 0; y < h; ++y) {
+        const u8* row = recon.data() + static_cast<usize>(y) * stride;
+        for (u32 x = 0; x < w; ++x) {
+            const usize out_i = (static_cast<usize>(y) * w + x) * 4u;
+            if (color_type == 0) {
+                const u8 g = row[x];
+                img.rgba8[out_i + 0] = g;
+                img.rgba8[out_i + 1] = g;
+                img.rgba8[out_i + 2] = g;
+                img.rgba8[out_i + 3] = 255;
+            } else if (color_type == 2) {
+                img.rgba8[out_i + 0] = row[x * 3u + 0u];
+                img.rgba8[out_i + 1] = row[x * 3u + 1u];
+                img.rgba8[out_i + 2] = row[x * 3u + 2u];
+                img.rgba8[out_i + 3] = 255;
+            } else if (color_type == 3) {
+                const usize pi = static_cast<usize>(row[x]);
+                if (pi * 3u + 2u >= plte.size()) {
+                    return err(ErrorCode::InvalidArgument, "PNG 调色板索引越界");
+                }
+                img.rgba8[out_i + 0] = plte[pi * 3u + 0u];
+                img.rgba8[out_i + 1] = plte[pi * 3u + 1u];
+                img.rgba8[out_i + 2] = plte[pi * 3u + 2u];
+                img.rgba8[out_i + 3] = (pi < trns.size()) ? trns[pi] : 255;
+            } else if (color_type == 4) {
+                const u8 g = row[x * 2u + 0u];
+                img.rgba8[out_i + 0] = g;
+                img.rgba8[out_i + 1] = g;
+                img.rgba8[out_i + 2] = g;
+                img.rgba8[out_i + 3] = row[x * 2u + 1u];
+            } else {
+                img.rgba8[out_i + 0] = row[x * 4u + 0u];
+                img.rgba8[out_i + 1] = row[x * 4u + 1u];
+                img.rgba8[out_i + 2] = row[x * 4u + 2u];
+                img.rgba8[out_i + 3] = row[x * 4u + 3u];
+            }
+        }
+    }
+    return img;
+}
+
+Result<std::vector<byte>> encode_png(const ImageData& image) {
+    if (!image.is_valid()) {
+        return err(ErrorCode::InvalidArgument, "encode_png 图像数据无效");
+    }
+    const usize row_bytes = static_cast<usize>(image.width) * 4u;
+    std::vector<u8> raw_scan;
+    raw_scan.reserve(static_cast<usize>(image.height) * (row_bytes + 1u));
+    for (u32 y = 0; y < image.height; ++y) {
+        raw_scan.push_back(0); // filter = None
+        const u8* src = image.rgba8.data() + static_cast<usize>(y) * row_bytes;
+        raw_scan.insert(raw_scan.end(), src, src + row_bytes);
+    }
+
+    // 封装为标准 zlib 存储块（RFC 1950/1951 无压缩 Deflate 块，兼容性 100%）
+    std::vector<u8> zdata;
+    zdata.push_back(0x78);
+    zdata.push_back(0x01);
+    usize off = 0;
+    while (off < raw_scan.size()) {
+        const usize chunk = std::min<usize>(65535u, raw_scan.size() - off);
+        const bool is_final = (off + chunk >= raw_scan.size());
+        zdata.push_back(is_final ? 0x01u : 0x00u);
+        const auto len16 = static_cast<u16>(chunk);
+        const auto nlen16 = static_cast<u16>(~len16);
+        zdata.push_back(static_cast<u8>(len16 & 0xFFu));
+        zdata.push_back(static_cast<u8>((len16 >> 8) & 0xFFu));
+        zdata.push_back(static_cast<u8>(nlen16 & 0xFFu));
+        zdata.push_back(static_cast<u8>((nlen16 >> 8) & 0xFFu));
+        zdata.insert(zdata.end(), raw_scan.data() + off, raw_scan.data() + off + chunk);
+        off += chunk;
+    }
+    const u32 adler = adler32_checksum(raw_scan);
+    zdata.push_back(static_cast<u8>((adler >> 24) & 0xFFu));
+    zdata.push_back(static_cast<u8>((adler >> 16) & 0xFFu));
+    zdata.push_back(static_cast<u8>((adler >> 8) & 0xFFu));
+    zdata.push_back(static_cast<u8>(adler & 0xFFu));
+
+    std::vector<byte> out;
+    auto write_chunk = [&](const char tag[4], std::span<const u8> payload) {
+        write_u32_be(out, static_cast<u32>(payload.size()));
+        const usize crc_start = out.size();
+        for (int i = 0; i < 4; ++i) {
+            out.push_back(static_cast<byte>(tag[i]));
+        }
+        for (u8 v : payload) {
+            out.push_back(static_cast<byte>(v));
+        }
+        const std::span<const u8> crc_span{
+            reinterpret_cast<const u8*>(out.data() + crc_start),
+            payload.size() + 4u};
+        write_u32_be(out, crc32_ieee(crc_span));
+    };
+
+    static constexpr std::array<u8, 8> kSig = {137, 80, 78, 71, 13, 10, 26, 10};
+    for (u8 v : kSig) out.push_back(static_cast<byte>(v));
+
+    std::array<u8, 13> ihdr{};
+    ihdr[0] = static_cast<u8>((image.width >> 24) & 0xFFu);
+    ihdr[1] = static_cast<u8>((image.width >> 16) & 0xFFu);
+    ihdr[2] = static_cast<u8>((image.width >> 8) & 0xFFu);
+    ihdr[3] = static_cast<u8>(image.width & 0xFFu);
+    ihdr[4] = static_cast<u8>((image.height >> 24) & 0xFFu);
+    ihdr[5] = static_cast<u8>((image.height >> 16) & 0xFFu);
+    ihdr[6] = static_cast<u8>((image.height >> 8) & 0xFFu);
+    ihdr[7] = static_cast<u8>(image.height & 0xFFu);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 6; // RGBA
+    write_chunk("IHDR", ihdr);
+    write_chunk("IDAT", zdata);
+    write_chunk("IEND", {});
+    return out;
+}
+
 } // namespace vx::engine

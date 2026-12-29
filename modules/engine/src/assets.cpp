@@ -428,9 +428,11 @@ Result<TextureAssetHandle> AssetManager::load_texture(std::string_view virtual_p
         img_res = decode_tga(*bytes_res);
     } else if (lower.ends_with(".bmp")) {
         img_res = decode_bmp(*bytes_res);
+    } else if (lower.ends_with(".png")) {
+        img_res = decode_png(*bytes_res);
     } else {
         return err(ErrorCode::Unsupported,
-                   std::format("暂不支持该纹理扩展名（当前支持 .tga / .bmp）: {}", virtual_path));
+                   std::format("暂不支持该纹理扩展名（当前支持 .tga / .bmp / .png）: {}", virtual_path));
     }
     if (!img_res) {
         return std::unexpected(img_res.error());
@@ -463,9 +465,11 @@ Result<TextureAssetHandle> AssetManager::reload_texture(std::string_view virtual
         img_res = decode_tga(*bytes_res);
     } else if (lower.ends_with(".bmp")) {
         img_res = decode_bmp(*bytes_res);
+    } else if (lower.ends_with(".png")) {
+        img_res = decode_png(*bytes_res);
     } else {
         return err(ErrorCode::Unsupported,
-                   std::format("暂不支持该纹理扩展名（当前支持 .tga / .bmp）: {}", virtual_path));
+                   std::format("暂不支持该纹理扩展名（当前支持 .tga / .bmp / .png）: {}", virtual_path));
     }
     if (!img_res) {
         return std::unexpected(img_res.error());
@@ -530,6 +534,9 @@ bool AssetManager::destroy_texture(TextureAssetHandle handle) {
     if (white_texture_ == handle) {
         white_texture_ = TextureAssetHandle::invalid();
     }
+    if (flat_normal_texture_ == handle) {
+        flat_normal_texture_ = TextureAssetHandle::invalid();
+    }
     return textures_.erase(handle);
 }
 
@@ -582,6 +589,24 @@ Result<TextureAssetHandle> AssetManager::white_texture() {
     }
     white_texture_ = *res;
     return white_texture_;
+}
+
+Result<TextureAssetHandle> AssetManager::flat_normal_texture() {
+    if (flat_normal_texture_.is_valid() && textures_.contains(flat_normal_texture_)) {
+        return flat_normal_texture_;
+    }
+    const auto img = make_flat_normal_image(1, 1);
+    auto res = create_texture(
+        "__engine_flat_normal_1x1__",
+        img.width,
+        img.height,
+        img.as_bytes(),
+        rhi::Format::R8G8B8A8_Unorm);
+    if (!res) {
+        return std::unexpected(res.error());
+    }
+    flat_normal_texture_ = *res;
+    return flat_normal_texture_;
 }
 
 Result<std::vector<u32>> AssetManager::load_spirv_words(std::string_view virtual_path) const {
@@ -648,6 +673,7 @@ void AssetManager::clear() {
     textures_.clear();
     texture_names_.clear();
     white_texture_ = TextureAssetHandle::invalid();
+    flat_normal_texture_ = TextureAssetHandle::invalid();
 
     if (default_sampler_.is_valid()) {
         device_->destroy_sampler(default_sampler_);

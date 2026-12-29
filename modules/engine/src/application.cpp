@@ -11,6 +11,7 @@ import vx.physics;
 import vx.audio;
 import vx.platform;
 import vx.ui;
+import vx.script;
 import vx.rhi;
 
 namespace vx::engine {
@@ -115,6 +116,57 @@ void Application::register_builtin_systems() {
     schedule_.add_system(ecs::Stage::PostUpdate, "engine.propagate_transforms",
                          [this](ecs::SystemContext&) {
                              scene_.update_transforms();
+                         })
+        .exclusive();
+
+    // 骨骼动画推进系统
+    schedule_.add_system(ecs::Stage::Update, "engine.animation_update",
+                         [](ecs::SystemContext& ctx) {
+                             const f32 dt = static_cast<f32>(ctx.dt);
+                             ctx.world.view<AnimatorComponent>().each([dt](AnimatorComponent& anim) {
+                                 if (!anim.asset || anim.asset->clips.empty()) return;
+                                 const auto& clip = anim.asset->clips[std::min(anim.clip_index, anim.asset->clips.size() - 1)];
+                                 if (anim.playing) {
+                                     anim.time_sec += dt * anim.speed;
+                                     if (anim.looping && clip.duration > 1e-5f) {
+                                         anim.time_sec = std::fmod(anim.time_sec, clip.duration);
+                                     }
+                                 }
+                                 evaluate_animation(anim.asset->skeleton, clip, anim.time_sec, anim.bone_palette);
+                             });
+                         })
+        .writes<AnimatorComponent>();
+
+    // 3D 粒子发射与运动系统
+    schedule_.add_system(ecs::Stage::Update, "engine.particle_update",
+                         [](ecs::SystemContext& ctx) {
+                             const f32 dt = static_cast<f32>(ctx.dt);
+                             ctx.world.view<TransformComponent, ParticleEmitterComponent>().each(
+                                 [dt](const TransformComponent& tf, ParticleEmitterComponent& em) {
+                                     update_particle_emitter(em, tf.world_matrix.cols[3].xyz(), dt);
+                                 });
+                         })
+        .reads<TransformComponent>()
+        .writes<ParticleEmitterComponent>();
+
+    // Lua 5.4 脚本热重载与 on_update 回调系统
+    schedule_.add_system(ecs::Stage::Update, "engine.script_update",
+                         [this](ecs::SystemContext& ctx) {
+                             if (!scripts_ || !scripts_->is_initialized()) return;
+                             const f64 dt = ctx.dt;
+                             ctx.world.view<ScriptComponent>().each([this, dt](ecs::Entity e, ScriptComponent& sc) {
+                                 if (!sc.enabled || sc.script_path.empty()) return;
+                                 if (auto rel = scripts_->reload_if_changed(vfs_, sc.script_path)) {
+                                     sc.loaded_hash = scripts_->script_hash(sc.script_path);
+                                 }
+                                 if (scripts_->has_global("on_update")) {
+                                     const std::array<script::ScriptValue, 2> args = {
+                                         script::ScriptValue{static_cast<f64>(e.raw())},
+                                         script::ScriptValue{dt},
+                                     };
+                                     (void)scripts_->call_global("on_update", args);
+                                 }
+                             });
                          })
         .exclusive();
 
@@ -293,6 +345,56 @@ Status Application::initialize(const EngineConfig& config) {
         return st;
     }
     assets_ = std::make_unique<AssetManager>(*device_, vfs_);
+    async_loader_ = std::make_unique<AsyncAssetLoader>(*jobs_, vfs_, *assets_);
+    scripts_ = std::make_unique<script::ScriptEngine>();
+    if (auto st = scripts_->initialize(); st) {
+        scripts_->register_function("vx_log", [](std::span<const script::ScriptValue> args) {
+            if (!args.empty()) {
+                if (const auto* msg = std::get_if<std::string>(&args[0])) {
+                    log::CategoryLogger{"lua"}.info("{}", *msg);
+                }
+            }
+            return script::ScriptValue{std::monostate{}};
+        });
+        scripts_->register_function("vx_get_pos", [this](std::span<const script::ScriptValue> args) {
+            if (args.empty()) return script::ScriptValue{std::monostate{}};
+            if (const auto* raw = std::get_if<f64>(&args[0])) {
+                const ecs::Entity e = ecs::Entity::from_raw(static_cast<u64>(*raw));
+                if (const auto* tf = scene_.world().try_get<TransformComponent>(e)) {
+                    return script::ScriptValue{tf->local.position};
+                }
+            }
+            return script::ScriptValue{std::monostate{}};
+        });
+        scripts_->register_function("vx_set_pos", [this](std::span<const script::ScriptValue> args) {
+            if (args.size() >= 4) {
+                const auto* raw = std::get_if<f64>(&args[0]);
+                const auto* x = std::get_if<f64>(&args[1]);
+                const auto* y = std::get_if<f64>(&args[2]);
+                const auto* z = std::get_if<f64>(&args[3]);
+                if (raw && x && y && z) {
+                    const ecs::Entity e = ecs::Entity::from_raw(static_cast<u64>(*raw));
+                    if (auto* tf = scene_.world().try_get<TransformComponent>(e)) {
+                        tf->set_position({static_cast<f32>(*x), static_cast<f32>(*y), static_cast<f32>(*z)});
+                    }
+                }
+            }
+            return script::ScriptValue{std::monostate{}};
+        });
+        scripts_->register_function("vx_set_prop", [this](std::span<const script::ScriptValue> args) {
+            if (args.size() >= 4) {
+                const auto* raw = std::get_if<f64>(&args[0]);
+                const auto* comp = std::get_if<std::string>(&args[1]);
+                const auto* prop = std::get_if<std::string>(&args[2]);
+                const auto* val = std::get_if<std::string>(&args[3]);
+                if (raw && comp && prop && val) {
+                    const ecs::Entity e = ecs::Entity::from_raw(static_cast<u64>(*raw));
+                    (void)ReflectInspector::edit_entity_property(scene_, e, *comp, *prop, *val);
+                }
+            }
+            return script::ScriptValue{std::monostate{}};
+        });
+    }
     register_builtin_systems();
 
     if (auto st = renderer_.initialize(*device_, *assets_, config_.renderer); !st) {
@@ -371,9 +473,12 @@ Status Application::step_frame() {
         scene_.update_transforms();
     }
 
-    // 资产热重载节流轮询（通过 VFS 内容哈希检测）
+    // 资产热重载节流轮询与异步资产主线程上传
     if (config_.enable_hot_reload) {
         (void)hot_reloader_.poll_if_due(dt, vfs_, *assets_, &scene_.world().events());
+    }
+    if (async_loader_) {
+        (void)async_loader_->poll_uploads(4);
     }
 
     const math::Vec2u vp_size = window_
@@ -490,11 +595,16 @@ void Application::shutdown() {
 
     if (device_) {
         device_->wait_idle();
+        scene_.world().view<AnimatorComponent>().each([this](AnimatorComponent& anim) {
+            destroy_gpu_skinned_mesh(*device_, anim.gpu_mesh);
+        });
         renderer_.shutdown(*device_);
     }
 
     audio_.reset();
     ui_.reset();
+    scripts_.reset();
+    async_loader_.reset();
     assets_.reset();
     physics_.reset();
     scene_.clear();

@@ -132,9 +132,15 @@ public:
     math::Vec2 mouse_pos() const;
     math::Vec2 mouse_delta() const;
 
-    // 树形、子窗口、右键菜单、宽度与按钮配色
+    // 树形、拖放、子窗口、右键菜单、宽度与按钮配色
     bool tree_node_ex(std::string_view label, bool is_leaf, bool is_selected, bool default_open = true);
     void tree_pop();
+    bool begin_drag_drop_source();
+    void set_drag_drop_payload_u64(std::string_view type, u64 value);
+    void end_drag_drop_source();
+    bool begin_drag_drop_target();
+    std::optional<u64> accept_drag_drop_payload_u64(std::string_view type);
+    void end_drag_drop_target();
     bool begin_child(std::string_view id, math::Vec2 size = {0.0f, 0.0f}, bool border = false);
     void end_child();
     bool begin_popup_context_window(std::string_view id = {});
