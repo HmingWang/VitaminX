@@ -87,6 +87,10 @@ struct MouseScrollEvent {
     math::Vec2 delta{};
 };
 
+struct TextInputEvent {
+    std::string text{};
+};
+
 // 帧级输入状态机，支持按下（Pressed）、保持（Down）、松开（Released）边缘检测
 class InputState {
 public:
@@ -100,6 +104,7 @@ public:
         mouse_released_.fill(false);
         mouse_delta_ = math::Vec2::zero();
         scroll_delta_ = math::Vec2::zero();
+        text_input_.clear();
     }
 
     // 记录键盘事件
@@ -141,6 +146,11 @@ public:
         scroll_delta_ += delta;
     }
 
+    // 追加本帧输入的 UTF-8 文本（来自系统输入法或按键映射）
+    void on_text_input(std::string_view utf8) {
+        text_input_.append(utf8);
+    }
+
     bool is_key_down(KeyCode key) const noexcept { return keys_down_[static_cast<usize>(key)]; }
     bool is_key_pressed(KeyCode key) const noexcept { return keys_pressed_[static_cast<usize>(key)]; }
     bool is_key_released(KeyCode key) const noexcept { return keys_released_[static_cast<usize>(key)]; }
@@ -152,6 +162,7 @@ public:
     math::Vec2 mouse_position() const noexcept { return mouse_pos_; }
     math::Vec2 mouse_delta() const noexcept { return mouse_delta_; }
     math::Vec2 scroll_delta() const noexcept { return scroll_delta_; }
+    std::string_view text_input() const noexcept { return text_input_; }
 
 private:
     static constexpr usize kKeyCount = static_cast<usize>(KeyCode::Count);
@@ -168,6 +179,7 @@ private:
     math::Vec2 mouse_pos_{};
     math::Vec2 mouse_delta_{};
     math::Vec2 scroll_delta_{};
+    std::string text_input_{};
 };
 
 } // namespace vx::platform

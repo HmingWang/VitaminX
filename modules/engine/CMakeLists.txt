@@ -15,6 +15,7 @@ target_link_libraries(vx_engine
         VitaminX::Physics
         VitaminX::Audio
         VitaminX::Platform
+        VitaminX::UI
         VitaminX::Rhi
     PRIVATE
         VitaminX::ProjectOptions

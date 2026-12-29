@@ -10,6 +10,7 @@ import vx.ecs;
 import vx.physics;
 import vx.audio;
 import vx.platform;
+import vx.ui;
 import vx.rhi;
 
 namespace vx::engine {
@@ -300,6 +301,21 @@ Status Application::initialize(const EngineConfig& config) {
     }
 
     timer_ = time::FrameTimer(config_.fixed_time_step);
+    ui_ = std::make_unique<ui::UiContext>();
+    uploaded_ui_font_version_ = 0;
+    ui_font_texture_ = TextureAssetHandle::invalid();
+    if (config_.enable_ui) {
+        if (!config_.ui_font_path.empty()) {
+            if (auto st = ui_->font().load_truetype_vfs(vfs_, config_.ui_font_path, 18.0f); !st) {
+                if (auto fs_st = ui_->font().load_truetype_file(config_.ui_font_path, 18.0f); !fs_st) {
+                    log::warn("[UI] 指定字体加载失败 ({}), 自动回退系统字体", config_.ui_font_path);
+                    ui_->font().load_system_default(18.0f);
+                }
+            }
+        } else {
+            ui_->font().load_system_default(18.0f);
+        }
+    }
     overlay_.set_config(config_.overlay);
     overlay_.reset();
     hot_reloader_.set_poll_interval(config_.hot_reload_interval_sec);
@@ -366,6 +382,21 @@ Status Application::step_frame() {
     const math::Vec2u vp_size = window_
                                     ? window_->framebuffer_size()
                                     : math::Vec2u{config_.window_width, config_.window_height};
+    const math::Vec2u logical_size = window_
+                                         ? window_->size()
+                                         : math::Vec2u{config_.window_width, config_.window_height};
+
+    // 构建交互式 UI 绘制列表（使用逻辑窗口尺寸以保证 HiDPI 鼠标命中精确一致）
+    if (config_.enable_ui && ui_) {
+        static const platform::InputState kEmptyInput{};
+        const auto& ui_input = window_ ? window_->input() : kEmptyInput;
+        ui_->begin_frame(
+            ui_input,
+            {static_cast<f32>(logical_size.x), static_cast<f32>(logical_size.y)},
+            static_cast<f32>(dt));
+        on_ui(*ui_);
+        ui_->end_frame();
+    }
 
     // 记录帧耗时并按需绘制内置调试覆盖层（性能/Profiler/反射检查器）
     overlay_.record_frame_time_ms(static_cast<f32>(dt * 1000.0));
@@ -381,6 +412,49 @@ Status Application::step_frame() {
             inspected_entity_,
             physics_ ? physics_->body_count() : 0,
             audio_ ? audio_->stats().active_voices : 0);
+    }
+
+    // 在 begin_frame() 之前同步动态字体图集纹理至 GPU，严禁渲染通道内提交上传缓冲
+    if (config_.enable_ui && ui_ && !ui_->draw_list().empty()) {
+        if (!ui_font_texture_.is_valid() || ui_->font().atlas_version() != uploaded_ui_font_version_) {
+            device_->wait_idle();
+            if (!ui_font_texture_.is_valid()) {
+                auto tex_res = assets_->create_texture(
+                    "__vx_ui_font_atlas",
+                    ui_->font().width(),
+                    ui_->font().height(),
+                    ui_->font().rgba8_bytes(),
+                    rhi::Format::R8G8B8A8_Unorm);
+                if (tex_res) {
+                    ui_font_texture_ = *tex_res;
+                    uploaded_ui_font_version_ = ui_->font().atlas_version();
+                }
+            } else if (const auto* gpu_tex = assets_->get_texture(ui_font_texture_)) {
+                if (device_->write_texture(gpu_tex->texture, ui_->font().rgba8_bytes())) {
+                    uploaded_ui_font_version_ = ui_->font().atlas_version();
+                }
+            }
+        }
+
+        auto& r2d = renderer_.renderer2d();
+        if (!r2d.has_begun()) {
+            r2d.begin(Renderer2D::screen_projection(
+                static_cast<f32>(logical_size.x), static_cast<f32>(logical_size.y)));
+        }
+        const bool use_nearest = !ui_->font().is_truetype_loaded();
+        for (const auto& q : ui_->draw_list()) {
+            r2d.draw_sprite({
+                .position = {q.rect.x, q.rect.y},
+                .size = {q.rect.w, q.rect.h},
+                .uv_min = q.uv_min,
+                .uv_max = q.uv_max,
+                .tint = q.color,
+                .texture = q.is_text ? ui_font_texture_ : TextureAssetHandle::invalid(),
+                .layer = 1200 + q.layer,
+                .nearest_filter = q.is_text ? use_nearest : false,
+            });
+        }
+        r2d.end();
     }
 
     auto cmd_res = device_->begin_frame();
@@ -442,6 +516,9 @@ void Application::shutdown() {
     }
 
     audio_.reset();
+    ui_.reset();
+    ui_font_texture_ = TextureAssetHandle::invalid();
+    uploaded_ui_font_version_ = 0;
     assets_.reset();
     physics_.reset();
     scene_.clear();

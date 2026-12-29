@@ -2,7 +2,7 @@
 
 一个从零打造的模块化 **C++23（`import std;`）** 瑞士军刀工具库。基础层保持零第三方依赖，面向 **Windows / macOS / Linux** 跨平台设计，最终目标是一个现代通用 3D/2D 游戏引擎（Vulkan 优先的 RHI 抽象、ECS 与工作窃取 `JobSystem` 驱动）。
 
-## 模块特性（Phase 1 – Phase 13）
+## 模块特性（Phase 1 – Phase 14）
 
 - **`vx.core`**（纯 C++23 模块，零导出宏）：
   - `:types` — 定宽标量别名、字节单位辅助函数、`NonCopyable` / `NonMovable`、带代际校验的强类型 `Handle<Tag>`、类型安全位标志 `Flags<Enum>`、`ScopeExit`、`Overloaded`、编译期 FNV-1a 与 `StringHash` / `_h32` / `_h64` 字面量。
@@ -37,7 +37,11 @@
   - `:mixer` — 线程安全 `SoftwareMixer`（Master/SFX/Music 三总线增益与静音、`SlotMap` 音色池、线性插值重采样、循环与暂停、基于听者右向量的等功率 3D 声像、距离平方衰减与 `tanh` 软限幅）。
   - `:engine` — `IAudioOutput` 与 `AudioEngine`（VFS `load_wav` 缓存、离线渲染 `render_offline_frames`；内置 `Null` 后端、Windows 原生 `WinMM` 零依赖回退后端，将官方单头文件放入 `third_party/miniaudio/miniaudio.h` 即可在 Windows/macOS/Linux 自动启用 `miniaudio` 后端）。
 - **`vx.platform`**（跨平台窗口与输入）：
-  - `:input`（帧级边缘检测 `InputState` 与键鼠/窗口事件）、`:window`（抽象 `IWindow`、无头后端与隔离在 `.cpp` 实现单元内的 SDL3 后端）。
+  - `:input`（帧级边缘检测 `InputState`、键鼠/窗口事件及 UTF-8 `TextInputEvent`）、`:window`（抽象 `IWindow`、无头后端与隔离在 `.cpp` 实现单元内的 SDL3 后端，已启用 `SDL_StartTextInput`）。
+- **`vx.ui`**（纯 C++23 交互式 UI 与 TrueType 中文字体系统，零第三方依赖）：
+  - `:font` — 纯 C++23 `.ttf`/`.ttc` 解析器（`cmap` Format 4/12、简单/复合字形、De Casteljau 二次贝塞尔展平、4× 垂直超采样非零环绕抗锯齿）与 `1024×1024` RGBA8 动态字形图集（自动探测 Windows/macOS/Linux 系统 CJK 中文字体，失败时自动回退内置 8×8 ASCII 位图）。
+  - `:layout` — `Rect` 与栈式垂直/水平流式布局分配器 `LayoutCursor`。
+  - `:context` — `UiContext` 即时模式交互控件（可拖拽/折叠窗口、按钮、复选框、浮点/整数滑块、进度条、可选项与支持 UTF-8 中英文输入的文本框），输出 GPU 无关 `UiQuad` 绘制列表与输入捕获状态。
 - **`vx.rhi` & `vx.rhi.vulkan`**（渲染硬件抽象与纯 C++ Vulkan-Hpp 后端）：
   - `vx.rhi`：零 GPU SDK 头文件依赖的 `IDevice`、`ICommandList`、动态渲染描述符（含 `D32_Float` 深度附件）、纹理/采样器/BindGroup（Descriptor Set）、Null 无头设备与拓扑排序/自动裁剪 `RenderGraph`。
   - `vx.rhi.vulkan`：基于 **Khronos 官方 `vulkan.cppm` 模块（`import vulkan;` + `vk::raii::*`）** 的纯 C++ Vulkan 1.3/1.4 后端，支持 Dynamic Rendering、Synchronization2、交换链深度缓冲、Staging 纹理上传、描述符池与 macOS MoltenVK 可移植扩展。
@@ -56,7 +60,7 @@
   - `:application` — `Application` 主循环与子系统生命周期框架（统一整合 `JobSystem` / VFS / 窗口 / RHI / `Scene` / `Schedule` / `SceneRenderer` / `FrameTimer`，Vulkan 后端按构建选项自动桥接或回退 Null）。
   - 示例：`examples/engine_sandbox/`（带 PBR 金属/粗糙度材质、动态公转点光源、阴影贴图、棋盘格纹理、地面调试网格/坐标轴与 2D HUD 徽标精灵的 3D 沙盒场景，支持 `--headless`、`--null`、`--frames=<N>` 与 WASD/方向键移动相机）。
 - **`vx.test`**（零宏单元测试框架）：
-  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **18 项** CTest：16 套单元测试 + `vx_arena_game_smoke` + `vx_benchmarks_smoke`）。
+  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **19 项** CTest：17 套单元测试 + `vx_arena_game_smoke` + `vx_benchmarks_smoke`）。
 - **实战 Demo 游戏与基准套件（Phase 13）**：
   - `examples/arena_game/`（`vx_arena_game`，*Crystal Arena*）：串联 PBR/阴影/多点光源、`vx.physics` 刚体/触发器/射线接地检测、`vx.audio` 3D 空间音效、`DebugDraw`、`Renderer2D` 游戏 HUD 与 `DebugOverlay` 实时调试面板；支持 `WASD`/方向键移动、`Space` 跳跃、`R` 重开、`F1`/`F2`/`Tab` 调试面板，以及 `--null`/`--headless`/`--autoplay`/`--frames=<N>` 无头自动验证。
   - `examples/benchmarks/`（`vx_benchmarks`）：零外部依赖测量内存分配器、`SlotMap`、视锥剔除、`JobSystem`、ECS 遍历、物理步进与 3D 软混音器实时倍率（支持 `--quick`）。

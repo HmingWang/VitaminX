@@ -93,10 +93,12 @@ class Sdl3Window final : public IWindow {
 public:
     explicit Sdl3Window(SDL_Window* handle) noexcept : window_(handle) {
         g_sdl_window_count.fetch_add(1, std::memory_order_relaxed);
+        SDL_StartTextInput(window_);
     }
 
     ~Sdl3Window() override {
         if (window_) {
+            SDL_StopTextInput(window_);
             SDL_DestroyWindow(window_);
             window_ = nullptr;
         }
@@ -148,6 +150,14 @@ public:
                 const math::Vec2 delta{ev.wheel.x, ev.wheel.y};
                 input_.on_mouse_scroll(delta);
                 events_.publish(MouseScrollEvent{delta});
+                break;
+            }
+            case SDL_EVENT_TEXT_INPUT: {
+                if (ev.text.text) {
+                    const std::string_view txt{ev.text.text};
+                    input_.on_text_input(txt);
+                    events_.publish(TextInputEvent{std::string{txt}});
+                }
                 break;
             }
             default:

@@ -8,6 +8,7 @@ import vx.event;
 import vx.physics;
 import vx.audio;
 import vx.platform;
+import vx.ui;
 import vx.engine;
 
 namespace {
@@ -213,20 +214,22 @@ protected:
 
     void on_update(vx::f64 dt) override {
         // 每帧提交参考地面网格、世界坐标轴与物理碰撞体线框（DebugDraw）
-        auto& dbg = renderer().debug_draw();
-        dbg.grid(4.5f, 9, {0.35f, 0.40f, 0.50f, 0.65f}, -1.19f);
-        dbg.axes(vx::math::Transform::identity(), 1.4f);
-        scene().world().view<vx::engine::TransformComponent, vx::engine::RigidBodyComponent>().each(
-            [&](vx::engine::TransformComponent& tf, vx::engine::RigidBodyComponent& rb) {
-                if (rb.body_type == vx::physics::BodyType::Dynamic) {
-                    dbg.aabb(rb.shape.compute_world_aabb(tf.local.position), {0.2f, 1.0f, 0.4f, 0.9f});
-                }
-            });
-        dbg.ray({{-2.2f, 4.0f, 0.8f}, {0.0f, -1.0f, 0.0f}}, 5.5f, {1.0f, 0.85f, 0.25f, 0.8f});
+        if (show_debug_lines_) {
+            auto& dbg = renderer().debug_draw();
+            dbg.grid(4.5f, 9, {0.35f, 0.40f, 0.50f, 0.65f}, -1.19f);
+            dbg.axes(vx::math::Transform::identity(), 1.4f);
+            scene().world().view<vx::engine::TransformComponent, vx::engine::RigidBodyComponent>().each(
+                [&](vx::engine::TransformComponent& tf, vx::engine::RigidBodyComponent& rb) {
+                    if (rb.body_type == vx::physics::BodyType::Dynamic) {
+                        dbg.aabb(rb.shape.compute_world_aabb(tf.local.position), {0.2f, 1.0f, 0.4f, 0.9f});
+                    }
+                });
+            dbg.ray({{-2.2f, 4.0f, 0.8f}, {0.0f, -1.0f, 0.0f}}, 5.5f, {1.0f, 0.85f, 0.25f, 0.8f});
+        }
 
         // 每帧提交左上角 2D HUD 徽标精灵（Renderer2D）
         const auto vp = window()
-                            ? window()->framebuffer_size()
+                            ? window()->size()
                             : vx::math::Vec2u{config().window_width, config().window_height};
         auto& r2d = renderer().renderer2d();
         r2d.begin(vx::engine::Renderer2D::screen_projection(
@@ -246,19 +249,23 @@ protected:
             return;
         }
         const auto& input = win->input();
-        if (input.is_key_pressed(vx::platform::KeyCode::Escape)) {
+        if (input.is_key_pressed(vx::platform::KeyCode::Escape) && !ui().wants_capture_keyboard()) {
             request_quit();
             return;
         }
         if (input.is_key_pressed(vx::platform::KeyCode::F1)) {
-            overlay().config().show_perf_hud = !overlay().config().show_perf_hud;
+            show_console_ui_ = !show_console_ui_;
         }
         if (input.is_key_pressed(vx::platform::KeyCode::F2)) {
-            overlay().config().show_inspector_hud = !overlay().config().show_inspector_hud;
+            show_inspector_ui_ = !show_inspector_ui_;
         }
         if (input.is_key_pressed(vx::platform::KeyCode::Tab) && !inspectable_entities_.empty()) {
             selected_idx_ = (selected_idx_ + 1) % inspectable_entities_.size();
             set_inspected_entity(inspectable_entities_[selected_idx_]);
+        }
+
+        if (ui().wants_capture_keyboard()) {
+            return;
         }
 
         auto* cam_tf = scene().world().try_get<vx::engine::TransformComponent>(camera_entity_);
@@ -281,6 +288,51 @@ protected:
         }
         if (vx::math::length_sq(delta) > 0.0f) {
             cam_tf->set_position(cam_tf->local.position + delta);
+        }
+    }
+
+    void on_ui(vx::ui::UiContext& ui_ctx) override {
+        const auto vp_w = static_cast<vx::f32>(window() ? window()->size().x : config().window_width);
+        if (show_console_ui_ &&
+            ui_ctx.begin_window("引擎控制台 [F1]", {std::max(20.0f, vp_w - 346.0f), 16.0f}, {330.0f, 240.0f}, &show_console_ui_)) {
+            const auto& stats = last_render_stats();
+            ui_ctx.label(std::format("FPS: {:.1f} | 帧数: {}", timer().fps(), frame_index()));
+            ui_ctx.label(std::format("绘制: {} | 阴影: {} | 三角形: {}",
+                                     stats.visible_draw_calls, stats.shadow_draw_calls, stats.triangle_count));
+            ui_ctx.label(std::format("刚体: {} | 碰撞事件: {} | 音频: {}",
+                                     physics().body_count(), collision_events_, vx::audio::to_string(audio().active_backend())));
+            ui_ctx.separator();
+            if (ui_ctx.slider_float("主音量", master_volume_, 0.0f, 1.0f)) {
+                audio().set_bus_volume(vx::audio::AudioBus::Master, master_volume_);
+            }
+            ui_ctx.checkbox("显示调试线框", show_debug_lines_);
+            if (ui_ctx.button("重置物理刚体")) {
+                if (const auto ball = scene().find_by_name("physics_ball"); ball.is_valid()) {
+                    if (auto* rb = scene().world().try_get<vx::engine::RigidBodyComponent>(ball);
+                        rb && rb->handle.is_valid()) {
+                        if (auto* body = physics().get_body(rb->handle)) {
+                            body->position = {-2.2f, 3.2f, 0.8f};
+                            body->linear_velocity = vx::math::Vec3::zero();
+                        }
+                    }
+                }
+                if (const auto crate = scene().find_by_name("physics_crate"); crate.is_valid()) {
+                    if (auto* rb = scene().world().try_get<vx::engine::RigidBodyComponent>(crate);
+                        rb && rb->handle.is_valid()) {
+                        if (auto* body = physics().get_body(rb->handle)) {
+                            body->position = {2.1f, 2.4f, 0.6f};
+                            body->linear_velocity = vx::math::Vec3::zero();
+                        }
+                    }
+                }
+            }
+            ui_ctx.end_window();
+        }
+
+        if (show_inspector_ui_) {
+            vx::ecs::Entity selected = inspected_entity();
+            vx::engine::ReflectInspector::draw_ui(ui_ctx, scene(), selected, inspectable_entities_, &show_inspector_ui_);
+            set_inspected_entity(selected);
         }
     }
 
@@ -309,6 +361,10 @@ private:
     vx::audio::AudioClipHandle impact_clip_{vx::audio::AudioClipHandle::invalid()};
     vx::event::ScopedConnection collision_conn_{};
     vx::u32 collision_events_{0};
+    bool show_console_ui_{true};
+    bool show_inspector_ui_{true};
+    bool show_debug_lines_{true};
+    vx::f32 master_volume_{0.85f};
 };
 
 } // namespace
@@ -319,8 +375,8 @@ int main(int argc, char** argv) {
     cfg.window_width = 1280;
     cfg.window_height = 720;
     cfg.backend = vx::engine::RendererBackend::Auto;
-    cfg.overlay.show_perf_hud = true;
-    cfg.overlay.show_inspector_hud = true;
+    cfg.overlay.show_perf_hud = false;
+    cfg.overlay.show_inspector_hud = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg{argv[i]};

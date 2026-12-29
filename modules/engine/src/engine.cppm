@@ -16,7 +16,7 @@
 //   :overlay     — 纯 C++23 内置 8x8 位图字体图集与实时 Profiler/RenderStats/检查器 HUD
 //   :application — EngineConfig、RendererBackend 与 Application 主循环生命周期框架
 // 依赖：vx.core, vx.containers, vx.text, vx.io, vx.math, vx.async, vx.event,
-//       vx.reflect, vx.ecs, vx.physics, vx.audio, vx.platform, vx.rhi（Vulkan 后端通过实现单元按需桥接）
+//       vx.reflect, vx.ecs, vx.physics, vx.audio, vx.platform, vx.ui, vx.rhi（Vulkan 后端通过实现单元按需桥接）
 // 用法：
 //   import vx.engine;
 //   class MyApp final : public vx::engine::Application {

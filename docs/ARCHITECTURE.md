@@ -108,7 +108,8 @@ flowchart TD
 | **Phase 10** | `vx.physics` / `vx.engine` | **纯 C++23 轻量物理与碰撞模块**：`SpatialHashGrid` 宽相、6 组形状窄相（Sphere/Box/Capsule）、迭代冲量与摩擦刚体求解器、触发器/碰撞事件、射线拾取及 `RigidBodyComponent` ECS 自动同步 | 已完成 |
 | **Phase 11** | `vx.audio` / `vx.engine` | **纯 C++23 空间音频模块（解耦 SDL3）**：WAV 8/16/24-bit 与 float32 解码、16-bit WAV 编码、程序化正弦/方波/碰撞音效、多总线 3D 软混音器（`tanh` 软限幅）、`Null`/可选 `miniaudio`/Windows 原生 `WinMM` 后端及 `AudioListenerComponent`/`AudioSourceComponent` 自动同步 | 已完成 |
 | **Phase 12** | `vx.engine` 工具链 | **内置工具链层**：跨平台 VFS 内容哈希资产热重载器（`:hot_reload` + `AssetManager` 原位重载与 `BindGroup` 缓存刷新）、`vx.reflect` 实时属性检查/编辑/JSON 导出器（`:inspector`）、纯 C++23 内嵌 `160×60` 防渗色 ASCII `8×8` 位图字体与实时 `Profiler`/检查器 HUD（`:overlay`） | 已完成 |
-| **Phase 13** | 实战 Demo / 基准 | **收官阶段**：完整可玩 3D/2D 实战 Demo 游戏 `vx_arena_game`（*Crystal Arena*，支持 `--null`/`--headless`/`--autoplay`）、核心子系统性能基准套件 `vx_benchmarks`、共享 `vx_engine_shaders` 目标与三平台 CI 冒烟集成（共 **18 项** CTest：16 套单元测试 + 2 项端到端冒烟测试） | 已完成（收官） |
+| **Phase 13** | 实战 Demo / 基准 | **收官阶段**：完整可玩 3D/2D 实战 Demo 游戏 `vx_arena_game`（*Crystal Arena*，支持 `--null`/`--headless`/`--autoplay`）、核心子系统性能基准套件 `vx_benchmarks`、共享 `vx_engine_shaders` 目标与三平台 CI 冒烟集成 | 已完成 |
+| **Phase 14** | `vx.ui` / `vx.platform` / `vx.engine` | **交互式 UI 与纯 C++23 TrueType 中文字体系统**：SDL3 UTF-8 输入法支持、零第三方依赖 `.ttf`/`.ttc` 解析（`cmap` 4/12、简单/复合字形、4× 垂直超采样抗锯齿、`1024×1024` 动态图集与系统 CJK 字体自动探测）、栈式行列布局、即时模式交互控件（窗口/按钮/复选框/滑块/进度条/UTF-8 文本框）、交互式中文反射检查器 `ReflectInspector::draw_ui()` 及升级版 `vx_engine_sandbox` / `vx_arena_game`（共 **19 项** CTest） | 已完成（当前） |
 
 ## 跨平台策略（Windows / macOS / Linux）
 

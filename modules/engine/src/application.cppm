@@ -25,6 +25,7 @@ import vx.ecs;
 import vx.physics;
 import vx.audio;
 import vx.platform;
+import vx.ui;
 import vx.rhi;
 import :components;
 import :assets;
@@ -76,6 +77,8 @@ struct EngineConfig {
     audio::AudioConfig audio{};
     bool enable_hot_reload{true};
     f64 hot_reload_interval_sec{0.25};
+    bool enable_ui{true};
+    std::string ui_font_path{}; // 为空时自动加载系统默认中文字体
     OverlayConfig overlay{};
     u64 max_frames{0}; // 0 表示持续运行直到退出请求或关闭窗口
     SceneRendererConfig renderer{};
@@ -122,6 +125,8 @@ public:
     const AssetHotReloader& hot_reloader() const noexcept { return hot_reloader_; }
     DebugOverlay& overlay() noexcept { return overlay_; }
     const DebugOverlay& overlay() const noexcept { return overlay_; }
+    ui::UiContext& ui() noexcept { return *ui_; }
+    const ui::UiContext& ui() const noexcept { return *ui_; }
     void set_inspected_entity(ecs::Entity entity) noexcept { inspected_entity_ = entity; }
     ecs::Entity inspected_entity() const noexcept { return inspected_entity_; }
     const OverlayStats& last_overlay_stats() const noexcept { return last_overlay_stats_; }
@@ -134,6 +139,7 @@ protected:
     virtual Status on_init() { return ok(); }
     virtual void on_fixed_update(f64 fixed_dt) { (void)fixed_dt; }
     virtual void on_update(f64 dt) { (void)dt; }
+    virtual void on_ui(ui::UiContext& ui) { (void)ui; }
     virtual void on_shutdown() {}
 
     // 挂载资产或准备着色器前调用，便于派生类在初始化 SceneRenderer 前挂载 VFS 目录
@@ -158,6 +164,9 @@ private:
     SceneRenderer renderer_{};
     AssetHotReloader hot_reloader_{};
     DebugOverlay overlay_{};
+    std::unique_ptr<ui::UiContext> ui_{};
+    u64 uploaded_ui_font_version_{0};
+    TextureAssetHandle ui_font_texture_{TextureAssetHandle::invalid()};
     ecs::Entity inspected_entity_{ecs::Entity::invalid()};
     OverlayStats last_overlay_stats_{};
     time::FrameTimer timer_{1.0 / 60.0};
