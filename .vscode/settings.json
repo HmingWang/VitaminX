@@ -5,7 +5,10 @@
     },
     "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
     "C_Cpp.default.cppStandard": "c++23",
-    "C_Cpp.default.intelliSenseMode": "windows-msvc-x64",
-    "C_Cpp.intelliSenseEngine": "default",
+    "clangd.arguments": [
+        "--compile-commands-dir=${workspaceFolder}/build",
+        "--experimental-modules-support",
+        "--background-index"
+    ],
     "cmake.configureOnOpen": false
 }
