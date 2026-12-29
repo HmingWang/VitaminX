@@ -26,6 +26,7 @@ import :assets;
 import :scene;
 import :debug_draw;
 import :renderer2d;
+import :ui_renderer;
 
 export namespace vx::engine {
 
@@ -79,6 +80,8 @@ struct RenderStats {
     u32 debug_line_count{0};
     u32 sprite_count{0};
     u32 sprite_batch_count{0};
+    u32 ui_draw_cmd_count{0};
+    u32 ui_vertex_count{0};
     std::vector<std::string> executed_passes{};
 };
 
@@ -102,6 +105,8 @@ struct SceneRendererConfig {
     std::string debug_fragment_shader_path{};
     std::string sprite_vertex_shader_path{};
     std::string sprite_fragment_shader_path{};
+    std::string ui_vertex_shader_path{};
+    std::string ui_fragment_shader_path{};
 };
 
 // 前向 PBR 场景渲染器：阴影贴图 + 多点光源 + DebugDraw + Renderer2D + 3-Pass RenderGraph
@@ -124,6 +129,8 @@ public:
     const DebugDraw& debug_draw() const noexcept { return debug_draw_; }
     Renderer2D& renderer2d() noexcept { return renderer2d_; }
     const Renderer2D& renderer2d() const noexcept { return renderer2d_; }
+    UiRenderer& ui_renderer() noexcept { return ui_renderer_; }
+    const UiRenderer& ui_renderer() const noexcept { return ui_renderer_; }
 
     Result<RenderStats> render_scene(
         rhi::IDevice& device,
@@ -153,6 +160,7 @@ private:
 
     DebugDraw debug_draw_{};
     Renderer2D renderer2d_{};
+    UiRenderer ui_renderer_{};
 };
 
 } // namespace vx::engine

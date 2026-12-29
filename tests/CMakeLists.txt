@@ -186,8 +186,7 @@ add_test(NAME vx_platform_tests COMMAND vx_platform_tests)
 
 add_executable(vx_ui_tests
     ui/main.cpp
-    ui/test_font_and_layout.cpp
-    ui/test_ui_widgets.cpp
+    ui/test_imgui_ui.cpp
 )
 
 target_link_libraries(vx_ui_tests

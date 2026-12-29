@@ -100,7 +100,7 @@ endif ()
 
 message(STATUS "VitaminX ${PROJECT_VERSION} | OS=${CMAKE_SYSTEM_NAME} (${CMAKE_SYSTEM_PROCESSOR}) | "
                "CXX=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} | "
-               "import_std=[${CMAKE_CXX_COMPILER_IMPORT_STD}] | SDL3=${VX_HAS_SDL3} | Vulkan=${VX_HAS_VULKAN} | Miniaudio=${VX_HAS_MINIAUDIO}")
+               "import_std=[${CMAKE_CXX_COMPILER_IMPORT_STD}] | SDL3=${VX_HAS_SDL3} | Vulkan=${VX_HAS_VULKAN} | Miniaudio=${VX_HAS_MINIAUDIO} | ImGui=ON (1.93.1-docking)")
 
 # 仅作用于项目自身的编译选项；切勿使用全局 add_compile_options()，
 # 以免 CMake 自动生成的 `__cmake_cxx23` 目标（编译 `std.ixx`）被注入警告选项。
@@ -146,6 +146,7 @@ add_subdirectory(modules/ecs)
 add_subdirectory(modules/physics)
 add_subdirectory(modules/audio)
 add_subdirectory(modules/platform)
+add_subdirectory(third_party/imgui)
 add_subdirectory(modules/ui)
 add_subdirectory(modules/rhi)
 if (VX_HAS_VULKAN)

@@ -81,6 +81,8 @@ if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
         debug_line.frag
         sprite2d.vert
         sprite2d.frag
+        imgui.vert
+        imgui.frag
     )
     foreach (_sh IN LISTS _eng_shaders)
         set(_sh_in "${CMAKE_CURRENT_SOURCE_DIR}/engine_sandbox/shaders/${_sh}")

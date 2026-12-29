@@ -40,6 +40,7 @@ target_sources(vx_engine
                 src/scene.cppm
                 src/debug_draw.cppm
                 src/renderer2d.cppm
+                src/ui_renderer.cppm
                 src/renderer.cppm
                 src/hot_reload.cppm
                 src/inspector.cppm
@@ -52,6 +53,7 @@ target_sources(vx_engine
         src/scene.cpp
         src/debug_draw.cpp
         src/renderer2d.cpp
+        src/ui_renderer.cpp
         src/renderer.cpp
         src/hot_reload.cpp
         src/inspector.cpp

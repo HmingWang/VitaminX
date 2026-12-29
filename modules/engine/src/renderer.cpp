@@ -45,6 +45,14 @@ Status SceneRenderer::initialize(
             return st;
         }
     }
+    if (!config_.ui_vertex_shader_path.empty() && !config_.ui_fragment_shader_path.empty()) {
+        if (auto st = ui_renderer_.initialize(
+                device, assets, config_.ui_vertex_shader_path, config_.ui_fragment_shader_path);
+            !st) {
+            shutdown(device);
+            return st;
+        }
+    }
 
     if (config_.vertex_shader_path.empty() || config_.fragment_shader_path.empty()) {
         return ok();
@@ -184,6 +192,7 @@ Status SceneRenderer::initialize(
 void SceneRenderer::shutdown(rhi::IDevice& device) {
     debug_draw_.shutdown(device);
     renderer2d_.shutdown(device);
+    ui_renderer_.shutdown(device);
 
     for (const auto& [key, entry] : bind_group_cache_) {
         (void)key;
@@ -423,6 +432,8 @@ Result<RenderStats> SceneRenderer::render_scene(
     stats.debug_line_count = static_cast<u32>(debug_draw_.line_count());
     stats.sprite_count = renderer2d_.stats().sprite_count;
     stats.sprite_batch_count = renderer2d_.stats().batch_count;
+    stats.ui_draw_cmd_count = ui_renderer_.stats().draw_cmd_count;
+    stats.ui_vertex_count = ui_renderer_.stats().vertex_count;
 
     const bool is_vulkan_headless =
         (device.info().backend == rhi::BackendType::Vulkan && device.info().headless);
@@ -536,10 +547,11 @@ Result<RenderStats> SceneRenderer::render_scene(
     graph.add_pass("overlay", {rg_color}, {rg_backbuffer}, [&](const rhi::RenderPassContext& ctx) {
         const bool has_debug = debug_draw_.has_pipeline() && debug_draw_.line_count() > 0;
         const bool has_sprites = renderer2d_.has_pipeline() && renderer2d_.stats().sprite_count > 0;
+        const bool has_ui = ui_renderer_.has_pipeline() && ui_renderer_.stats().draw_cmd_count > 0;
         if (!ctx.cmd || is_vulkan_headless || viewport_size.x == 0 || viewport_size.y == 0) {
             return;
         }
-        if (!has_debug && !has_sprites) {
+        if (!has_debug && !has_sprites && !has_ui) {
             return;
         }
 
@@ -569,6 +581,9 @@ Result<RenderStats> SceneRenderer::render_scene(
         if (has_sprites) {
             renderer2d_.flush(device, assets, ctx.cmd);
         }
+        if (has_ui) {
+            ui_renderer_.flush(device, ctx.cmd, viewport_size);
+        }
 
         ctx.cmd->end_rendering();
     });
@@ -583,6 +598,7 @@ Result<RenderStats> SceneRenderer::render_scene(
     const auto exec_res = graph.execute(cmd);
     debug_draw_.clear();
     renderer2d_.clear();
+    ui_renderer_.clear();
 
     if (!exec_res) {
         return std::unexpected(exec_res.error());

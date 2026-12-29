@@ -73,6 +73,23 @@ KeyCode map_sdl_key(SDL_Keycode key) noexcept {
     case SDLK_RCTRL: return KeyCode::RightCtrl;
     case SDLK_LALT: return KeyCode::LeftAlt;
     case SDLK_RALT: return KeyCode::RightAlt;
+    case SDLK_DELETE: return KeyCode::Delete;
+    case SDLK_HOME: return KeyCode::Home;
+    case SDLK_END: return KeyCode::End;
+    case SDLK_PAGEUP: return KeyCode::PageUp;
+    case SDLK_PAGEDOWN: return KeyCode::PageDown;
+    case SDLK_F1: return KeyCode::F1;
+    case SDLK_F2: return KeyCode::F2;
+    case SDLK_F3: return KeyCode::F3;
+    case SDLK_F4: return KeyCode::F4;
+    case SDLK_F5: return KeyCode::F5;
+    case SDLK_F6: return KeyCode::F6;
+    case SDLK_F7: return KeyCode::F7;
+    case SDLK_F8: return KeyCode::F8;
+    case SDLK_F9: return KeyCode::F9;
+    case SDLK_F10: return KeyCode::F10;
+    case SDLK_F11: return KeyCode::F11;
+    case SDLK_F12: return KeyCode::F12;
     default: return KeyCode::Unknown;
     }
 }

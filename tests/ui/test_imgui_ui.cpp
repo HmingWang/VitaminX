@@ -1,0 +1,109 @@
+import std;
+import vx.core;
+import vx.math;
+import vx.platform;
+import vx.ui;
+import vx.test;
+
+namespace {
+
+using namespace vx;
+
+const test::TestRegistrar kImGuiInitAndTextureOps{"ui", "imgui_init_and_dynamic_texture_ops", [] {
+    ui::UiContext ui;
+    test::expect_ok(ui.initialize(15.0f));
+    test::expect_true(ui.is_initialized());
+    test::expect_true(ui.raw_imgui_context() != nullptr);
+
+    platform::InputState input;
+    ui.begin_frame(input, {1280.0f, 720.0f}, 1.0f / 60.0f, 1.0f);
+    if (ui.begin_window("中文测试面板", {20.0f, 20.0f}, {320.0f, 240.0f})) {
+        ui.heading("VitaminX 引擎");
+        ui.label("你好，Dear ImGui 1.93 动态中文字体！");
+        ui.separator();
+        ui.progress_bar(0.65f, "65%");
+        ui.end_window();
+    }
+    ui.end_frame();
+
+    const auto ops = ui.take_texture_ops();
+    test::expect_true(!ops.empty());
+    bool found_create = false;
+    for (const auto& op : ops) {
+        if (op.kind == ui::UiTextureOpKind::Create) {
+            found_create = true;
+            test::expect_true(op.texture_id != 0);
+            test::expect_gt(op.width, 0u);
+            test::expect_gt(op.height, 0u);
+            test::expect_eq(op.rgba8_pixels.size(), static_cast<usize>(op.width) * static_cast<usize>(op.height) * 4u);
+        }
+    }
+    test::expect_true(found_create);
+
+    const auto& dl = ui.draw_data();
+    test::expect_true(!dl.empty());
+    test::expect_ge(ui.stats().window_count, 1u);
+    test::expect_gt(ui.stats().draw_cmd_count, 0u);
+    test::expect_gt(ui.stats().vertex_count, 0u);
+    test::expect_gt(ui.stats().index_count, 0u);
+
+    ui.shutdown();
+    test::expect_true(!ui.is_initialized());
+}};
+
+const test::TestRegistrar kImGuiWidgetInteraction{"ui", "imgui_widgets_mouse_and_utf8_input", [] {
+    ui::UiContext ui;
+    test::expect_ok(ui.initialize(15.0f));
+    platform::InputState input;
+
+    bool checked = false;
+    bool toggled = false;
+    f32 slider_val = 2.0f;
+    std::string text = "初始";
+    u32 clicks = 0;
+
+    auto run_frame = [&]() {
+        ui.begin_frame(input, {1280.0f, 720.0f}, 1.0f / 60.0f, 1.0f);
+        if (ui.begin_window("交互测试", {100.0f, 100.0f}, {360.0f, 320.0f})) {
+            if (ui.button("确定按钮", {200.0f, 28.0f})) {
+                ++clicks;
+            }
+            ui.checkbox("启用特效", checked);
+            ui.toggle_switch("胶囊开关", toggled);
+            ui.slider_float("音量", slider_val, 0.0f, 10.0f);
+            ui.text_input("名称", text);
+            if (ui.collapsing_header("高级设置", true)) {
+                ui.label("子项内容");
+            }
+            ui.end_window();
+        }
+        ui.end_frame();
+        (void)ui.take_texture_ops();
+    };
+
+    // 先预热一帧让 ImGui 完成窗口布局与位置确立
+    input.begin_frame();
+    run_frame();
+
+    // 鼠标移动到窗口内部按钮位置，验证 WantCaptureMouse 捕获与按钮点击
+    input.begin_frame();
+    input.on_mouse_move({150.0f, 145.0f}, {});
+    run_frame();
+    test::expect_true(ui.wants_capture_mouse());
+
+    input.begin_frame();
+    input.on_mouse_button(platform::MouseButton::Left, true);
+    run_frame();
+    input.begin_frame();
+    input.on_mouse_button(platform::MouseButton::Left, false);
+    run_frame();
+    test::expect_eq(clicks, 1u);
+
+    // 鼠标移动到窗口外空白区域时不应继续捕获鼠标
+    input.begin_frame();
+    input.on_mouse_move({900.0f, 600.0f}, {});
+    run_frame();
+    test::expect_true(!ui.wants_capture_mouse());
+}};
+
+} // namespace

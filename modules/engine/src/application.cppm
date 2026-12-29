@@ -78,6 +78,7 @@ struct EngineConfig {
     bool enable_hot_reload{true};
     f64 hot_reload_interval_sec{0.25};
     bool enable_ui{true};
+    f32 ui_font_size{15.0f};
     std::string ui_font_path{}; // 为空时自动加载系统默认中文字体
     OverlayConfig overlay{};
     u64 max_frames{0}; // 0 表示持续运行直到退出请求或关闭窗口
@@ -165,8 +166,6 @@ private:
     AssetHotReloader hot_reloader_{};
     DebugOverlay overlay_{};
     std::unique_ptr<ui::UiContext> ui_{};
-    u64 uploaded_ui_font_version_{0};
-    TextureAssetHandle ui_font_texture_{TextureAssetHandle::invalid()};
     ecs::Entity inspected_entity_{ecs::Entity::invalid()};
     OverlayStats last_overlay_stats_{};
     time::FrameTimer timer_{1.0 / 60.0};

@@ -43,6 +43,11 @@ enum class KeyCode : u16 {
     RightCtrl,
     LeftAlt,
     RightAlt,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
     Count,
 };
 

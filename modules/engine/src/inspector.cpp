@@ -387,12 +387,15 @@ void draw_component_ui_if_present(
 
     const std::string_view short_name = short_type_name(info->name);
     ui.push_id(info->name);
-    ui.separator();
-    ui.label(std::format("[{}]", short_name), {0.42f, 0.88f, 0.68f, 1.0f});
+    if (!ui.collapsing_header(std::format("{}", short_name), true)) {
+        ui.pop_id();
+        return;
+    }
 
+    constexpr math::Color kMutedText{0.62f, 0.70f, 0.80f, 1.0f};
     for (const auto& prop : info->properties) {
         if (prop.is_read_only) {
-            ui.label(std::format("{}: {}", prop.name, format_property_value(prop, comp)), ui.theme().text_muted);
+            ui.label(std::format("{}: {}", prop.name, format_property_value(prop, comp)), kMutedText);
             continue;
         }
         ui.push_id(prop.name);
@@ -443,24 +446,17 @@ void draw_component_ui_if_present(
             if (prop.type == reflect::type_id<math::Vec3>()) {
                 if (auto v = prop.get_as<math::Vec3>(comp)) {
                     math::Vec3 vec = *v;
-                    const f32 lo = (prop.name == "scale") ? 0.1f : -15.0f;
-                    const f32 hi = (prop.name == "scale") ? 5.0f : 15.0f;
-                    bool ch = false;
-                    ch = ui.slider_float(std::format("{}.X", prop.name), vec.x, lo, hi) || ch;
-                    ch = ui.slider_float(std::format("{}.Y", prop.name), vec.y, lo, hi) || ch;
-                    ch = ui.slider_float(std::format("{}.Z", prop.name), vec.z, lo, hi) || ch;
-                    if (ch) {
+                    const f32 speed = (prop.name == "scale") ? 0.02f : 0.05f;
+                    const f32 lo = (prop.name == "scale") ? 0.05f : -50.0f;
+                    const f32 hi = (prop.name == "scale") ? 10.0f : 50.0f;
+                    if (ui.drag_float3(prop.name, vec, speed, lo, hi)) {
                         (void)prop.set_as<math::Vec3>(comp, vec);
                     }
                 }
             } else if (prop.type == reflect::type_id<math::Color>()) {
                 if (auto v = prop.get_as<math::Color>(comp)) {
                     math::Color c = *v;
-                    bool ch = false;
-                    ch = ui.slider_float(std::format("{}.R", prop.name), c.r, 0.0f, 1.0f) || ch;
-                    ch = ui.slider_float(std::format("{}.G", prop.name), c.g, 0.0f, 1.0f) || ch;
-                    ch = ui.slider_float(std::format("{}.B", prop.name), c.b, 0.0f, 1.0f) || ch;
-                    if (ch) {
+                    if (ui.color_edit3(prop.name, c)) {
                         (void)prop.set_as<math::Color>(comp, c);
                     }
                 }
@@ -468,7 +464,7 @@ void draw_component_ui_if_present(
             break;
         }
         default:
-            ui.label(std::format("{}: {}", prop.name, format_property_value(prop, comp)), ui.theme().text_muted);
+            ui.label(std::format("{}: {}", prop.name, format_property_value(prop, comp)), kMutedText);
             break;
         }
         ui.pop_id();
@@ -485,13 +481,12 @@ void ReflectInspector::draw_ui(
     std::span<const ecs::Entity> candidates,
     bool* open,
     const reflect::TypeRegistry& registry) {
-    if (!ui.begin_window("属性检查器 [F2]", {16.0f, 250.0f}, {336.0f, 440.0f}, open)) {
+    if (!ui.begin_window("属性检查器 [F2]", {16.0f, 240.0f}, {300.0f, 400.0f}, open)) {
         return;
     }
 
     auto& world = scene.world();
-    if (!candidates.empty()) {
-        ui.label("选择实体：", ui.theme().text_muted);
+    if (!candidates.empty() && ui.collapsing_header("场景实体", true)) {
         for (usize i = 0; i < candidates.size(); ++i) {
             const ecs::Entity ce = candidates[i];
             if (!ce.is_valid() || !world.alive(ce)) {
@@ -502,7 +497,7 @@ void ReflectInspector::draw_ui(
                 ename = nc->name;
             }
             ui.push_id(static_cast<i32>(i));
-            if (ui.selectable(ename, ce == selected_entity, 304.0f)) {
+            if (ui.selectable(ename, ce == selected_entity)) {
                 selected_entity = ce;
             }
             ui.pop_id();
@@ -511,7 +506,7 @@ void ReflectInspector::draw_ui(
 
     if (!selected_entity.is_valid() || !world.alive(selected_entity)) {
         ui.separator();
-        ui.label("当前未选中存活实体", ui.theme().text_muted);
+        ui.label("当前未选中存活实体", {0.62f, 0.70f, 0.80f, 1.0f});
         ui.end_window();
         return;
     }

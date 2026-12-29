@@ -7,9 +7,9 @@ target_link_libraries(vx_ui
         VitaminX::Containers
         VitaminX::Text
         VitaminX::Math
-        VitaminX::IO
         VitaminX::Platform
     PRIVATE
+        vx_imgui
         VitaminX::ProjectOptions
 )
 
@@ -19,11 +19,8 @@ target_sources(vx_ui
             BASE_DIRS src
             FILES
                 src/ui.cppm
-                src/font.cppm
-                src/layout.cppm
+                src/draw_data.cppm
                 src/context.cppm
     PRIVATE
-        src/font.cpp
-        src/layout.cpp
         src/context.cpp
 )

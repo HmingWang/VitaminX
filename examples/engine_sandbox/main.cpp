@@ -292,21 +292,48 @@ protected:
     }
 
     void on_ui(vx::ui::UiContext& ui_ctx) override {
+        // 顶部主菜单栏
+        if (ui_ctx.begin_main_menu_bar()) {
+            if (ui_ctx.begin_menu("视图")) {
+                if (ui_ctx.menu_item("引擎控制台", "F1", show_console_ui_)) {
+                    show_console_ui_ = !show_console_ui_;
+                }
+                if (ui_ctx.menu_item("属性检查器", "F2", show_inspector_ui_)) {
+                    show_inspector_ui_ = !show_inspector_ui_;
+                }
+                ui_ctx.separator();
+                if (ui_ctx.menu_item("ImGui Demo 演示窗口", {}, show_imgui_demo_)) {
+                    show_imgui_demo_ = !show_imgui_demo_;
+                }
+                ui_ctx.end_menu();
+            }
+            ui_ctx.end_main_menu_bar();
+        }
+
+        // 记录 FPS 曲线样本
+        const auto cur_fps = static_cast<vx::f32>(timer().fps());
+        fps_history_[fps_cursor_] = cur_fps;
+        fps_cursor_ = (fps_cursor_ + 1) % fps_history_.size();
+
         const auto vp_w = static_cast<vx::f32>(window() ? window()->size().x : config().window_width);
         if (show_console_ui_ &&
-            ui_ctx.begin_window("引擎控制台 [F1]", {std::max(20.0f, vp_w - 346.0f), 16.0f}, {330.0f, 240.0f}, &show_console_ui_)) {
+            ui_ctx.begin_window("引擎控制台 [F1]", {std::max(20.0f, vp_w - 320.0f), 32.0f}, {304.0f, 310.0f}, &show_console_ui_)) {
             const auto& stats = last_render_stats();
-            ui_ctx.label(std::format("FPS: {:.1f} | 帧数: {}", timer().fps(), frame_index()));
-            ui_ctx.label(std::format("绘制: {} | 阴影: {} | 三角形: {}",
-                                     stats.visible_draw_calls, stats.shadow_draw_calls, stats.triangle_count));
-            ui_ctx.label(std::format("刚体: {} | 碰撞事件: {} | 音频: {}",
-                                     physics().body_count(), collision_events_, vx::audio::to_string(audio().active_backend())));
+            if (ui_ctx.collapsing_header("运行统计", true)) {
+                ui_ctx.label(std::format("FPS: {:.1f}  |  帧数: {}", cur_fps, frame_index()));
+                ui_ctx.plot_lines("FPS", fps_history_, 0.0f, 144.0f, {0.0f, 48.0f}, std::format("{:.0f} FPS", cur_fps));
+                ui_ctx.label(std::format("绘制: {}  |  阴影: {}  |  三角面: {}",
+                                         stats.visible_draw_calls, stats.shadow_draw_calls, stats.triangle_count));
+                ui_ctx.label(std::format("刚体: {}  |  碰撞: {}  |  音频: {}",
+                                         physics().body_count(), collision_events_, vx::audio::to_string(audio().active_backend())));
+            }
             ui_ctx.separator();
             if (ui_ctx.slider_float("主音量", master_volume_, 0.0f, 1.0f)) {
                 audio().set_bus_volume(vx::audio::AudioBus::Master, master_volume_);
             }
-            ui_ctx.checkbox("显示调试线框", show_debug_lines_);
-            if (ui_ctx.button("重置物理刚体")) {
+            ui_ctx.toggle_switch("显示调试线框", show_debug_lines_);
+            ui_ctx.checkbox("显示 ImGui Demo", show_imgui_demo_);
+            if (ui_ctx.button("重置物理刚体", {-1.0f, 26.0f})) {
                 if (const auto ball = scene().find_by_name("physics_ball"); ball.is_valid()) {
                     if (auto* rb = scene().world().try_get<vx::engine::RigidBodyComponent>(ball);
                         rb && rb->handle.is_valid()) {
@@ -333,6 +360,10 @@ protected:
             vx::ecs::Entity selected = inspected_entity();
             vx::engine::ReflectInspector::draw_ui(ui_ctx, scene(), selected, inspectable_entities_, &show_inspector_ui_);
             set_inspected_entity(selected);
+        }
+
+        if (show_imgui_demo_) {
+            ui_ctx.show_demo_window(&show_imgui_demo_);
         }
     }
 
@@ -363,8 +394,11 @@ private:
     vx::u32 collision_events_{0};
     bool show_console_ui_{true};
     bool show_inspector_ui_{true};
+    bool show_imgui_demo_{false};
     bool show_debug_lines_{true};
     vx::f32 master_volume_{0.85f};
+    std::array<vx::f32, 60> fps_history_{};
+    vx::usize fps_cursor_{0};
 };
 
 } // namespace
@@ -401,6 +435,8 @@ int main(int argc, char** argv) {
         cfg.renderer.debug_fragment_shader_path = "/shaders/debug_line.frag.spv";
         cfg.renderer.sprite_vertex_shader_path = "/shaders/sprite2d.vert.spv";
         cfg.renderer.sprite_fragment_shader_path = "/shaders/sprite2d.frag.spv";
+        cfg.renderer.ui_vertex_shader_path = "/shaders/imgui.vert.spv";
+        cfg.renderer.ui_fragment_shader_path = "/shaders/imgui.frag.spv";
     }
 #endif
 

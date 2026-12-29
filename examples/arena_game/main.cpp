@@ -460,40 +460,44 @@ protected:
         }
 
         // 4. 调试线框可视化（巡逻轨道与危险 AABB）
-        auto& dbg = renderer().debug_draw();
-        for (const auto& h : hazards_) {
-            dbg.line(h.start, h.end, {0.95f, 0.25f, 0.22f, 0.55f});
-            if (scene().world().alive(h.entity)) {
-                const auto& htf = scene().world().get<vx::engine::TransformComponent>(h.entity);
-                const auto& hrb = scene().world().get<vx::engine::RigidBodyComponent>(h.entity);
-                dbg.aabb(hrb.shape.compute_world_aabb(htf.local.position), {1.0f, 0.32f, 0.28f, 0.75f});
+        if (show_patrol_lines_) {
+            auto& dbg = renderer().debug_draw();
+            for (const auto& h : hazards_) {
+                dbg.line(h.start, h.end, {0.95f, 0.25f, 0.22f, 0.55f});
+                if (scene().world().alive(h.entity)) {
+                    const auto& htf = scene().world().get<vx::engine::TransformComponent>(h.entity);
+                    const auto& hrb = scene().world().get<vx::engine::RigidBodyComponent>(h.entity);
+                    dbg.aabb(hrb.shape.compute_world_aabb(htf.local.position), {1.0f, 0.32f, 0.28f, 0.75f});
+                }
             }
         }
     }
 
     void on_ui(vx::ui::UiContext& ui_ctx) override {
-        // 1. 左上角中文游戏 HUD 窗口（vx.ui + TrueType 抗锯齿中文字体）
-        if (ui_ctx.begin_window("水晶竞技场", {16.0f, 16.0f}, {320.0f, 224.0f})) {
+        // 1. 左上角中文游戏 HUD 窗口（Dear ImGui + 动态中文字体图集）
+        if (ui_ctx.begin_window("水晶竞技场", {16.0f, 16.0f}, {300.0f, 224.0f})) {
             const vx::math::Color hp_col = hp_ >= 2
-                                               ? vx::math::Color{0.25f, 0.88f, 0.45f, 1.0f}
+                                               ? vx::math::Color{0.22f, 0.88f, 0.48f, 1.0f}
                                                : vx::math::Color{0.96f, 0.28f, 0.24f, 1.0f};
             ui_ctx.progress_bar(
                 static_cast<vx::f32>(hp_) / static_cast<vx::f32>(kInitialHp),
                 std::format("生命值 {}/{}", hp_, kInitialHp),
-                24.0f,
+                20.0f,
                 hp_col);
-            ui_ctx.label(std::format("得分: {}   水晶: {}/{}", score_, collected_, kTotalCrystals));
+            ui_ctx.label(std::format("得分: {}   |   水晶: {}/{}", score_, collected_, kTotalCrystals));
             if (state_ == GameState::Victory) {
                 ui_ctx.label("恭喜通关！按 [R] 重新开始", {0.38f, 0.96f, 0.52f, 1.0f});
             } else if (state_ == GameState::GameOver) {
                 ui_ctx.label("挑战失败！按 [R] 重新开始", {1.0f, 0.38f, 0.32f, 1.0f});
             } else {
-                ui_ctx.label("操作: WASD 移动 | 空格 跳跃 | R 重开", ui_ctx.theme().text_muted);
+                ui_ctx.label("WASD 移动  |  空格 跳跃  |  R 重开", {0.62f, 0.70f, 0.80f, 1.0f});
             }
+            ui_ctx.separator();
             if (ui_ctx.slider_float("音效音量", sfx_volume_, 0.0f, 1.0f)) {
                 audio().set_bus_volume(vx::audio::AudioBus::Sfx, sfx_volume_);
             }
-            if (ui_ctx.button("重新开始游戏")) {
+            ui_ctx.toggle_switch("显示巡逻轨迹", show_patrol_lines_);
+            if (ui_ctx.button("重新开始游戏", {-1.0f, 26.0f})) {
                 reset_level();
             }
             ui_ctx.end_window();
@@ -502,7 +506,7 @@ protected:
         // 2. 右上角可折叠性能信息面板 [F1]
         const auto vp_w = static_cast<vx::f32>(window() ? window()->size().x : config().window_width);
         if (show_perf_ui_ &&
-            ui_ctx.begin_window("性能监控 [F1]", {std::max(16.0f, vp_w - 296.0f), 16.0f}, {280.0f, 146.0f}, &show_perf_ui_)) {
+            ui_ctx.begin_window("性能监控 [F1]", {std::max(16.0f, vp_w - 276.0f), 16.0f}, {260.0f, 126.0f}, &show_perf_ui_)) {
             const auto& stats = last_render_stats();
             ui_ctx.label(std::format("FPS: {:.1f} | 帧数: {}", timer().fps(), frame_index()));
             ui_ctx.label(std::format("绘制: {} | 阴影: {} | 三角形: {}",
@@ -527,7 +531,7 @@ protected:
         const auto& stats = last_render_stats();
         const auto& uist = ui().stats();
         vx::log::CategoryLogger log{"arena"};
-        log.info("Arena 结束 | 状态={} | 得分={} | 水晶={}/{} | HP={} | 帧数={} | 音频={} | UI窗口={} | UI字形={} | 三角形={}",
+        log.info("Arena 结束 | 状态={} | 得分={} | 水晶={}/{} | HP={} | 帧数={} | 音频={} | UI窗口={} | UI顶点={} | 三角形={}",
                  state_name,
                  score_,
                  collected_,
@@ -536,7 +540,7 @@ protected:
                  frame_index(),
                  vx::audio::to_string(audio().active_backend()),
                  uist.window_count,
-                 uist.text_glyphs,
+                 uist.vertex_count,
                  stats.triangle_count);
     }
 
@@ -589,6 +593,7 @@ private:
     vx::event::ScopedConnection collision_conn_{};
     bool show_perf_ui_{true};
     bool show_inspector_ui_{false};
+    bool show_patrol_lines_{true};
     vx::f32 sfx_volume_{0.85f};
 };
 
@@ -629,6 +634,8 @@ int main(int argc, char** argv) {
         cfg.renderer.debug_fragment_shader_path = "/shaders/debug_line.frag.spv";
         cfg.renderer.sprite_vertex_shader_path = "/shaders/sprite2d.vert.spv";
         cfg.renderer.sprite_fragment_shader_path = "/shaders/sprite2d.frag.spv";
+        cfg.renderer.ui_vertex_shader_path = "/shaders/imgui.vert.spv";
+        cfg.renderer.ui_fragment_shader_path = "/shaders/imgui.frag.spv";
     }
 #endif
 

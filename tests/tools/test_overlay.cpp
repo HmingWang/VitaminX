@@ -135,9 +135,53 @@ const test::TestRegistrar kApplicationUiAndInspector{"tools", "application_ui_an
     }));
     test::expect_ok(app.step_frame());
     test::expect_ge(app.ui().stats().window_count, 1u);
-    test::expect_gt(app.ui().stats().text_glyphs, 10u);
-    test::expect_gt(app.last_render_stats().sprite_count, 10u);
+    test::expect_gt(app.ui().stats().draw_cmd_count, 0u);
+    test::expect_gt(app.ui().stats().vertex_count, 10u);
+    test::expect_gt(app.last_render_stats().ui_draw_cmd_count, 0u);
+    test::expect_gt(app.last_render_stats().ui_vertex_count, 10u);
     app.shutdown();
+}};
+
+const test::TestRegistrar kUiRendererScissorBatching{"tools", "ui_renderer_scissor_batching", [] {
+    auto dev = rhi::create_null_device("NullUiTest");
+    io::VirtualFileSystem vfs;
+    AssetManager assets(*dev, vfs);
+    UiRenderer renderer;
+
+    // 1) 验证动态纹理 Create -> Update(同尺寸) -> Update(扩容) -> Destroy 全流程
+    std::vector<byte> px4(4u * 4u * 4u, byte{0xFF});
+    std::vector<byte> px8(8u * 8u * 4u, byte{0x80});
+    const std::array<vx::ui::UiTextureOp, 3> ops_create_update = {
+        vx::ui::UiTextureOp{1, 4, 4, px4, vx::ui::UiTextureOpKind::Create},
+        vx::ui::UiTextureOp{1, 4, 4, px4, vx::ui::UiTextureOpKind::Update},
+        vx::ui::UiTextureOp{1, 8, 8, px8, vx::ui::UiTextureOpKind::Update},
+    };
+    renderer.sync_textures(*dev, assets, ops_create_update);
+    test::expect_eq(renderer.stats().texture_count, 1u);
+
+    // 2) 验证 HiDPI 裁剪换算与越界空裁剪过滤
+    vx::ui::UiDrawList dl{};
+    dl.display_pos = {0.0f, 0.0f};
+    dl.display_size = {640.0f, 360.0f};
+    dl.framebuffer_scale = {2.0f, 2.0f};
+    dl.vertices.resize(4);
+    dl.indices = {0, 1, 2, 0, 2, 3};
+    dl.commands = {
+        {{0.0f, 0.0f, 200.0f, 200.0f}, 1, 6, 0, 0},     // 有效裁剪 1
+        {{300.0f, 0.0f, 200.0f, 200.0f}, 1, 6, 0, 0},   // 有效裁剪 2
+        {{900.0f, 900.0f, 100.0f, 40.0f}, 1, 6, 0, 0},  // 越界空裁剪（应跳过）
+    };
+    renderer.submit(dl, {1280, 720});
+    test::expect_eq(renderer.stats().draw_cmd_count, 2u);
+    test::expect_eq(renderer.stats().vertex_count, 4u);
+
+    // 3) 销毁动态纹理
+    const std::array<vx::ui::UiTextureOp, 1> ops_destroy = {
+        vx::ui::UiTextureOp{1, 0, 0, {}, vx::ui::UiTextureOpKind::Destroy},
+    };
+    renderer.sync_textures(*dev, assets, ops_destroy);
+    test::expect_eq(renderer.stats().texture_count, 0u);
+    renderer.shutdown(*dev);
 }};
 
 } // namespace
