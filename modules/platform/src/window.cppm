@@ -1,10 +1,10 @@
 // ============================================================================
 // 模块分区：vx.platform:window（跨平台窗口抽象与工厂）
 // 功能：定义统一的 IWindow 接口（事件轮询、逻辑/像素双尺寸兼容 Retina、输入与
-//       事件总线访问、Vulkan 表面扩展与 Surface 创建），隐藏 SDL3/OS 平台差异。
+//       事件总线访问、Vulkan 表面扩展与 Surface 创建），隐藏 GLFW/OS 平台差异。
 // 核心接口：
-//   WindowBackend（Auto/Sdl3/Headless）, WindowDesc, IWindow
-//   has_sdl3_backend(), create_window(desc), create_headless_window(desc)
+//   WindowBackend（Auto/Glfw/Headless）, WindowDesc, IWindow
+//   has_glfw_backend(), create_window(desc), create_headless_window(desc)
 // 用法：
 //   import vx.platform;
 //   auto win = vx::platform::create_headless_window({.width = 800, .height = 600});
@@ -24,7 +24,7 @@ export namespace vx::platform {
 // 窗口后端选择策略
 enum class WindowBackend : u8 {
     Auto = 0,
-    Sdl3,
+    Glfw,
     Headless,
 };
 
@@ -38,7 +38,7 @@ struct WindowDesc {
     WindowBackend backend{WindowBackend::Auto};
 };
 
-// 跨平台窗口抽象接口，底层 SDL3/OS 细节全部隐藏在实现单元内
+// 跨平台窗口抽象接口，底层 GLFW/OS 细节全部隐藏在实现单元内
 class IWindow : public NonMovable {
 public:
     virtual ~IWindow() = default;
@@ -73,8 +73,8 @@ public:
     virtual Result<u64> create_vulkan_surface_raw(void* vk_instance) const = 0;
 };
 
-// 查询当前构建是否包含 SDL3 窗口后端
-bool has_sdl3_backend() noexcept;
+// 查询当前构建是否包含静态 GLFW 3.4 窗口后端
+bool has_glfw_backend() noexcept;
 
 // 按描述创建窗口实例
 Result<std::unique_ptr<IWindow>> create_window(const WindowDesc& desc = {});

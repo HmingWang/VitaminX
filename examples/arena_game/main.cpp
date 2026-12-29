@@ -79,7 +79,7 @@ protected:
         player_tex_ = *assets().get_or_create_texture(
             "arena_player_tex", player_img.width, player_img.height, player_img.as_bytes());
 
-        // 合成 3D 空间音效（完全解耦 SDL3）
+        // 合成 3D 空间音效（与外部窗口库完全解耦）
         collect_clip_ = audio().register_clip("crystal_pickup", vx::audio::make_sine_wave(880.0f, 0.14f, 48000, 0.55f));
         hit_clip_ = audio().register_clip("hazard_hit", vx::audio::make_impact_sfx(0.22f, 48000, 120.0f));
         jump_clip_ = audio().register_clip("player_jump", vx::audio::make_sine_wave(360.0f, 0.08f, 48000, 0.35f));

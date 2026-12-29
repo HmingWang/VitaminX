@@ -61,13 +61,13 @@ private:
 
 } // namespace
 
-// SDL3 后端工厂函数前向声明（仅在 VX_HAS_SDL3=1 时由 window_sdl3.cpp 实现）
-#ifdef VX_HAS_SDL3
-Result<std::unique_ptr<IWindow>> create_sdl3_window_impl(const WindowDesc& desc);
+// GLFW 3.4 后端工厂函数前向声明（仅在 VX_HAS_GLFW=1 时由 window_glfw.cpp 实现）
+#ifdef VX_HAS_GLFW
+Result<std::unique_ptr<IWindow>> create_glfw_window_impl(const WindowDesc& desc);
 #endif
 
-bool has_sdl3_backend() noexcept {
-#ifdef VX_HAS_SDL3
+bool has_glfw_backend() noexcept {
+#ifdef VX_HAS_GLFW
     return true;
 #else
     return false;
@@ -83,11 +83,11 @@ Result<std::unique_ptr<IWindow>> create_window(const WindowDesc& desc) {
         return create_headless_window(desc);
     }
 
-#ifdef VX_HAS_SDL3
-    return create_sdl3_window_impl(desc);
+#ifdef VX_HAS_GLFW
+    return create_glfw_window_impl(desc);
 #else
-    if (desc.backend == WindowBackend::Sdl3) {
-        return err(ErrorCode::Unsupported, "当前构建未启用 SDL3 窗口后端");
+    if (desc.backend == WindowBackend::Glfw) {
+        return err(ErrorCode::Unsupported, "当前构建未启用 GLFW 窗口后端");
     }
     return create_headless_window(desc);
 #endif

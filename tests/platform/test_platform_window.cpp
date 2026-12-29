@@ -47,4 +47,13 @@ const vx::test::TestRegistrar t_window{"platform", "headless_window_lifecycle", 
     vx::test::expect_true(closed_event);
 }};
 
+const vx::test::TestRegistrar t_glfw_query{"platform", "glfw_backend_query", [] {
+    const bool has_glfw = vx::platform::has_glfw_backend();
+#if defined(_WIN32)
+    vx::test::expect_true(has_glfw);
+#else
+    (void)has_glfw;
+#endif
+}};
+
 } // namespace

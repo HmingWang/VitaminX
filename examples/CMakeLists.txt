@@ -55,16 +55,6 @@ if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
         PRIVATE
             VX_SHADER_DIR="${_tri_shader_dir}"
     )
-
-    # Windows 下自动将 SDL3 运行时 DLL 复制到示例输出目录
-    if (WIN32 AND VX_HAS_SDL3)
-        add_custom_command(TARGET vx_vulkan_triangle POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_RUNTIME_DLLS:vx_vulkan_triangle>
-                $<TARGET_FILE_DIR:vx_vulkan_triangle>
-            COMMAND_EXPAND_LISTS
-        )
-    endif ()
 endif ()
 
 # Phase 7–13: 通用引擎着色器共享构建目标（供 vx_engine_sandbox 与 vx_arena_game 复用）
@@ -125,14 +115,6 @@ if (TARGET vx_engine_shaders)
             VX_ENGINE_SHADER_DIR="${_eng_shader_dir}"
     )
 endif ()
-if (WIN32 AND VX_HAS_SDL3)
-    add_custom_command(TARGET vx_engine_sandbox POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_RUNTIME_DLLS:vx_engine_sandbox>
-            $<TARGET_FILE_DIR:vx_engine_sandbox>
-        COMMAND_EXPAND_LISTS
-    )
-endif ()
 
 # Phase 13: 完整可玩 3D/2D 实战 Demo 游戏（Crystal Arena）
 add_executable(vx_arena_game arena_game/main.cpp)
@@ -146,14 +128,6 @@ if (TARGET vx_engine_shaders)
     target_compile_definitions(vx_arena_game
         PRIVATE
             VX_ENGINE_SHADER_DIR="${_eng_shader_dir}"
-    )
-endif ()
-if (WIN32 AND VX_HAS_SDL3)
-    add_custom_command(TARGET vx_arena_game POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_RUNTIME_DLLS:vx_arena_game>
-            $<TARGET_FILE_DIR:vx_arena_game>
-        COMMAND_EXPAND_LISTS
     )
 endif ()
 
@@ -173,14 +147,6 @@ if (TARGET vx_engine_shaders)
     target_compile_definitions(vx_editor
         PRIVATE
             VX_ENGINE_SHADER_DIR="${_eng_shader_dir}"
-    )
-endif ()
-if (WIN32 AND VX_HAS_SDL3)
-    add_custom_command(TARGET vx_editor POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_RUNTIME_DLLS:vx_editor>
-            $<TARGET_FILE_DIR:vx_editor>
-        COMMAND_EXPAND_LISTS
     )
 endif ()
 

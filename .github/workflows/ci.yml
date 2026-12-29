@@ -24,10 +24,11 @@ jobs:
         preset: [ linux-clang-debug, linux-clang-release ]
     steps:
       - uses: actions/checkout@v4
-      - name: Install CMake 4, Ninja, Clang & libc++
+      - name: Install CMake 4, Ninja, Clang, libc++ & X11 dev headers (for static GLFW)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build clang libc++-dev libc++abi-dev
+          sudo apt-get install -y ninja-build clang libc++-dev libc++abi-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev
           python3 -m pip install --upgrade cmake
       - name: Build, test, and run demo (${{ matrix.preset }})
         run: bash scripts/build.sh --preset ${{ matrix.preset }} --test --run-demo

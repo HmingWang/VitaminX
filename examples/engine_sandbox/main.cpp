@@ -104,7 +104,7 @@ protected:
             .metallic = 0.15f, .roughness = 0.65f, .ao = 1.0f,
         };
 
-        // 合成确定性碰撞冲击音效（与 SDL3 完全解耦）
+        // 合成确定性碰撞冲击音效（与外部窗口库完全解耦）
         impact_clip_ = audio().register_clip("impact", vx::audio::make_impact_sfx(0.18f, 48000, 175.0f));
 
         collision_conn_ = scene().world().events().subscribe_scoped<vx::physics::CollisionEnterEvent>(

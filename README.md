@@ -36,12 +36,12 @@
   - `:nav_grid` — 8 方向防切角 A* 寻路、AABB 障碍自动烘焙与 Bresenham 超覆盖视线拉直平滑。
   - `:steering` — `steer_seek`、`steer_flee`、`steer_arrive` 与 `steer_follow_path`（支持循环巡逻）。
   - `:behavior_tree` — 强类型 `Blackboard`、组合/装饰/叶子节点（`Sequence`/`Selector`/`Parallel`/`Inverter`/`Repeater`/`Condition`/`Action`/`Wait`）与 `BehaviorTree` 执行器。
-- **`vx.audio`**（纯 C++23 空间音频模块，与 SDL3 完全解耦）：
+- **`vx.audio`**（纯 C++23 空间音频模块，无外部窗口库耦合）：
   - `:clip` — `AudioClip`、`AudioClipHandle`、纯 C++23 WAV 编解码器（支持 PCM 8/16/24-bit 与 IEEE float 32-bit 解码、标准 16-bit PCM 编码）与程序化波形/碰撞音效生成器（`make_sine_wave` / `make_square_wave` / `make_impact_sfx`）。
   - `:mixer` — 线程安全 `SoftwareMixer`（Master/SFX/Music 三总线增益与静音、`SlotMap` 音色池、线性插值重采样、循环与暂停、基于听者右向量的等功率 3D 声像、距离平方衰减与 `tanh` 软限幅）。
   - `:engine` — `IAudioOutput` 与 `AudioEngine`（VFS `load_wav` 缓存、离线渲染 `render_offline_frames`；已内置官方 **miniaudio 0.11.26** 跨平台真实音频输出、`Null` 后端及 Windows 原生 `WinMM` 回退）。
 - **`vx.platform`**（跨平台窗口与输入）：
-  - `:input`（帧级边缘检测 `InputState`、键鼠/窗口事件及 UTF-8 `TextInputEvent`）、`:window`（抽象 `IWindow`、无头后端与隔离在 `.cpp` 实现单元内的 SDL3 后端，已启用 `SDL_StartTextInput`）。
+  - `:input`（帧级边缘检测 `InputState`、键鼠/窗口事件及 UTF-8 `TextInputEvent`）、`:window`（抽象 `IWindow`、无头后端与内置静态 **GLFW 3.4** 后端，头文件隔离在 `.cpp` 实现单元内，零外部运行时 DLL 依赖）。
 - **`vx.ui`**（基于 **Dear ImGui `v1.93.1-docking`** 的 C++23 模块化 UI 系统）：
   - `:draw_data` — 后端无关的 `UiVertex`（20 B）、`UiDrawCmd`、`UiDrawList`、ImGui 1.93 动态纹理操作指令（`UiTextureOp`：`Create` / `Update` / `Destroy`）与 `UiFrameStats`。
   - `:context` — `UiContext`（PIMPL 严格隔离 `imgui.h`），支持 Docking、键盘导航、自动探测系统 CJK 中文字体与动态图集光栅化、主菜单栏、折叠分区、胶囊开关、拖拽 `Vec3`、颜色选择器、折线图、UTF-8 输入框与 `show_demo_window()`；由 `vx.engine` 的 `UiRenderer` 配合 `imgui.{vert,frag}` 通过原生 `vx.rhi` 双缓冲与 sRGB 校正渲染。
@@ -82,9 +82,9 @@
 
 | 平台 | 编译器 | `import std;` 标准库 | 构建脚本 / 预设 | 未来图形后端 |
 |---|---|---|---|---|
-| **Windows**（x64 / arm64） | MSVC 14.36+（VS 2022/2026） | Microsoft STL（`std.ixx`） | `scripts/build.ps1`（`msvc-debug` / `msvc-release`） | Vulkan 1.4 + SDL3 + Slang |
-| **Linux**（x64 / arm64） | Clang 18+ / GCC 15+ | `libc++` / `libstdc++` | `scripts/build.sh`（`linux-clang-*` / `linux-gcc-*`） | Vulkan 1.4 + SDL3 + Slang |
-| **macOS**（arm64 / x64） | Homebrew LLVM Clang 18+ | `libc++` | `scripts/build.sh`（`macos-clang-*`） | Vulkan（MoltenVK）+ SDL3 + Slang |
+| **Windows**（x64 / arm64） | MSVC 14.36+（VS 2022/2026） | Microsoft STL（`std.ixx`） | `scripts/build.ps1`（`msvc-debug` / `msvc-release`） | Vulkan 1.4 + 静态 GLFW 3.4 + Slang |
+| **Linux**（x64 / arm64） | Clang 18+ / GCC 15+ | `libc++` / `libstdc++` | `scripts/build.sh`（`linux-clang-*` / `linux-gcc-*`） | Vulkan 1.4 + 静态 GLFW 3.4 + Slang |
+| **macOS**（arm64 / x64） | Homebrew LLVM Clang 18+ | `libc++` | `scripts/build.sh`（`macos-clang-*`） | Vulkan（MoltenVK）+ 静态 GLFW 3.4 + Slang |
 
 ## 构建与测试
 

@@ -34,7 +34,7 @@ flowchart TD
     end
 
     subgraph P6["Phase 6：平台与渲染硬件接口"]
-        PLAT["vx.platform\n（窗口与输入，SDL3 隔离在实现单元）"]
+        PLAT["vx.platform\n（窗口与输入，静态 GLFW 3.4 隔离在实现单元）"]
         RHI["vx.rhi\n（Device, CommandList, Buffer, Pipeline, RenderGraph）"]
         VK["vx.rhi.vulkan\n（Vulkan 1.4 后端 + MoltenVK + Slang/SPIR-V）"]
     end
@@ -101,15 +101,15 @@ flowchart TD
 | **Phase 3** | `vx.math` | 右手 Y-up 列主序 `Vec`/`Mat`/`Quat`/`Transform`、Vulkan `[0, 1]` 投影（含 Reversed-Z）、AABB/Sphere/Plane/Ray/Frustum 求交、`Color`（sRGB/线性）、PCG32 `Rng` | 已完成 |
 | **Phase 4** | `vx.async`, `vx.event`, `vx.reflect` | 缓存行对齐无锁 SPSC/MPMC 队列、支持 DAG 与 `parallel_for` 的工作窃取 `JobSystem`、`Channel`、可重入 `Signal` 与 `EventBus`、编译期 `TypeId` 与 `TypeRegistry` | 已完成 |
 | **Phase 5** | `vx.ecs` | 代际实体句柄、基于 `SparseSet` 的紧凑组件池、全局资源、最小驱动池多组件 `View`（支持并行遍历）、线程安全延迟 `CommandBuffer`、读写冲突波次并行 `Schedule` | 已完成 |
-| **Phase 6** | `vx.platform`, `vx.rhi`, `vx.rhi.vulkan` | 窗口与输入抽象（SDL3 隔离在 `.cpp` 实现单元内）、零头文件泄漏 RHI 与 `RenderGraph`、基于官方 `vulkan.cppm` 模块（`vk::raii::*`）的现代动态渲染 Vulkan 后端及三角形示例 | 已完成 |
+| **Phase 6** | `vx.platform`, `vx.rhi`, `vx.rhi.vulkan` | 窗口与输入抽象（静态 GLFW 3.4 隔离在 `.cpp` 实现单元内）、零头文件泄漏 RHI 与 `RenderGraph`、基于官方 `vulkan.cppm` 模块（`vk::raii::*`）的现代动态渲染 Vulkan 后端及三角形示例 | 已完成 |
 | **Phase 7** | `vx.engine` | 通用 3D/2D 引擎层：内置 ECS 组件与反射注册、程序化几何体与 `AssetManager`、`Scene` 层级变换传播与 JSON 序列化、带视锥剔除与 `RenderGraph` 的 `SceneRenderer`、`Application` 主循环框架及 `vx_engine_sandbox` 示例 | 已完成 |
 | **Phase 8** | `vx.rhi` / `vx.rhi.vulkan` / `vx.engine` | 真深度缓冲（`D32_Float`）、纹理与采样器（Staging 上传）、Uniform Buffer 与 `BindGroup`、纯 C++23 TGA/BMP 编解码与 glTF 2.0 加载器 | 已完成 |
 | **Phase 9** | `vx.rhi` / `vx.rhi.vulkan` / `vx.engine` | Cook-Torrance GGX PBR + 多点光源、离屏方向光阴影贴图（3×3 PCF 软阴影）、`DebugDraw` 3D 线框绘制、`Renderer2D` 精灵批渲染与 3-Pass `RenderGraph`（`shadow_map` → `scene_main` → `overlay`） | 已完成 |
 | **Phase 10** | `vx.physics` / `vx.engine` | **纯 C++23 轻量物理与碰撞模块**：`SpatialHashGrid` 宽相、6 组形状窄相（Sphere/Box/Capsule）、迭代冲量与摩擦刚体求解器、触发器/碰撞事件、射线拾取及 `RigidBodyComponent` ECS 自动同步 | 已完成 |
-| **Phase 11** | `vx.audio` / `vx.engine` | **纯 C++23 空间音频模块（解耦 SDL3）**：WAV 8/16/24-bit 与 float32 解码、16-bit WAV 编码、程序化正弦/方波/碰撞音效、多总线 3D 软混音器（`tanh` 软限幅）、`Null`/可选 `miniaudio`/Windows 原生 `WinMM` 后端及 `AudioListenerComponent`/`AudioSourceComponent` 自动同步 | 已完成 |
+| **Phase 11** | `vx.audio` / `vx.engine` | **纯 C++23 空间音频模块（无外部窗口库耦合）**：WAV 8/16/24-bit 与 float32 解码、16-bit WAV 编码、程序化正弦/方波/碰撞音效、多总线 3D 软混音器（`tanh` 软限幅）、`Null`/可选 `miniaudio`/Windows 原生 `WinMM` 后端及 `AudioListenerComponent`/`AudioSourceComponent` 自动同步 | 已完成 |
 | **Phase 12** | `vx.engine` 工具链 | **内置工具链层**：跨平台 VFS 内容哈希资产热重载器（`:hot_reload` + `AssetManager` 原位重载与 `BindGroup` 缓存刷新）、`vx.reflect` 实时属性检查/编辑/JSON 导出器（`:inspector`）、纯 C++23 内嵌 `160×60` 防渗色 ASCII `8×8` 位图字体与实时 `Profiler`/检查器 HUD（`:overlay`） | 已完成 |
 | **Phase 13** | 实战 Demo / 基准 | **收官阶段**：完整可玩 3D/2D 实战 Demo 游戏 `vx_arena_game`（*Crystal Arena*，支持 `--null`/`--headless`/`--autoplay`）、核心子系统性能基准套件 `vx_benchmarks`、共享 `vx_engine_shaders` 目标与三平台 CI 冒烟集成 | 已完成 |
-| **Phase 14** | `vx.ui` / `vx.platform` / `vx.engine` | **交互式 UI 与纯 C++23 TrueType 中文字体系统**：SDL3 UTF-8 输入法支持、零第三方依赖 `.ttf`/`.ttc` 解析（`cmap` 4/12、简单/复合字形、4× 垂直超采样抗锯齿、`1024×1024` 动态图集与系统 CJK 字体自动探测）、栈式行列布局、即时模式交互控件、交互式中文反射检查器 `ReflectInspector::draw_ui()` 及升级版 `vx_engine_sandbox` / `vx_arena_game` | 已完成 |
+| **Phase 14** | `vx.ui` / `vx.platform` / `vx.engine` | **交互式 UI 与纯 C++23 TrueType 中文字体系统**：UTF-8 输入法回调支持、零第三方依赖 `.ttf`/`.ttc` 解析（`cmap` 4/12、简单/复合字形、4× 垂直超采样抗锯齿、`1024×1024` 动态图集与系统 CJK 字体自动探测）、栈式行列布局、即时模式交互控件、交互式中文反射检查器 `ReflectInspector::draw_ui()` 及升级版 `vx_engine_sandbox` / `vx_arena_game` | 已完成 |
 | **Phase 15** | `vx.ui` / `vx.engine` | **现代 SDF UI 升级**：单 Quad 硬件抗锯齿圆角/垂直渐变/阴影/图标与 HiDPI 字体光栅化（历史演进，已于 Phase 16 替换为 Dear ImGui） | 已完成 |
 | **Phase 16** | `third_party/imgui` / `vx.ui` / `vx.engine` | **Dear ImGui (`v1.93.1-docking`) 模块化集成**：在 `.cpp` 实现单元严格隔离 `imgui.h`，对外保持纯 C++23 模块接口（`:draw_data` / `:context`）；支持 Docking、键盘导航、`RendererHasTextures` 动态中文字体图集、`imgui.{vert,frag}` sRGB 颜色准确转换、双缓冲 RHI 原生 `UiRenderer` 与编辑器级反射检查器 | 已完成 |
 | **Phase 17** | `vx.ui` / `vx.engine` / `vx_editor` | **可视化引擎编辑器工作台**：离屏 `SceneRenderer` 3D 视口纹理自适应缩放与外部纹理注册、自由漫游 `EditorCamera`、世界 AABB 射线拾取、3D `TransformGizmo`（平移/旋转/缩放 + 层级局部空间换算）、增强场景 JSON 序列化（网格/光源/刚体）、可增删组件检查器、实时日志控制台、VFS 资产浏览器、四联 ImGui Docking 布局及 Play/Pause/Stop 场景快照还原 | 已完成 |
@@ -129,14 +129,14 @@ flowchart TD
 |---|---|---|---|
 | **构建与工具链** | CMake 3.30+ / Ninja / MSVC 14.36+（`scripts/build.ps1`） | CMake 3.30+ / Ninja / Homebrew LLVM Clang 18+（`scripts/build.sh`） | CMake 3.30+ / Ninja / Clang 18+（`libc++`）或 GCC 15+（`scripts/build.sh`） |
 | **基础层（`vx.core`–`vx.ecs`）** | 纯 C++23 `import std;`，`_dupenv_s` 隔离在 `platform.cpp` 全局模块片段 | 纯 C++23 `import std;`，Apple Silicon 128 B 缓存行，`~/Library/*` 目录 | 纯 C++23 `import std;`，XDG 配置/缓存目录，`Threads::Threads` |
-| **窗口与输入（Phase 6 `vx.platform`）** | SDL3（隔离在 `.cpp` 实现单元） | SDL3（Cocoa/Metal Surface） | SDL3（Wayland/X11） |
+| **窗口与输入（Phase 6 `vx.platform`）** | 静态 GLFW 3.4（Win32，隔离在 `.cpp` 实现单元） | 静态 GLFW 3.4（Cocoa/Metal Surface） | 静态 GLFW 3.4（Wayland/X11） |
 | **空间音频（Phase 11 `vx.audio`）** | 纯 C++23 软混音器 + `WinMM` 原生回退 / 可选 `miniaudio` | 纯 C++23 软混音器 + 可选 `miniaudio`（CoreAudio）/ `Null` | 纯 C++23 软混音器 + 可选 `miniaudio`（PipeWire/ALSA）/ `Null` |
 | **图形与着色器（Phase 6 `vx.rhi.vulkan`）** | Vulkan 1.4 + Slang → SPIR-V | Vulkan（MoltenVK/Metal）+ Slang → SPIR-V/MSL | Vulkan 1.4 + Slang → SPIR-V |
 | **CI 矩阵** | `windows-latest`（`msvc-debug`, `msvc-release`） | `macos-latest`（`macos-clang-debug`, `macos-clang-release`） | `ubuntu-latest`（`linux-clang-debug`, `linux-clang-release`） |
 
 ## 设计原则
 
-1. **纯 C++23 模块（`import std;`）** — 基础层模块零导出宏；所有平台/GPU 第三方头文件（Vulkan、SDL3 等）均严格隔离在后端 `.cpp` 实现单元的全局模块片段（Global Module Fragment）内。
+1. **纯 C++23 模块（`import std;`）** — 基础层模块零导出宏；所有平台/GPU 第三方头文件（Vulkan、GLFW 等）均严格隔离在后端 `.cpp` 实现单元的全局模块片段（Global Module Fragment）内。
 2. **显式错误处理** — 可恢复错误统一返回 `vx::Result<T>`（`std::expected<T, vx::Error>`），携带 `ErrorCode`、上下文信息与 `std::source_location`；不变量违规统一经由 `vx::ensure` / `vx::panic` 处理。
 3. **确定性内存管理** — 核心子系统均可通过 `vx::mem::IAllocator&` 接入帧级线性分配器、定长对象池或双向合并空闲链表，并提供完整的分配与峰值统计。
 4. **严格警告卫生** — 所有 VitaminX 目标均通过 `VitaminX::ProjectOptions` 开启 `/W4 /WX`（MSVC）或 `-Wall -Wextra -Wpedantic -Werror`（Clang/GCC），并与 CMake 自动生成的 `std.ixx` 目标隔离。
