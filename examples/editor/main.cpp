@@ -103,49 +103,80 @@ protected:
             renderer().clear_camera_override();
         }
 
-        // 2. 处理快捷键与自由相机漫游（仅在非文本框输入焦点时生效）
-        if (auto* win = window(); win && !ui().wants_capture_keyboard()) {
+        // 2. 编辑态视口漫游与快捷键（仅在编辑文本框时禁用键盘快捷键，避免 Docking WantCaptureKeyboard 误拦）
+        if (auto* win = window(); win && editor_state_ == EditorState::Edit) {
             const auto& input = win->input();
-            if (editor_state_ == EditorState::Edit && viewport_hovered_) {
-                const bool rmb = input.is_mouse_down(vx::platform::MouseButton::Right);
-                const bool mmb = input.is_mouse_down(vx::platform::MouseButton::Middle);
-                if (rmb) {
-                    const auto md = input.mouse_delta();
-                    editor_cam_.rotate(md.x, md.y);
+            const bool typing_text = ui().wants_text_input();
+
+            // 右键漫游与中键平移在视口内按下后锁存，防止拖出视口边缘中断
+            if (viewport_hovered_ && input.is_mouse_pressed(vx::platform::MouseButton::Right)) {
+                rmb_navigating_ = true;
+            }
+            if (!input.is_mouse_down(vx::platform::MouseButton::Right)) {
+                rmb_navigating_ = false;
+            }
+            if (viewport_hovered_ && input.is_mouse_pressed(vx::platform::MouseButton::Middle)) {
+                mmb_panning_ = true;
+            }
+            if (!input.is_mouse_down(vx::platform::MouseButton::Middle)) {
+                mmb_panning_ = false;
+            }
+
+            if (rmb_navigating_) {
+                const auto md = input.mouse_delta();
+                editor_cam_.rotate(md.x, md.y);
+                if (!typing_text) {
                     vx::f32 fwd = 0.0f;
                     vx::f32 rgt = 0.0f;
                     vx::f32 up = 0.0f;
-                    if (input.is_key_down(vx::platform::KeyCode::W)) fwd += 1.0f;
-                    if (input.is_key_down(vx::platform::KeyCode::S)) fwd -= 1.0f;
-                    if (input.is_key_down(vx::platform::KeyCode::D)) rgt += 1.0f;
-                    if (input.is_key_down(vx::platform::KeyCode::A)) rgt -= 1.0f;
+                    if (input.is_key_down(vx::platform::KeyCode::W) || input.is_key_down(vx::platform::KeyCode::Up)) fwd += 1.0f;
+                    if (input.is_key_down(vx::platform::KeyCode::S) || input.is_key_down(vx::platform::KeyCode::Down)) fwd -= 1.0f;
+                    if (input.is_key_down(vx::platform::KeyCode::D) || input.is_key_down(vx::platform::KeyCode::Right)) rgt += 1.0f;
+                    if (input.is_key_down(vx::platform::KeyCode::A) || input.is_key_down(vx::platform::KeyCode::Left)) rgt -= 1.0f;
                     if (input.is_key_down(vx::platform::KeyCode::E)) up += 1.0f;
                     if (input.is_key_down(vx::platform::KeyCode::Q)) up -= 1.0f;
                     const bool boost = input.is_key_down(vx::platform::KeyCode::LeftShift) ||
                                        input.is_key_down(vx::platform::KeyCode::RightShift);
                     editor_cam_.move_local(fwd, rgt, up, fdt, boost);
-                } else {
-                    // 非漫游状态下的编辑器快捷键：W/E/R 切换 Gizmo 模式，F 聚焦选中实体，Delete 删除
-                    if (input.is_key_pressed(vx::platform::KeyCode::W)) gizmo_.set_mode(vx::engine::GizmoMode::Translate);
-                    if (input.is_key_pressed(vx::platform::KeyCode::E)) gizmo_.set_mode(vx::engine::GizmoMode::Rotate);
-                    if (input.is_key_pressed(vx::platform::KeyCode::R)) gizmo_.set_mode(vx::engine::GizmoMode::Scale);
-                    if (input.is_key_pressed(vx::platform::KeyCode::F) && is_selected_valid()) {
-                        const auto& tf = scene().world().get<vx::engine::TransformComponent>(selected_);
-                        editor_cam_.focus_on(tf.world_matrix.cols[3].xyz(), 5.2f);
-                    }
-                    if (input.is_key_pressed(vx::platform::KeyCode::Delete) && is_selected_valid()) {
-                        delete_entity(selected_);
-                    }
                 }
-                if (mmb) {
-                    const auto md = input.mouse_delta();
-                    editor_cam_.pan(md.x, md.y);
+            } else if (!typing_text) {
+                // 非漫游状态下的编辑器快捷键：W/E/R 切换 Gizmo 模式，F 聚焦，Delete 删除，方向键平移视角
+                if (input.is_key_pressed(vx::platform::KeyCode::W)) gizmo_.set_mode(vx::engine::GizmoMode::Translate);
+                if (input.is_key_pressed(vx::platform::KeyCode::E)) gizmo_.set_mode(vx::engine::GizmoMode::Rotate);
+                if (input.is_key_pressed(vx::platform::KeyCode::R)) gizmo_.set_mode(vx::engine::GizmoMode::Scale);
+                if (input.is_key_pressed(vx::platform::KeyCode::F) && is_selected_valid()) {
+                    const auto& tf = scene().world().get<vx::engine::TransformComponent>(selected_);
+                    editor_cam_.focus_on(tf.world_matrix.cols[3].xyz(), 5.2f);
                 }
+                if (input.is_key_pressed(vx::platform::KeyCode::Delete) && is_selected_valid()) {
+                    delete_entity(selected_);
+                }
+                vx::f32 arrow_fwd = 0.0f;
+                vx::f32 arrow_rgt = 0.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Up)) arrow_fwd += 1.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Down)) arrow_fwd -= 1.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Right)) arrow_rgt += 1.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Left)) arrow_rgt -= 1.0f;
+                if (arrow_fwd != 0.0f || arrow_rgt != 0.0f) {
+                    const bool boost = input.is_key_down(vx::platform::KeyCode::LeftShift) ||
+                                       input.is_key_down(vx::platform::KeyCode::RightShift);
+                    editor_cam_.move_local(arrow_fwd, arrow_rgt, 0.0f, fdt, boost);
+                }
+            }
+
+            if (mmb_panning_) {
+                const auto md = input.mouse_delta();
+                editor_cam_.pan(md.x, md.y);
+            }
+            if (viewport_hovered_) {
                 const auto scroll = input.scroll_delta();
                 if (std::abs(scroll.y) > 0.001f) {
                     editor_cam_.zoom(scroll.y);
                 }
             }
+        } else {
+            rmb_navigating_ = false;
+            mmb_panning_ = false;
         }
 
         // 3. 视口调试线框（地面参考网格 + 选中实体橙色 AABB + 点光源指示框）
@@ -848,6 +879,8 @@ private:
     vx::ecs::Entity selected_{vx::ecs::Entity::invalid()};
     vx::math::Vec2u desired_vp_size_{960, 540};
     bool viewport_hovered_{false};
+    bool rmb_navigating_{false};
+    bool mmb_panning_{false};
 
     vx::io::JsonValue play_snapshot_{vx::io::JsonValue::object()};
     bool has_play_snapshot_{false};

@@ -415,6 +415,7 @@ void UiContext::end_frame() {
     stats_.window_count = impl_->window_count_this_frame;
     stats_.wants_mouse = io.WantCaptureMouse;
     stats_.wants_keyboard = io.WantCaptureKeyboard;
+    stats_.wants_text_input = io.WantTextInput;
 
     if (!dd || !dd->Valid) {
         return;

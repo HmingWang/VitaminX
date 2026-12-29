@@ -57,6 +57,9 @@ public:
     // 修改窗口标题
     virtual void set_title(std::string_view title) = 0;
 
+    // 按需启停系统文本输入法（IME），避免平时游戏/编辑器快捷键被中文输入法拦截
+    virtual void set_text_input_enabled(bool enabled) { (void)enabled; }
+
     // 访问输入状态与窗口事件总线
     virtual InputState& input() noexcept = 0;
     virtual const InputState& input() const noexcept = 0;

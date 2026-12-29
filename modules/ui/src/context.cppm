@@ -54,6 +54,7 @@ public:
     const UiFrameStats& stats() const noexcept { return stats_; }
     bool wants_capture_mouse() const noexcept { return stats_.wants_mouse; }
     bool wants_capture_keyboard() const noexcept { return stats_.wants_keyboard; }
+    bool wants_text_input() const noexcept { return stats_.wants_text_input; }
 
     // 窗口与主菜单栏
     bool begin_window(

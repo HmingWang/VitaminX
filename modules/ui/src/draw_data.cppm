@@ -97,6 +97,7 @@ struct UiFrameStats {
     u32 index_count{0};
     bool wants_mouse{false};
     bool wants_keyboard{false};
+    bool wants_text_input{false};
 };
 
 } // namespace vx::ui

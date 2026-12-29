@@ -397,6 +397,10 @@ Status Application::step_frame() {
             dpi_scale);
         on_ui(*ui_);
         ui_->end_frame();
+        if (window_) {
+            // 仅在编辑文本框时启用系统输入法，平时保持物理按键直通
+            window_->set_text_input_enabled(ui_->wants_text_input());
+        }
         if (simulation_paused_) {
             scene_.update_transforms();
         }

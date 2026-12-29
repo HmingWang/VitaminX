@@ -264,7 +264,7 @@ protected:
             set_inspected_entity(inspectable_entities_[selected_idx_]);
         }
 
-        if (ui().wants_capture_keyboard()) {
+        if (ui().wants_text_input()) {
             return;
         }
 
