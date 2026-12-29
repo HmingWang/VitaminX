@@ -155,6 +155,20 @@ target_link_libraries(vx_physics_tests
 
 add_test(NAME vx_physics_tests COMMAND vx_physics_tests)
 
+add_executable(vx_ai_tests
+    ai/main.cpp
+    ai/test_ai.cpp
+)
+
+target_link_libraries(vx_ai_tests
+    PRIVATE
+        VitaminX::Test
+        VitaminX::AI
+        VitaminX::ProjectOptions
+)
+
+add_test(NAME vx_ai_tests COMMAND vx_ai_tests)
+
 add_executable(vx_audio_tests
     audio/main.cpp
     audio/test_clip_and_wav.cpp
@@ -281,6 +295,7 @@ add_executable(vx_tools_tests
     tools/test_phase18_19_20.cpp
     tools/test_phase21.cpp
     tools/test_phase22.cpp
+    tools/test_phase23.cpp
 )
 
 target_link_libraries(vx_tools_tests

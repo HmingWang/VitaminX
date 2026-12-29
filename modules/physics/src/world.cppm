@@ -97,9 +97,43 @@ public:
         u32 layer_mask = 0xFFFFFFFFu,
         bool include_triggers = false) const;
 
+    // 返回射线命中的全部刚体（按命中距离升序排序）
+    std::vector<RaycastHit> raycast_all(
+        const math::Ray& ray,
+        f32 max_distance = 100.0f,
+        u32 layer_mask = 0xFFFFFFFFu,
+        bool include_triggers = false) const;
+
+    // 球体窄相重叠检测
+    std::vector<BodyHandle> overlap_sphere(
+        const math::Vec3& center,
+        f32 radius,
+        u32 layer_mask = 0xFFFFFFFFu,
+        bool include_triggers = true) const;
+
     std::vector<BodyHandle> overlap_aabb(
         const math::Aabb& query,
         u32 layer_mask = 0xFFFFFFFFu) const;
+
+    // 胶囊体角色控制器移动结果
+    struct CharacterMoveResult {
+        math::Vec3 position{math::Vec3::zero()};
+        math::Vec3 velocity{math::Vec3::zero()};
+        bool grounded{false};
+        math::Vec3 ground_normal{math::Vec3::up()};
+        u32 collision_count{0};
+    };
+
+    // 基于 Y 轴胶囊体的角色碰撞滑动与贴地检测（忽略触发器）
+    CharacterMoveResult move_capsule_character(
+        const math::Vec3& position,
+        const math::Vec3& velocity,
+        const math::Vec3& desired_horizontal_vel,
+        f32 radius,
+        f32 half_height,
+        f32 dt,
+        u32 solid_layer_mask = 0xFFFFFFFFu,
+        f32 max_slope_cos = 0.65f) const;
 
     usize body_count() const noexcept { return bodies_.size(); }
     void clear() noexcept;

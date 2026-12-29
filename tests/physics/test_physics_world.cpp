@@ -146,4 +146,60 @@ const test::TestRegistrar kWorldRaycastFiltering{"physics", "world_raycast_layer
     test::expect_eq(h3->body, solid);
 }};
 
+const test::TestRegistrar kRaycastAllOverlapAndCapsule{"physics", "raycast_all_overlap_sphere_and_capsule_controller", [] {
+    physics::PhysicsWorld world{{.gravity = {0.0f, -9.81f, 0.0f}}};
+
+    // 地面
+    physics::BodyState floor{};
+    floor.type = physics::BodyType::Static;
+    floor.shape = physics::ColliderShape::make_box({10.0f, 0.5f, 10.0f});
+    floor.position = {0.0f, -0.5f, 0.0f};
+    (void)world.create_body(floor);
+
+    // 前后两个目标（验证 raycast_all 按距离升序返回）
+    physics::BodyState near_b{};
+    near_b.type = physics::BodyType::Static;
+    near_b.shape = physics::ColliderShape::make_sphere(0.5f);
+    near_b.position = {0.0f, 1.0f, 2.0f};
+    const auto h_near = world.create_body(near_b);
+
+    physics::BodyState far_b{};
+    far_b.type = physics::BodyType::Static;
+    far_b.shape = physics::ColliderShape::make_box({0.5f, 1.5f, 0.5f});
+    far_b.position = {0.0f, 1.5f, 5.0f};
+    const auto h_far = world.create_body(far_b);
+
+    const auto hits = world.raycast_all({{0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}, 20.0f);
+    test::expect_eq(hits.size(), 2u);
+    test::expect_eq(hits[0].body.raw(), h_near.raw());
+    test::expect_eq(hits[1].body.raw(), h_far.raw());
+    test::expect_true(hits[0].distance < hits[1].distance);
+
+    const auto overlaps = world.overlap_sphere({0.0f, 1.0f, 2.3f}, 0.6f);
+    test::expect_eq(overlaps.size(), 1u);
+    test::expect_eq(overlaps[0].raw(), h_near.raw());
+
+    // 胶囊体角色控制器：从高处落到地面并撞向 x=0.9 的墙
+    physics::BodyState wall{};
+    wall.type = physics::BodyType::Static;
+    wall.shape = physics::ColliderShape::make_box({0.5f, 2.0f, 5.0f});
+    wall.position = {-2.0f, 1.5f, 0.0f};
+    (void)world.create_body(wall);
+
+    math::Vec3 pos{-0.8f, 1.0f, 0.0f};
+    math::Vec3 vel{0.0f, 0.0f, 0.0f};
+    bool grounded = false;
+    for (int i = 0; i < 40; ++i) {
+        const auto res = world.move_capsule_character(pos, vel, {-4.0f, 0.0f, 1.5f}, 0.4f, 0.6f, 1.0f / 60.0f);
+        pos = res.position;
+        vel = res.velocity;
+        grounded = grounded || res.grounded;
+    }
+    test::expect_true(grounded);
+    // 不能穿透到墙体内部 (wall max x = -1.5, capsule radius = 0.4 -> pos.x >= -1.11)
+    test::expect_true(pos.x >= -1.12f);
+    // 沿墙面切向 +Z 应顺利滑行前进
+    test::expect_true(pos.z > 0.5f);
+}};
+
 } // namespace

@@ -2,7 +2,7 @@
 
 一个从零打造的模块化 **C++23（`import std;`）** 瑞士军刀工具库。基础层保持零第三方依赖，面向 **Windows / macOS / Linux** 跨平台设计，最终目标是一个现代通用 3D/2D 游戏引擎（Vulkan 优先的 RHI 抽象、ECS 与工作窃取 `JobSystem` 驱动）。
 
-## 模块特性（Phase 1 – Phase 22）
+## 模块特性（Phase 1 – Phase 23）
 
 - **`vx.core`**（纯 C++23 模块，零导出宏）：
   - `:types` — 定宽标量别名、字节单位辅助函数、`NonCopyable` / `NonMovable`、带代际校验的强类型 `Handle<Tag>`、类型安全位标志 `Flags<Enum>`、`ScopeExit`、`Overloaded`、编译期 FNV-1a 与 `StringHash` / `_h32` / `_h64` 字面量。
@@ -31,7 +31,11 @@
   - `:shapes` — `BodyHandle`、`ColliderShape`（Sphere/Box/Capsule 工厂与世界 AABB）、`BodyType`（Static/Kinematic/Dynamic）、`PhysicsMaterial`、`BodyState`。
   - `:broadphase` — `SpatialHashGrid` 三维空间哈希宽相加速（自动隔离超大包围盒并去重输出）。
   - `:narrowphase` — 全部 6 组对称形状窄相碰撞检测与精确射线求交（Sphere/Box/Capsule）。
-  - `:world` — `PhysicsWorld`（半隐式欧拉积分、迭代冲量与库仑摩擦求解器、Baumgarte 位置修正、`EventBus` 碰撞进入/持续/退出事件与射线/AABB 查询）。
+  - `:world` — `PhysicsWorld`（半隐式欧拉积分、迭代冲量与库仑摩擦求解器、Baumgarte 位置修正、`EventBus` 碰撞进入/持续/退出事件、`raycast`/`raycast_all`/`overlap_sphere`/`overlap_aabb` 与胶囊体角色控制器 `move_capsule_character`）。
+- **`vx.ai`**（纯 C++23 寻路、转向与行为树 AI 模块）：
+  - `:nav_grid` — 8 方向防切角 A* 寻路、AABB 障碍自动烘焙与 Bresenham 超覆盖视线拉直平滑。
+  - `:steering` — `steer_seek`、`steer_flee`、`steer_arrive` 与 `steer_follow_path`（支持循环巡逻）。
+  - `:behavior_tree` — 强类型 `Blackboard`、组合/装饰/叶子节点（`Sequence`/`Selector`/`Parallel`/`Inverter`/`Repeater`/`Condition`/`Action`/`Wait`）与 `BehaviorTree` 执行器。
 - **`vx.audio`**（纯 C++23 空间音频模块，与 SDL3 完全解耦）：
   - `:clip` — `AudioClip`、`AudioClipHandle`、纯 C++23 WAV 编解码器（支持 PCM 8/16/24-bit 与 IEEE float 32-bit 解码、标准 16-bit PCM 编码）与程序化波形/碰撞音效生成器（`make_sine_wave` / `make_square_wave` / `make_impact_sfx`）。
   - `:mixer` — 线程安全 `SoftwareMixer`（Master/SFX/Music 三总线增益与静音、`SlotMap` 音色池、线性插值重采样、循环与暂停、基于听者右向量的等功率 3D 声像、距离平方衰减与 `tanh` 软限幅）。
@@ -53,7 +57,7 @@
   - `:scene` — 流式 `EntityBuilder`、`Scene` 父子层级（含环路检测与递归销毁）、自顶向下世界矩阵传播、全组件 **JSON v2** 序列化/反序列化往返，以及 **Prefab（`.vxprefab.json`）** 导出与实例化（`export_prefab` / `instantiate_prefab`）。
   - `:debug_draw` — `DebugDraw` 3D 线框调试绘制器（线段/射线/AABB/坐标轴/网格/球体/视锥体）。
   - `:renderer2d` — `Renderer2D` 2D 精灵批渲染器（按 `(layer, texture)` 自动排序合批、旋转/锚点/UV 图集与 Alpha 混合）。
-  - `:animation` — 64 骨骼蒙皮动画（`SkinnedVertex3D`、`evaluate_animation`、`AnimatorComponent`、`make_demo_skinned_beacon` 与 glTF 蒙皮加载接口）。
+  - `:animation` — 64 骨骼蒙皮动画（`SkinnedVertex3D`、双剪辑 Crossfade 交叉融合、`AnimationStateMachine`、时间轴事件、全局骨骼姿态导出、双动作演示灯塔与 `BoneSocketComponent` 挂点吸附）。
   - `:particles` — 3D 广告牌粒子发射器（`ParticleEmitterComponent` + `ParticleRenderer`，HDR 叠加发光自动触发 Bloom）。
   - `:async_loader` — 基于 `vx.async` 的多线程异步纹理/网格加载器（后台解码、主线程 GPU 上传）。
   - `:renderer` — `SceneRenderer`（592 B 场景 UBO、多贴图 PBR + 真实 **Split-Sum IBL**、`.hdr`/程序化天空盒、**3 级联 PSSM CSM** `D32_Float` 阴影图集 + 3×3 PCF、**SSAO + 5×5 双边滤波**、HDR `R16G16B16A16_Float` + 半分辨率 Bloom + ACES Filmic 色调映射 + **FXAA 3.11 抗锯齿**多 Pass `RenderGraph`）。

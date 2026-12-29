@@ -9,6 +9,7 @@ import vx.event;
 import vx.ecs;
 import vx.physics;
 import vx.audio;
+import vx.ai;
 import vx.platform;
 import vx.ui;
 import vx.script;
@@ -119,23 +120,64 @@ void Application::register_builtin_systems() {
                          })
         .exclusive();
 
-    // 骨骼动画推进系统
+    // 骨骼动画推进系统（含交叉融合、状态机转移与时间轴事件）
     schedule_.add_system(ecs::Stage::Update, "engine.animation_update",
                          [](ecs::SystemContext& ctx) {
                              const f32 dt = static_cast<f32>(ctx.dt);
                              ctx.world.view<AnimatorComponent>().each([dt](AnimatorComponent& anim) {
-                                 if (!anim.asset || anim.asset->clips.empty()) return;
-                                 const auto& clip = anim.asset->clips[std::min(anim.clip_index, anim.asset->clips.size() - 1)];
-                                 if (anim.playing) {
-                                     anim.time_sec += dt * anim.speed;
-                                     if (anim.looping && clip.duration > 1e-5f) {
-                                         anim.time_sec = std::fmod(anim.time_sec, clip.duration);
-                                     }
-                                 }
-                                 evaluate_animation(anim.asset->skeleton, clip, anim.time_sec, anim.bone_palette);
+                                 advance_animator(anim, dt);
                              });
                          })
         .writes<AnimatorComponent>();
+
+    // 骨骼挂点同步系统（将 Socket 实体吸附到目标骨骼节点）
+    schedule_.add_system(ecs::Stage::PostUpdate, "engine.bone_socket_sync",
+                         [this](ecs::SystemContext&) {
+                             sync_bone_sockets(scene_);
+                         })
+        .exclusive();
+
+    // AI A* 寻路与航点跟随系统
+    schedule_.add_system(ecs::Stage::Update, "engine.nav_agent_update",
+                         [this](ecs::SystemContext& ctx) {
+                             const f32 dt = static_cast<f32>(ctx.dt);
+                             ctx.world.view<TransformComponent, NavAgentComponent>().each(
+                                 [this, dt](TransformComponent& tf, NavAgentComponent& nav) {
+                                     if (!nav.enabled) return;
+                                     if (!nav.has_start_saved) {
+                                         nav.start_position = tf.local.position;
+                                         nav.has_start_saved = true;
+                                     }
+                                     if (nav.repath_requested || nav.path.empty()) {
+                                         auto forward_path = scene_.nav_grid().find_path_world(
+                                             tf.local.position, nav.target_position, true);
+                                         if (nav.loop_patrol && forward_path.waypoints.size() >= 2) {
+                                             auto back_path = scene_.nav_grid().find_path_world(
+                                                 nav.target_position, nav.start_position, true);
+                                             for (usize i = 1; i < back_path.waypoints.size(); ++i) {
+                                                 forward_path.waypoints.push_back(back_path.waypoints[i]);
+                                             }
+                                         }
+                                         nav.path = std::move(forward_path);
+                                         nav.current_waypoint = 0;
+                                         nav.repath_requested = false;
+                                     }
+                                     if (nav.path.empty()) return;
+                                     const auto st = ai::steer_follow_path(
+                                         tf.local.position,
+                                         nav.path.waypoints,
+                                         nav.current_waypoint,
+                                         nav.move_speed,
+                                         nav.arrival_radius,
+                                         std::max(nav.arrival_radius * 2.5f, 1.0f),
+                                         nav.loop_patrol);
+                                     if (!st.arrived) {
+                                         tf.set_position(tf.local.position + st.linear_velocity * dt);
+                                         tf.set_rotation(math::Quat::from_axis_angle(math::Vec3::up(), st.desired_yaw_rad));
+                                     }
+                                 });
+                         })
+        .exclusive();
 
     // 3D 粒子发射与运动系统
     schedule_.add_system(ecs::Stage::Update, "engine.particle_update",

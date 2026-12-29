@@ -13,6 +13,7 @@ target_link_libraries(vx_engine
         VitaminX::Reflect
         VitaminX::Ecs
         VitaminX::Physics
+        VitaminX::AI
         VitaminX::Audio
         VitaminX::Platform
         VitaminX::UI

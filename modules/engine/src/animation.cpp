@@ -60,6 +60,74 @@ math::Quat sample_quat(
     return vals[n - 1];
 }
 
+void sample_clip_locals(
+    const Skeleton& skeleton,
+    const AnimationClip& clip,
+    f32 time_sec,
+    std::vector<math::Transform>& out_locals) {
+    const usize joint_count = std::min(skeleton.joints.size(), kMaxSkinJoints);
+    out_locals.resize(joint_count);
+    for (usize i = 0; i < joint_count; ++i) {
+        out_locals[i] = skeleton.joints[i].rest_local;
+    }
+    const f32 t = clip.duration > 1e-5f ? std::fmod(std::max(0.0f, time_sec), clip.duration) : 0.0f;
+    for (const auto& ch : clip.channels) {
+        if (ch.joint_index >= joint_count) continue;
+        auto& dst = out_locals[ch.joint_index];
+        dst.position = sample_vec3(ch.pos_times, ch.positions, t, dst.position);
+        dst.rotation = sample_quat(ch.rot_times, ch.rotations, t, dst.rotation);
+        dst.scale = sample_vec3(ch.scale_times, ch.scales, t, dst.scale);
+    }
+}
+
+void finalize_palette(
+    const Skeleton& skeleton,
+    const std::vector<math::Transform>& locals,
+    std::array<math::Mat4, kMaxSkinJoints>& out_palette,
+    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses) {
+    out_palette.fill(math::Mat4::identity());
+    if (out_global_poses) {
+        out_global_poses->fill(math::Mat4::identity());
+    }
+    const usize joint_count = std::min(locals.size(), kMaxSkinJoints);
+    std::array<math::Mat4, kMaxSkinJoints> globals{};
+    globals.fill(math::Mat4::identity());
+
+    for (usize i = 0; i < joint_count; ++i) {
+        const math::Mat4 lm = locals[i].to_mat4();
+        const i32 p = skeleton.joints[i].parent_index;
+        if (p >= 0 && static_cast<usize>(p) < i) {
+            globals[i] = globals[static_cast<usize>(p)] * lm;
+        } else {
+            globals[i] = lm;
+        }
+        out_palette[i] = globals[i] * skeleton.joints[i].inverse_bind_matrix;
+        if (out_global_poses) {
+            (*out_global_poses)[i] = globals[i];
+        }
+    }
+}
+
+void collect_crossed_events(
+    const AnimationClip& clip,
+    f32 prev_t,
+    f32 new_t,
+    bool wrapped,
+    std::vector<std::string>& out_events) {
+    if (clip.events.empty()) return;
+    for (const auto& ev : clip.events) {
+        if (!wrapped) {
+            if (ev.time_sec > prev_t && ev.time_sec <= new_t) {
+                out_events.push_back(ev.name);
+            }
+        } else {
+            if (ev.time_sec > prev_t || ev.time_sec <= new_t) {
+                out_events.push_back(ev.name);
+            }
+        }
+    }
+}
+
 void push_cylinder_segment(
     std::vector<SkinnedVertex3D>& verts,
     std::vector<u32>& indices,
@@ -112,42 +180,211 @@ void push_cylinder_segment(
 
 } // namespace
 
+void AnimationStateMachine::add_state(AnimationState state) {
+    states.push_back(std::move(state));
+    active = !states.empty();
+}
+
+void AnimationStateMachine::add_transition(AnimationTransition transition) {
+    transitions.push_back(std::move(transition));
+}
+
+void AnimationStateMachine::set_bool(std::string_view name, bool value) {
+    bool_params.insert_or_assign(std::string{name}, value);
+}
+
+bool AnimationStateMachine::get_bool(std::string_view name) const noexcept {
+    if (auto it = bool_params.find(std::string{name}); it != bool_params.end()) {
+        return it->second;
+    }
+    return false;
+}
+
+void AnimationStateMachine::fire_trigger(std::string_view name) {
+    triggers.emplace(name);
+}
+
+const AnimationState* AnimationStateMachine::find_state(std::string_view name) const noexcept {
+    for (const auto& s : states) {
+        if (s.name == name) return &s;
+    }
+    return nullptr;
+}
+
+std::string_view AnimationStateMachine::current_state_name() const noexcept {
+    if (states.empty() || current_state >= states.size()) return {};
+    return states[current_state].name;
+}
+
+void AnimatorComponent::crossfade_to(usize target_clip, f32 duration_sec) {
+    if (!asset || asset->clips.empty()) return;
+    const usize clamped = std::min(target_clip, asset->clips.size() - 1u);
+    if (clamped == clip_index && !blending) {
+        return;
+    }
+    if (duration_sec <= 1e-4f) {
+        clip_index = clamped;
+        time_sec = 0.0f;
+        blending = false;
+        blend_elapsed = 0.0f;
+        return;
+    }
+    prev_clip_index = clip_index;
+    prev_time_sec = time_sec;
+    clip_index = clamped;
+    time_sec = 0.0f;
+    blend_duration = duration_sec;
+    blend_elapsed = 0.0f;
+    blending = true;
+}
+
+std::optional<math::Mat4> AnimatorComponent::find_bone_pose(std::string_view bone_name) const noexcept {
+    if (!asset) return std::nullopt;
+    const usize count = std::min(asset->skeleton.joints.size(), kMaxSkinJoints);
+    for (usize i = 0; i < count; ++i) {
+        if (asset->skeleton.joints[i].name == bone_name) {
+            return global_bone_poses[i];
+        }
+    }
+    return std::nullopt;
+}
+
 void evaluate_animation(
     const Skeleton& skeleton,
     const AnimationClip& clip,
     f32 time_sec,
     std::array<math::Mat4, kMaxSkinJoints>& out_palette) {
-    out_palette.fill(math::Mat4::identity());
+    evaluate_animation_ex(skeleton, clip, time_sec, out_palette, nullptr);
+}
+
+void evaluate_animation_ex(
+    const Skeleton& skeleton,
+    const AnimationClip& clip,
+    f32 time_sec,
+    std::array<math::Mat4, kMaxSkinJoints>& out_palette,
+    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses) {
     const usize joint_count = std::min(skeleton.joints.size(), kMaxSkinJoints);
     if (joint_count == 0) {
+        out_palette.fill(math::Mat4::identity());
+        if (out_global_poses) out_global_poses->fill(math::Mat4::identity());
         return;
     }
+    std::vector<math::Transform> locals;
+    sample_clip_locals(skeleton, clip, time_sec, locals);
+    finalize_palette(skeleton, locals, out_palette, out_global_poses);
+}
 
-    const f32 t = clip.duration > 1e-5f ? std::fmod(std::max(0.0f, time_sec), clip.duration) : 0.0f;
-    std::vector<math::Transform> locals(joint_count);
-    for (usize i = 0; i < joint_count; ++i) {
-        locals[i] = skeleton.joints[i].rest_local;
+void evaluate_blended_animation(
+    const Skeleton& skeleton,
+    const AnimationClip& clip_a,
+    f32 time_a,
+    const AnimationClip& clip_b,
+    f32 time_b,
+    f32 blend_weight,
+    std::array<math::Mat4, kMaxSkinJoints>& out_palette,
+    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses) {
+    const usize joint_count = std::min(skeleton.joints.size(), kMaxSkinJoints);
+    if (joint_count == 0) {
+        out_palette.fill(math::Mat4::identity());
+        if (out_global_poses) out_global_poses->fill(math::Mat4::identity());
+        return;
     }
-    for (const auto& ch : clip.channels) {
-        if (ch.joint_index >= joint_count) {
-            continue;
+    const f32 w = math::saturate(blend_weight);
+    std::vector<math::Transform> locals_a, locals_b, blended(joint_count);
+    sample_clip_locals(skeleton, clip_a, time_a, locals_a);
+    sample_clip_locals(skeleton, clip_b, time_b, locals_b);
+    for (usize i = 0; i < joint_count; ++i) {
+        blended[i].position = math::lerp(locals_a[i].position, locals_b[i].position, w);
+        blended[i].rotation = math::slerp(locals_a[i].rotation, locals_b[i].rotation, w);
+        blended[i].scale = math::lerp(locals_a[i].scale, locals_b[i].scale, w);
+    }
+    finalize_palette(skeleton, blended, out_palette, out_global_poses);
+}
+
+void advance_animator(AnimatorComponent& anim, f32 dt) {
+    anim.fired_events.clear();
+    if (!anim.asset || anim.asset->clips.empty()) return;
+
+    const auto& clips = anim.asset->clips;
+    // 1. 驱动动画状态机转移
+    if (anim.state_machine.active && !anim.state_machine.states.empty()) {
+        auto& sm = anim.state_machine;
+        sm.current_state = std::min(sm.current_state, sm.states.size() - 1u);
+        const std::string_view cur_name = sm.states[sm.current_state].name;
+        for (const auto& tr : sm.transitions) {
+            if (!tr.from_state.empty() && tr.from_state != "*" && tr.from_state != cur_name) {
+                continue;
+            }
+            bool matched = false;
+            if (tr.is_trigger) {
+                if (auto it = sm.triggers.find(tr.condition_param); it != sm.triggers.end()) {
+                    matched = true;
+                    sm.triggers.erase(it);
+                }
+            } else {
+                if (auto it = sm.bool_params.find(tr.condition_param); it != sm.bool_params.end()) {
+                    matched = (it->second == tr.expected_value);
+                }
+            }
+            if (matched) {
+                for (usize si = 0; si < sm.states.size(); ++si) {
+                    if (sm.states[si].name == tr.to_state && si != sm.current_state) {
+                        sm.current_state = si;
+                        const auto& target = sm.states[si];
+                        anim.speed = target.speed;
+                        anim.looping = target.looping;
+                        anim.crossfade_to(target.clip_index, tr.blend_duration);
+                        break;
+                    }
+                }
+                break;
+            }
         }
-        auto& dst = locals[ch.joint_index];
-        dst.position = sample_vec3(ch.pos_times, ch.positions, t, dst.position);
-        dst.rotation = sample_quat(ch.rot_times, ch.rotations, t, dst.rotation);
-        dst.scale = sample_vec3(ch.scale_times, ch.scales, t, dst.scale);
     }
 
-    std::vector<math::Mat4> globals(joint_count, math::Mat4::identity());
-    for (usize i = 0; i < joint_count; ++i) {
-        const math::Mat4 lm = locals[i].to_mat4();
-        const i32 p = skeleton.joints[i].parent_index;
-        if (p >= 0 && static_cast<usize>(p) < i) {
-            globals[i] = globals[static_cast<usize>(p)] * lm;
-        } else {
-            globals[i] = lm;
+    anim.clip_index = std::min(anim.clip_index, clips.size() - 1u);
+    const auto& clip = clips[anim.clip_index];
+    const f32 prev_t = anim.time_sec;
+    bool wrapped = false;
+
+    if (anim.playing && dt > 0.0f) {
+        anim.time_sec += dt * anim.speed;
+        const f32 dur = std::max(clip.duration, 1e-4f);
+        if (anim.looping && anim.time_sec >= dur) {
+            anim.time_sec = std::fmod(anim.time_sec, dur);
+            wrapped = true;
+        } else if (!anim.looping && anim.time_sec > dur) {
+            anim.time_sec = dur;
         }
-        out_palette[i] = globals[i] * skeleton.joints[i].inverse_bind_matrix;
+        collect_crossed_events(clip, prev_t, anim.time_sec, wrapped, anim.fired_events);
+    }
+
+    // 2. 更新交叉淡入淡出混合
+    if (anim.blending && anim.prev_clip_index < clips.size()) {
+        const auto& prev_clip = clips[anim.prev_clip_index];
+        if (anim.playing && dt > 0.0f && prev_clip.duration > 1e-4f) {
+            anim.prev_time_sec = std::fmod(anim.prev_time_sec + dt * anim.speed, prev_clip.duration);
+        }
+        anim.blend_elapsed += std::max(dt, 0.0f);
+        const f32 alpha = anim.blend_duration > 1e-4f
+                              ? math::saturate(anim.blend_elapsed / anim.blend_duration)
+                              : 1.0f;
+        evaluate_blended_animation(
+            anim.asset->skeleton,
+            prev_clip, anim.prev_time_sec,
+            clip, anim.time_sec,
+            alpha,
+            anim.bone_palette,
+            &anim.global_bone_poses);
+        if (alpha >= 1.0f) {
+            anim.blending = false;
+        }
+    } else {
+        evaluate_animation_ex(
+            anim.asset->skeleton,
+            clip, anim.time_sec,
+            anim.bone_palette,
+            &anim.global_bone_poses);
     }
 }
 
@@ -161,9 +398,7 @@ Result<GpuSkinnedMesh> create_gpu_skinned_mesh(rhi::IDevice& device, const Skele
         .memory = rhi::MemoryUsage::CpuToGpu,
         .debug_name = "skinned_vb",
     });
-    if (!vb_res) {
-        return std::unexpected(vb_res.error());
-    }
+    if (!vb_res) return std::unexpected(vb_res.error());
     if (auto st = device.write_buffer(*vb_res, std::as_bytes(std::span{asset.vertices})); !st) {
         device.destroy_buffer(*vb_res);
         return std::unexpected(st.error());
@@ -206,7 +441,6 @@ void destroy_gpu_skinned_mesh(rhi::IDevice& device, GpuSkinnedMesh& mesh) {
 
 SkeletonAsset make_demo_skinned_beacon() {
     SkeletonAsset asset{};
-    // 3 节垂直骨骼链（底座 -> 中段 -> 顶部信标）
     Joint j0{};
     j0.name = "Root";
     j0.parent_index = -1;
@@ -243,7 +477,7 @@ SkeletonAsset make_demo_skinned_beacon() {
         asset.bounds.expand(v.position);
     }
 
-    // 生成优雅的循环摆动动画片段
+    // 动作 0：优雅循环摆动 "Sway"
     AnimationClip sway{};
     sway.name = "Sway";
     sway.duration = 2.4f;
@@ -268,14 +502,40 @@ SkeletonAsset make_demo_skinned_beacon() {
         math::Quat::from_euler_xyz({0.18f, 0.0f, 0.0f}),
     };
     sway.channels = {ch1, ch2};
-    asset.clips = {sway};
+    sway.events = {{0.6f, "sway_apex"}, {1.8f, "sway_trough"}};
+
+    // 动作 1：警戒快速摇摆 "AlertWave"
+    AnimationClip alert{};
+    alert.name = "AlertWave";
+    alert.duration = 0.9f;
+    AnimationChannel ach1{};
+    ach1.joint_index = 1;
+    ach1.rot_times = {0.0f, 0.225f, 0.45f, 0.675f, 0.9f};
+    ach1.rotations = {
+        math::Quat::from_euler_xyz({0.25f, 0.0f, 0.0f}),
+        math::Quat::from_euler_xyz({0.0f, 0.0f, 0.58f}),
+        math::Quat::from_euler_xyz({-0.25f, 0.0f, 0.0f}),
+        math::Quat::from_euler_xyz({0.0f, 0.0f, -0.58f}),
+        math::Quat::from_euler_xyz({0.25f, 0.0f, 0.0f}),
+    };
+    AnimationChannel ach2{};
+    ach2.joint_index = 2;
+    ach2.rot_times = {0.0f, 0.45f, 0.9f};
+    ach2.rotations = {
+        math::Quat::from_euler_xyz({0.45f, 0.0f, 0.0f}),
+        math::Quat::from_euler_xyz({-0.45f, 1.57f, 0.35f}),
+        math::Quat::from_euler_xyz({0.45f, 0.0f, 0.0f}),
+    };
+    alert.channels = {ach1, ach2};
+    alert.events = {{0.45f, "alert_peak"}};
+
+    asset.clips = {sway, alert};
     return asset;
 }
 
 Result<SkeletonAsset> load_gltf_skinned_asset(
     const io::VirtualFileSystem& vfs,
     std::string_view virtual_path) {
-    // 复用纯 C++ glTF 静态网格加载器，构建单根骨骼占位以便未来完整 glTF 蒙皮文件无缝升级
     auto mesh_res = load_gltf_mesh(vfs, virtual_path);
     if (!mesh_res) {
         return std::unexpected(mesh_res.error());

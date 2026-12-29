@@ -237,6 +237,52 @@ std::optional<RaycastHit> PhysicsWorld::raycast(
     return best;
 }
 
+std::vector<RaycastHit> PhysicsWorld::raycast_all(
+    const math::Ray& ray,
+    f32 max_distance,
+    u32 layer_mask,
+    bool include_triggers) const {
+    std::vector<RaycastHit> hits;
+    bodies_.for_each([&](BodyHandle handle, const BodyState& b) {
+        if ((b.layer_mask & layer_mask) == 0u) {
+            return;
+        }
+        if (!include_triggers && b.is_trigger) {
+            return;
+        }
+        if (auto hit = raycast_shape(ray, max_distance, b.shape, b.position)) {
+            hit->body = handle;
+            hit->entity = b.user_entity;
+            hits.push_back(*hit);
+        }
+    });
+    std::sort(hits.begin(), hits.end(), [](const RaycastHit& a, const RaycastHit& b) {
+        return a.distance < b.distance;
+    });
+    return hits;
+}
+
+std::vector<BodyHandle> PhysicsWorld::overlap_sphere(
+    const math::Vec3& center,
+    f32 radius,
+    u32 layer_mask,
+    bool include_triggers) const {
+    std::vector<BodyHandle> result;
+    const ColliderShape query_shape = ColliderShape::make_sphere(radius);
+    bodies_.for_each([&](BodyHandle handle, const BodyState& b) {
+        if ((b.layer_mask & layer_mask) == 0u) {
+            return;
+        }
+        if (!include_triggers && b.is_trigger) {
+            return;
+        }
+        if (collide_shapes(query_shape, center, b.shape, b.position).has_value()) {
+            result.push_back(handle);
+        }
+    });
+    return result;
+}
+
 std::vector<BodyHandle> PhysicsWorld::overlap_aabb(
     const math::Aabb& query,
     u32 layer_mask) const {
@@ -250,6 +296,60 @@ std::vector<BodyHandle> PhysicsWorld::overlap_aabb(
         }
     });
     return result;
+}
+
+PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
+    const math::Vec3& position,
+    const math::Vec3& velocity,
+    const math::Vec3& desired_horizontal_vel,
+    f32 radius,
+    f32 half_height,
+    f32 dt,
+    u32 solid_layer_mask,
+    f32 max_slope_cos) const {
+    CharacterMoveResult out{};
+    out.position = position;
+    out.velocity = {
+        desired_horizontal_vel.x,
+        velocity.y + config_.gravity.y * dt,
+        desired_horizontal_vel.z,
+    };
+
+    const f32 safe_dt = std::max(dt, 0.0f);
+    out.position += out.velocity * safe_dt;
+
+    const ColliderShape cap = ColliderShape::make_capsule(radius, half_height);
+    for (u32 iter = 0; iter < 4u; ++iter) {
+        bool any_hit = false;
+        bodies_.for_each([&](BodyHandle, const BodyState& b) {
+            if (b.is_trigger || (b.layer_mask & solid_layer_mask) == 0u) {
+                return;
+            }
+            if (const auto m = collide_shapes(cap, out.position, b.shape, b.position)) {
+                // m->normal 由胶囊体指向障碍物 b，因此分离方向为 -m->normal
+                const math::Vec3 surf_n = -m->normal;
+                out.position += surf_n * m->penetration;
+                ++out.collision_count;
+                any_hit = true;
+
+                const f32 vn = math::dot(out.velocity, surf_n);
+                if (vn < 0.0f) {
+                    out.velocity -= surf_n * vn;
+                }
+                if (surf_n.y >= max_slope_cos) {
+                    out.grounded = true;
+                    out.ground_normal = surf_n;
+                    if (out.velocity.y < 0.0f) {
+                        out.velocity.y = 0.0f;
+                    }
+                }
+            }
+        });
+        if (!any_hit) {
+            break;
+        }
+    }
+    return out;
 }
 
 } // namespace vx::physics

@@ -1,19 +1,24 @@
 // ============================================================================
-// 模块分区：vx.engine:animation（骨骼蒙皮动画系统）
+// 模块分区：vx.engine:animation（骨骼蒙皮动画、交叉融合、状态机与事件）
 // 功能：定义 80 字节蒙皮顶点布局、最多 64 骨骼的 Skeleton / AnimationClip
-//       数据结构、线性与球面四元数关键帧插值求值器、程序化演示骨骼资产工厂，
-//       以及纯 C++23 glTF 2.0 骨骼动画加载器与 AnimatorComponent ECS 组件。
+//       数据结构、关键帧事件、双剪辑交叉淡入淡出混合（Crossfade）、轻量动画
+//       状态机（AnimationStateMachine）、全局骨骼姿态导出（供骨骼挂点 Socket），
+//       以及程序化双动作演示骨骼灯塔与 glTF 蒙皮加载接口。
 // 核心接口：
 //   kMaxSkinJoints (64), SkinnedVertex3D（80B）, Joint, Skeleton
-//   AnimationChannel, AnimationClip, SkeletonAsset, GpuSkinnedMesh
-//   AnimatorComponent, evaluate_animation(), make_demo_skinned_beacon()
-//   create_gpu_skinned_mesh(), destroy_gpu_skinned_mesh(), load_gltf_skinned_asset()
+//   AnimationEvent, AnimationChannel, AnimationClip, SkeletonAsset, GpuSkinnedMesh
+//   AnimationState, AnimationTransition, AnimationStateMachine
+//   AnimatorComponent（crossfade_to/find_bone_pose）
+//   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation(), advance_animator()
+//   make_demo_skinned_beacon(), create_gpu_skinned_mesh(), destroy_gpu_skinned_mesh()
 // 依赖：vx.core, vx.math, vx.io, vx.rhi
 // 用法：
 //   import vx.engine;
 //   auto asset = vx::engine::make_demo_skinned_beacon();
-//   std::array<vx::math::Mat4, vx::engine::kMaxSkinJoints> palette{};
-//   vx::engine::evaluate_animation(asset.skeleton, asset.clips[0], 0.5f, palette);
+//   vx::engine::AnimatorComponent anim{};
+//   anim.asset = std::make_shared<vx::engine::SkeletonAsset>(asset);
+//   anim.crossfade_to(1, 0.3f);
+//   vx::engine::advance_animator(anim, 1.0f / 60.0f);
 // ============================================================================
 export module vx.engine:animation;
 
@@ -52,6 +57,12 @@ struct Skeleton {
     std::vector<Joint> joints{};
 };
 
+// 动画时间轴事件
+struct AnimationEvent {
+    f32 time_sec{0.0f};
+    std::string name{};
+};
+
 // 单骨骼关键帧通道
 struct AnimationChannel {
     u32 joint_index{0};
@@ -68,6 +79,7 @@ struct AnimationClip {
     std::string name{};
     f32 duration{1.0f};
     std::vector<AnimationChannel> channels{};
+    std::vector<AnimationEvent> events{};
 };
 
 // 完整 CPU 蒙皮资产（网格 + 骨架 + 动画片段）
@@ -87,7 +99,41 @@ struct GpuSkinnedMesh {
     math::Aabb bounds{math::Aabb::empty()};
 };
 
-// 骨骼动画播放器 ECS 组件
+// 轻量动画状态机状态与转移规则
+struct AnimationState {
+    std::string name{};
+    usize clip_index{0};
+    f32 speed{1.0f};
+    bool looping{true};
+};
+
+struct AnimationTransition {
+    std::string from_state{};
+    std::string to_state{};
+    std::string condition_param{}; // bool 参数或 trigger 参数名
+    bool expected_value{true};
+    bool is_trigger{false};
+    f32 blend_duration{0.25f};
+};
+
+struct AnimationStateMachine {
+    std::vector<AnimationState> states{};
+    std::vector<AnimationTransition> transitions{};
+    std::unordered_map<std::string, bool> bool_params{};
+    std::unordered_set<std::string> triggers{};
+    usize current_state{0};
+    bool active{false};
+
+    void add_state(AnimationState state);
+    void add_transition(AnimationTransition transition);
+    void set_bool(std::string_view name, bool value);
+    bool get_bool(std::string_view name) const noexcept;
+    void fire_trigger(std::string_view name);
+    const AnimationState* find_state(std::string_view name) const noexcept;
+    std::string_view current_state_name() const noexcept;
+};
+
+// 骨骼动画播放器 ECS 组件（支持交叉淡入淡出、状态机、事件与骨骼挂点姿态）
 struct AnimatorComponent {
     std::shared_ptr<SkeletonAsset> asset{};
     std::string asset_path{};           // 可选资产标识（如 "procedural:demo_beacon" 或 glTF VFS 路径）
@@ -97,15 +143,31 @@ struct AnimatorComponent {
     f32 speed{1.0f};
     bool playing{true};
     bool looping{true};
+
+    // 交叉淡入淡出混合状态
+    bool blending{false};
+    usize prev_clip_index{0};
+    f32 prev_time_sec{0.0f};
+    f32 blend_elapsed{0.0f};
+    f32 blend_duration{0.25f};
+
+    AnimationStateMachine state_machine{};
+    std::vector<std::string> fired_events{};
+
     math::Color tint{math::Color::white()};
     f32 metallic{0.45f};
     f32 roughness{0.30f};
     f32 emissive_strength{0.35f};
     std::array<math::Mat4, kMaxSkinJoints> bone_palette{};
+    std::array<math::Mat4, kMaxSkinJoints> global_bone_poses{};
 
     AnimatorComponent() {
         bone_palette.fill(math::Mat4::identity());
+        global_bone_poses.fill(math::Mat4::identity());
     }
+
+    void crossfade_to(usize target_clip, f32 duration_sec = 0.25f);
+    std::optional<math::Mat4> find_bone_pose(std::string_view bone_name) const noexcept;
 };
 
 // 根据动画时间求解骨骼蒙皮矩阵调色板（global * inverse_bind）
@@ -115,11 +177,33 @@ void evaluate_animation(
     f32 time_sec,
     std::array<math::Mat4, kMaxSkinJoints>& out_palette);
 
+// 扩展求值接口：同时输出蒙皮调色板与模型空间全局骨骼姿态（供挂点 Socket）
+void evaluate_animation_ex(
+    const Skeleton& skeleton,
+    const AnimationClip& clip,
+    f32 time_sec,
+    std::array<math::Mat4, kMaxSkinJoints>& out_palette,
+    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses = nullptr);
+
+// 双剪辑局部 TRS 交叉混合求值（lerp/slerp，weight=0 取 clip_a，weight=1 取 clip_b）
+void evaluate_blended_animation(
+    const Skeleton& skeleton,
+    const AnimationClip& clip_a,
+    f32 time_a,
+    const AnimationClip& clip_b,
+    f32 time_b,
+    f32 blend_weight,
+    std::array<math::Mat4, kMaxSkinJoints>& out_palette,
+    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses = nullptr);
+
+// 推进单个 AnimatorComponent（处理状态机转移、混合计时、事件触发与骨骼求解）
+void advance_animator(AnimatorComponent& anim, f32 dt);
+
 // 上传 / 释放 GPU 蒙皮网格
 Result<GpuSkinnedMesh> create_gpu_skinned_mesh(rhi::IDevice& device, const SkeletonAsset& asset);
 void destroy_gpu_skinned_mesh(rhi::IDevice& device, GpuSkinnedMesh& mesh);
 
-// 程序化三节骨骼摆动灯塔（自带柔光顶点与循环摆动动画）
+// 程序化三节骨骼灯塔（含 "Sway" 与 "AlertWave" 两个动作片段及关键帧事件）
 SkeletonAsset make_demo_skinned_beacon();
 
 // 轻量 glTF 2.0 骨骼动画加载器（支持 skins / animations / JOINTS_0 / WEIGHTS_0）

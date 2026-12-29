@@ -172,16 +172,12 @@ protected:
     void on_update(vx::f64 dt) override {
         const auto fdt = static_cast<vx::f32>(dt);
 
-        // 编辑态下也持续预览骨骼摆动与粒子火花，所见即所得
+        // 编辑态下也持续预览骨骼摆动、状态机混合、骨骼挂点与粒子火花，所见即所得
         if (editor_state_ == EditorState::Edit) {
             scene().world().view<vx::engine::AnimatorComponent>().each([fdt](vx::engine::AnimatorComponent& anim) {
-                if (!anim.asset || anim.asset->clips.empty()) return;
-                const auto& clip = anim.asset->clips[std::min(anim.clip_index, anim.asset->clips.size() - 1)];
-                if (anim.playing) {
-                    anim.time_sec = std::fmod(anim.time_sec + fdt * anim.speed, std::max(0.01f, clip.duration));
-                }
-                vx::engine::evaluate_animation(anim.asset->skeleton, clip, anim.time_sec, anim.bone_palette);
+                vx::engine::advance_animator(anim, fdt);
             });
+            vx::engine::sync_bone_sockets(scene());
             scene().world().view<vx::engine::TransformComponent, vx::engine::ParticleEmitterComponent>().each(
                 [fdt](const vx::engine::TransformComponent& tf, vx::engine::ParticleEmitterComponent& em) {
                     vx::engine::update_particle_emitter(em, tf.world_matrix.cols[3].xyz(), fdt);
@@ -314,6 +310,20 @@ protected:
                                                 ? vx::math::Color{1.0f, 0.65f, 0.12f, 1.0f}
                                                 : vx::math::Color{0.98f, 0.48f, 0.64f, 0.90f};
                 dbg.aabb(vx::math::Aabb::from_center_extents(pos, {0.20f, 0.20f, 0.20f}), col);
+            });
+        // 可视化 AI 寻路 A* 航点路径
+        scene().world().view<vx::engine::NavAgentComponent>().each(
+            [&](const vx::engine::NavAgentComponent& nav) {
+                if (nav.path.waypoints.size() >= 2) {
+                    for (vx::usize i = 1; i < nav.path.waypoints.size(); ++i) {
+                        const auto a = nav.path.waypoints[i - 1];
+                        const auto b = nav.path.waypoints[i];
+                        dbg.line({a.x, a.y + 0.12f, a.z}, {b.x, b.y + 0.12f, b.z}, {0.18f, 0.94f, 0.78f, 0.95f});
+                    }
+                    const auto tgt = nav.target_position;
+                    dbg.aabb(vx::math::Aabb::from_center_extents({tgt.x, tgt.y + 0.2f, tgt.z}, {0.2f, 0.2f, 0.2f}),
+                             {0.18f, 0.94f, 0.78f, 0.95f});
+                }
             });
         if (is_selected_valid() && editor_state_ == EditorState::Edit) {
             const auto& tf = scene().world().get<vx::engine::TransformComponent>(selected_);
@@ -450,17 +460,58 @@ private:
             {1.0f, 0.80f, 0.28f, 1.0f}, 0.25f, 0.35f, 1.35f,
             false, vx::physics::BodyType::Static);
 
-        // 5. 骨骼蒙皮动画灯塔（支持完整 PIE 快照与 Prefab 序列化）
+        // 5. 骨骼蒙皮动画灯塔（配置双状态机：Idle Sway <-> Alert Wave 0.35s 交叉融合）
         auto beacon_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_beacon());
         const auto beacon_e = scene().spawn("骨骼灯塔 (Skinned)").with_position({-3.6f, 0.0f, -2.0f}).entity();
         vx::engine::AnimatorComponent anim{};
         anim.asset = std::move(beacon_asset);
         anim.asset_path = "procedural:demo_beacon";
         anim.emissive_strength = 0.55f;
+        anim.state_machine.add_state({"Idle", 0, 1.0f, true});
+        anim.state_machine.add_state({"Alert", 1, 1.25f, true});
+        anim.state_machine.add_transition({"Idle", "Alert", "alert", true, false, 0.35f});
+        anim.state_machine.add_transition({"Alert", "Idle", "alert", false, false, 0.35f});
+        anim.state_machine.set_bool("alert", false);
+        vx::engine::advance_animator(anim, 0.0f);
         scene().world().emplace<vx::engine::AnimatorComponent>(beacon_e, std::move(anim));
         scene().world().emplace<vx::engine::BoundsComponent>(beacon_e, vx::engine::BoundsComponent{
             .local_bounds = vx::math::Aabb::from_center_extents({0.0f, 1.25f, 0.0f}, {0.4f, 1.3f, 0.4f}),
         });
+
+        // 5b. 骨骼挂点水晶（随灯塔顶部 Crown 骨骼实时摆动）
+        const auto socket_e = spawn_primitive(
+            "挂点水晶 (Socket)", "primitive:pyramid",
+            vx::engine::TextureAssetHandle::invalid(),
+            {-3.6f, 2.5f, -2.0f}, {0.36f, 0.36f, 0.36f},
+            {0.25f, 0.96f, 0.98f, 1.0f}, 0.6f, 0.15f, 1.8f,
+            false, vx::physics::BodyType::Static);
+        scene().world().emplace<vx::engine::BoneSocketComponent>(socket_e, vx::engine::BoneSocketComponent{
+            .target_entity = beacon_e,
+            .target_name = "骨骼灯塔 (Skinned)",
+            .bone_name = "Crown",
+            .local_offset = {0.0f, 0.72f, 0.0f},
+            .enabled = true,
+        });
+
+        // 5c. AI A* 寻路哨兵（在 Play 模式下沿避障路径循环巡逻）
+        const auto agent_e = spawn_primitive(
+            "AI 寻路哨兵 (NavAgent)", "primitive:sphere",
+            vx::engine::TextureAssetHandle::invalid(),
+            {-5.0f, 0.45f, 4.5f}, {0.75f, 0.75f, 0.75f},
+            {0.18f, 0.92f, 0.56f, 1.0f}, 0.35f, 0.30f, 0.65f,
+            false, vx::physics::BodyType::Kinematic);
+        scene().rebuild_nav_grid_from_static_bodies(0.45f);
+        vx::engine::NavAgentComponent nav{};
+        nav.enabled = true;
+        nav.move_speed = 2.6f;
+        nav.arrival_radius = 0.45f;
+        nav.loop_patrol = true;
+        nav.start_position = {-5.0f, 0.45f, 4.5f};
+        nav.has_start_saved = true;
+        nav.target_position = {5.0f, 0.45f, -4.5f};
+        nav.path = scene().nav_grid().find_path_world(nav.start_position, nav.target_position, true);
+        nav.repath_requested = false;
+        scene().world().emplace<vx::engine::NavAgentComponent>(agent_e, std::move(nav));
 
         // 6. HDR 发光火焰粒子发射器
         const auto fire_e = scene().spawn("火焰粒子 (Particles)").with_position({3.3f, 0.4f, -1.8f}).entity();

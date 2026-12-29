@@ -7,6 +7,7 @@ import vx.io;
 import vx.ecs;
 import vx.physics;
 import vx.audio;
+import vx.ai;
 
 namespace vx::engine {
 
@@ -315,6 +316,26 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             sc_obj.set("script_path", sc->script_path);
             sc_obj.set("enabled", sc->enabled);
             item.set("script", std::move(sc_obj));
+        }
+
+        if (const auto* bs = world.try_get<BoneSocketComponent>(e)) {
+            io::JsonValue bs_obj = io::JsonValue::object();
+            bs_obj.set("target_name", bs->target_name);
+            bs_obj.set("bone_name", bs->bone_name);
+            bs_obj.set("local_offset", vec3_to_json(bs->local_offset));
+            bs_obj.set("local_euler_deg", vec3_to_json(bs->local_euler_deg));
+            bs_obj.set("enabled", bs->enabled);
+            item.set("bone_socket", std::move(bs_obj));
+        }
+
+        if (const auto* nav = world.try_get<NavAgentComponent>(e)) {
+            io::JsonValue nav_obj = io::JsonValue::object();
+            nav_obj.set("enabled", nav->enabled);
+            nav_obj.set("move_speed", static_cast<f64>(nav->move_speed));
+            nav_obj.set("arrival_radius", static_cast<f64>(nav->arrival_radius));
+            nav_obj.set("loop_patrol", nav->loop_patrol);
+            nav_obj.set("target_position", vec3_to_json(nav->target_position));
+            item.set("nav_agent", std::move(nav_obj));
         }
 
         if (const auto* bc = world.try_get<BoundsComponent>(e); bc && bc->local_bounds.is_valid()) {
@@ -682,6 +703,47 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                 if (auto b = en->as_bool()) sc.enabled = *b;
             }
             world.emplace<ScriptComponent>(e, std::move(sc));
+        }
+
+        if (const auto* bs_val = item.find("bone_socket"); bs_val && bs_val->is_object()) {
+            BoneSocketComponent bs{};
+            if (const auto* tn = bs_val->find("target_name")) {
+                if (auto s = tn->as_string()) bs.target_name = std::string{*s};
+            }
+            if (const auto* bn = bs_val->find("bone_name")) {
+                if (auto s = bn->as_string()) bs.bone_name = std::string{*s};
+            }
+            if (const auto* off = bs_val->find("local_offset")) {
+                if (auto v = json_to_vec3(*off)) bs.local_offset = *v;
+            }
+            if (const auto* eu = bs_val->find("local_euler_deg")) {
+                if (auto v = json_to_vec3(*eu)) bs.local_euler_deg = *v;
+            }
+            if (const auto* en = bs_val->find("enabled")) {
+                if (auto b = en->as_bool()) bs.enabled = *b;
+            }
+            world.emplace<BoneSocketComponent>(e, std::move(bs));
+        }
+
+        if (const auto* nav_val = item.find("nav_agent"); nav_val && nav_val->is_object()) {
+            NavAgentComponent nav{};
+            if (const auto* en = nav_val->find("enabled")) {
+                if (auto b = en->as_bool()) nav.enabled = *b;
+            }
+            if (const auto* ms = nav_val->find("move_speed")) {
+                if (auto v = ms->as_f64()) nav.move_speed = static_cast<f32>(*v);
+            }
+            if (const auto* ar = nav_val->find("arrival_radius")) {
+                if (auto v = ar->as_f64()) nav.arrival_radius = static_cast<f32>(*v);
+            }
+            if (const auto* lp = nav_val->find("loop_patrol")) {
+                if (auto b = lp->as_bool()) nav.loop_patrol = *b;
+            }
+            if (const auto* tp = nav_val->find("target_position")) {
+                if (auto v = json_to_vec3(*tp)) nav.target_position = *v;
+            }
+            nav.repath_requested = true;
+            world.emplace<NavAgentComponent>(e, std::move(nav));
         }
 
         if (const auto* bc_val = item.find("bounds"); bc_val && bc_val->is_object() && !world.has<BoundsComponent>(e)) {
@@ -1086,6 +1148,69 @@ Result<ecs::Entity> Scene::instantiate_prefab(
 
 void Scene::clear() {
     world_.clear();
+}
+
+void Scene::rebuild_nav_grid_from_static_bodies(f32 agent_radius) {
+    nav_grid_.clear_obstacles();
+    world_.view<TransformComponent, RigidBodyComponent>().each(
+        [this, agent_radius](const TransformComponent& tf, const RigidBodyComponent& rb) {
+            if (rb.body_type != physics::BodyType::Static || rb.is_trigger) {
+                return;
+            }
+            const math::Vec3 scale{
+                std::max(0.01f, std::abs(tf.local.scale.x)),
+                std::max(0.01f, std::abs(tf.local.scale.y)),
+                std::max(0.01f, std::abs(tf.local.scale.z)),
+            };
+            const math::Aabb box = rb.shape.compute_world_aabb(tf.world_matrix.cols[3].xyz(), scale);
+            const math::Vec3 size = box.size();
+            // 跳过大面积地面平板，仅烘焙真正阻挡寻路的墙体/立柱
+            if (size.x > 10.0f && size.z > 10.0f && box.max.y <= 0.25f) {
+                return;
+            }
+            nav_grid_.mark_aabb_obstacle(box, agent_radius);
+        });
+}
+
+void sync_bone_sockets(Scene& scene) {
+    auto& world = scene.world();
+    world.view<TransformComponent, BoneSocketComponent>().each(
+        [&](TransformComponent& tf, BoneSocketComponent& bs) {
+            if (!bs.enabled) return;
+            if ((!bs.target_entity.is_valid() || !world.alive(bs.target_entity)) && !bs.target_name.empty()) {
+                bs.target_entity = scene.find_by_name(bs.target_name);
+            }
+            if (!bs.target_entity.is_valid() || !world.alive(bs.target_entity)) return;
+
+            const auto* target_tf = world.try_get<TransformComponent>(bs.target_entity);
+            const auto* anim = world.try_get<AnimatorComponent>(bs.target_entity);
+            if (!target_tf || !anim) return;
+
+            const auto bone_pose = anim->find_bone_pose(bs.bone_name);
+            if (!bone_pose) return;
+
+            const math::Transform offset{
+                .position = bs.local_offset,
+                .rotation = math::Quat::from_euler_xyz({
+                    math::to_radians(bs.local_euler_deg.x),
+                    math::to_radians(bs.local_euler_deg.y),
+                    math::to_radians(bs.local_euler_deg.z),
+                }),
+                .scale = math::Vec3::one(),
+            };
+            const math::Mat4 world_m = target_tf->world_matrix * (*bone_pose) * offset.to_mat4();
+            tf.local.position = world_m.cols[3].xyz();
+            const math::Vec3 c0 = math::normalize_safe(world_m.cols[0].xyz(), math::Vec3::right());
+            const math::Vec3 c1 = math::normalize_safe(world_m.cols[1].xyz(), math::Vec3::up());
+            const math::Vec3 c2 = math::normalize_safe(world_m.cols[2].xyz(), {0.0f, 0.0f, 1.0f});
+            math::Mat3 rot_m{};
+            rot_m.cols[0] = c0;
+            rot_m.cols[1] = c1;
+            rot_m.cols[2] = c2;
+            tf.local.rotation = math::Quat::from_mat3(rot_m).normalize();
+            tf.world_matrix = tf.local.to_mat4();
+            tf.dirty = true;
+        });
 }
 
 } // namespace vx::engine

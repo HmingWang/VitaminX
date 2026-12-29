@@ -121,6 +121,20 @@ void register_builtin_components(reflect::TypeRegistry& registry) {
     registry.register_type<ScriptComponent>("vx::engine::ScriptComponent")
         .property("script_path", &ScriptComponent::script_path)
         .property("enabled", &ScriptComponent::enabled);
+
+    registry.register_type<BoneSocketComponent>("vx::engine::BoneSocketComponent")
+        .property("target_name", &BoneSocketComponent::target_name)
+        .property("bone_name", &BoneSocketComponent::bone_name)
+        .property("local_offset", &BoneSocketComponent::local_offset)
+        .property("local_euler_deg", &BoneSocketComponent::local_euler_deg)
+        .property("enabled", &BoneSocketComponent::enabled);
+
+    registry.register_type<NavAgentComponent>("vx::engine::NavAgentComponent")
+        .property("enabled", &NavAgentComponent::enabled)
+        .property("move_speed", &NavAgentComponent::move_speed)
+        .property("arrival_radius", &NavAgentComponent::arrival_radius)
+        .property("loop_patrol", &NavAgentComponent::loop_patrol)
+        .property("target_position", &NavAgentComponent::target_position);
 }
 
 } // namespace vx::engine

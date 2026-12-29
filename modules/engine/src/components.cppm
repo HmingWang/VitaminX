@@ -25,6 +25,7 @@ import vx.reflect;
 import vx.ecs;
 import vx.physics;
 import vx.audio;
+import vx.ai;
 
 export namespace vx::engine {
 
@@ -173,6 +174,30 @@ struct ScriptComponent {
     std::string script_path{};
     bool enabled{true};
     u64 loaded_hash{0};
+};
+
+// 骨骼挂点组件（将实体吸附到目标骨骼动画实体的指定骨骼节点上）
+struct BoneSocketComponent {
+    ecs::Entity target_entity{ecs::Entity::invalid()};
+    std::string target_name{};
+    std::string bone_name{"Crown"};
+    math::Vec3 local_offset{0.0f, 0.72f, 0.0f};
+    math::Vec3 local_euler_deg{math::Vec3::zero()};
+    bool enabled{true};
+};
+
+// AI 寻路代理组件（依托 Scene::nav_grid() 自动执行 A* 路径规划与航点跟随）
+struct NavAgentComponent {
+    bool enabled{true};
+    f32 move_speed{2.4f};
+    f32 arrival_radius{0.45f};
+    bool loop_patrol{false};
+    math::Vec3 target_position{math::Vec3::zero()};
+    math::Vec3 start_position{math::Vec3::zero()};
+    bool has_start_saved{false};
+    bool repath_requested{true};
+    usize current_waypoint{0};
+    ai::NavPath path{};
 };
 
 // 局部空间包围盒组件（用于视锥剔除与空间查询）

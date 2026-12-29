@@ -652,6 +652,55 @@ void ReflectInspector::draw_entity_inspector(
     draw_component_ui_if_present<VelocityComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<ParticleEmitterComponent>(ui, world, selected_entity, registry);
 
+    // 骨骼动画播放器控制面板（交叉淡入淡出 + 状态机参数 + 最近事件）
+    if (auto* anim = world.try_get<AnimatorComponent>(selected_entity)) {
+        if (ui.collapsing_header("AnimatorComponent", true)) {
+            ui.checkbox("播放动画", anim->playing);
+            ui.same_line();
+            ui.checkbox("循环", anim->looping);
+            ui.slider_float("播放速度", anim->speed, 0.1f, 3.0f);
+            if (anim->asset && !anim->asset->clips.empty()) {
+                ui.label("交叉切换动作 (0.3s Crossfade):", {0.62f, 0.72f, 0.84f, 1.0f});
+                for (usize i = 0; i < anim->asset->clips.size(); ++i) {
+                    if (i > 0) ui.same_line();
+                    const bool active = (anim->clip_index == i);
+                    if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+                    if (ui.button(anim->asset->clips[i].name)) {
+                        anim->crossfade_to(i, 0.3f);
+                    }
+                    if (active) ui.pop_button_colors();
+                }
+            }
+            if (anim->state_machine.active) {
+                ui.label(std::format("状态机当前状态: {}", anim->state_machine.current_state_name()),
+                         {0.46f, 0.88f, 0.72f, 1.0f});
+                bool alert = anim->state_machine.get_bool("alert");
+                if (ui.toggle_switch("警戒状态 (alert)", alert)) {
+                    anim->state_machine.set_bool("alert", alert);
+                }
+            }
+            if (anim->blending) {
+                ui.label(std::format("混合中: {:.0f}%", math::saturate(anim->blend_elapsed / std::max(anim->blend_duration, 1e-4f)) * 100.0f));
+            }
+            if (!anim->fired_events.empty()) {
+                ui.label(std::format("触发事件: {}", anim->fired_events.back()), {1.0f, 0.84f, 0.36f, 1.0f});
+            }
+        }
+    }
+
+    draw_component_ui_if_present<BoneSocketComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<NavAgentComponent>(ui, world, selected_entity, registry);
+    if (auto* nav = world.try_get<NavAgentComponent>(selected_entity)) {
+        ui.push_id("nav_agent_actions");
+        ui.label(std::format("当前航点: {}/{}", nav->current_waypoint, nav->path.waypoints.size()),
+                 {0.62f, 0.78f, 0.92f, 1.0f});
+        if (ui.button("重新规划 A* 路径")) {
+            scene.rebuild_nav_grid_from_static_bodies(0.45f);
+            nav->repath_requested = true;
+        }
+        ui.pop_id();
+    }
+
     draw_component_ui_if_present<ScriptComponent>(ui, world, selected_entity, registry);
     if (auto* sc = world.try_get<ScriptComponent>(selected_entity)) {
         ui.push_id("script_drop_zone");
@@ -774,6 +823,29 @@ void ReflectInspector::draw_entity_inspector(
         } else if (ui.button("- 移除 Script", {-1.0f, 0.0f})) {
             world.remove<ScriptComponent>(selected_entity);
         }
+
+        if (!world.has<BoneSocketComponent>(selected_entity)) {
+            if (ui.button("+ 添加骨骼挂点 (BoneSocket)", {-1.0f, 0.0f})) {
+                world.emplace<BoneSocketComponent>(selected_entity, BoneSocketComponent{
+                    .target_name = "骨骼灯塔 (Skinned)",
+                    .bone_name = "Crown",
+                    .local_offset = {0.0f, 0.72f, 0.0f},
+                });
+            }
+        } else if (ui.button("- 移除 BoneSocket", {-1.0f, 0.0f})) {
+            world.remove<BoneSocketComponent>(selected_entity);
+        }
+
+        if (!world.has<NavAgentComponent>(selected_entity)) {
+            if (ui.button("+ 添加 AI 寻路 (NavAgent)", {-1.0f, 0.0f})) {
+                world.emplace<NavAgentComponent>(selected_entity, NavAgentComponent{
+                    .target_position = {4.0f, 0.55f, -4.0f},
+                    .repath_requested = true,
+                });
+            }
+        } else if (ui.button("- 移除 NavAgent", {-1.0f, 0.0f})) {
+            world.remove<NavAgentComponent>(selected_entity);
+        }
     }
 }
 
@@ -823,6 +895,55 @@ void ReflectInspector::draw_ui(
     draw_component_ui_if_present<RigidBodyComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<VelocityComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<ParticleEmitterComponent>(ui, world, selected_entity, registry);
+
+    // 骨骼动画播放器控制面板（交叉淡入淡出 + 状态机参数 + 最近事件）
+    if (auto* anim = world.try_get<AnimatorComponent>(selected_entity)) {
+        if (ui.collapsing_header("AnimatorComponent", true)) {
+            ui.checkbox("播放动画", anim->playing);
+            ui.same_line();
+            ui.checkbox("循环", anim->looping);
+            ui.slider_float("播放速度", anim->speed, 0.1f, 3.0f);
+            if (anim->asset && !anim->asset->clips.empty()) {
+                ui.label("交叉切换动作 (0.3s Crossfade):", {0.62f, 0.72f, 0.84f, 1.0f});
+                for (usize i = 0; i < anim->asset->clips.size(); ++i) {
+                    if (i > 0) ui.same_line();
+                    const bool active = (anim->clip_index == i);
+                    if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+                    if (ui.button(anim->asset->clips[i].name)) {
+                        anim->crossfade_to(i, 0.3f);
+                    }
+                    if (active) ui.pop_button_colors();
+                }
+            }
+            if (anim->state_machine.active) {
+                ui.label(std::format("状态机当前状态: {}", anim->state_machine.current_state_name()),
+                         {0.46f, 0.88f, 0.72f, 1.0f});
+                bool alert = anim->state_machine.get_bool("alert");
+                if (ui.toggle_switch("警戒状态 (alert)", alert)) {
+                    anim->state_machine.set_bool("alert", alert);
+                }
+            }
+            if (anim->blending) {
+                ui.label(std::format("混合中: {:.0f}%", math::saturate(anim->blend_elapsed / std::max(anim->blend_duration, 1e-4f)) * 100.0f));
+            }
+            if (!anim->fired_events.empty()) {
+                ui.label(std::format("触发事件: {}", anim->fired_events.back()), {1.0f, 0.84f, 0.36f, 1.0f});
+            }
+        }
+    }
+
+    draw_component_ui_if_present<BoneSocketComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<NavAgentComponent>(ui, world, selected_entity, registry);
+    if (auto* nav = world.try_get<NavAgentComponent>(selected_entity)) {
+        ui.push_id("nav_agent_actions");
+        ui.label(std::format("当前航点: {}/{}", nav->current_waypoint, nav->path.waypoints.size()),
+                 {0.62f, 0.78f, 0.92f, 1.0f});
+        if (ui.button("重新规划 A* 路径")) {
+            scene.rebuild_nav_grid_from_static_bodies(0.45f);
+            nav->repath_requested = true;
+        }
+        ui.pop_id();
+    }
     draw_component_ui_if_present<ScriptComponent>(ui, world, selected_entity, registry);
 
     ui.end_window();

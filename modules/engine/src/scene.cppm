@@ -25,6 +25,7 @@ import vx.math;
 import vx.io;
 import vx.ecs;
 import vx.audio;
+import vx.ai;
 import :components;
 import :assets;
 import :animation;
@@ -39,6 +40,9 @@ audio::AudioClipHandle resolve_audio_clip(
     audio::AudioEngine& audio,
     const io::VirtualFileSystem* vfs,
     std::string_view clip_asset);
+
+// 同步场景内全部 BoneSocketComponent 实体的位姿至目标骨骼节点
+void sync_bone_sockets(Scene& scene);
 
 // 实体流式构造器，用于以链式调用快速装配内置与自定义组件
 class EntityBuilder {
@@ -131,12 +135,18 @@ public:
 
     void clear();
 
+    // AI 导航网格访问与基于静态刚体的自动障碍烘焙
+    ai::NavGrid& nav_grid() noexcept { return nav_grid_; }
+    const ai::NavGrid& nav_grid() const noexcept { return nav_grid_; }
+    void rebuild_nav_grid_from_static_bodies(f32 agent_radius = 0.35f);
+
 private:
     bool is_ancestor(ecs::Entity candidate_ancestor, ecs::Entity node) const noexcept;
     void update_subtree(ecs::Entity entity, const math::Mat4& parent_world, bool parent_dirty);
     void collect_subtree(ecs::Entity entity, std::vector<ecs::Entity>& out) const;
 
     ecs::World world_{};
+    ai::NavGrid nav_grid_{24, 24, 0.75f, {-9.0f, -9.0f}};
 };
 
 template <typename T, typename... Args>
