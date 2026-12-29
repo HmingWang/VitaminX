@@ -3,6 +3,7 @@ module vx.engine;
 import std;
 import vx.core;
 import vx.math;
+import vx.io;
 import vx.ecs;
 import vx.rhi;
 
@@ -49,6 +50,30 @@ void safe_destroy_pipe(rhi::IDevice& dev, rhi::PipelineHandle& h) {
     }
 }
 
+Result<rhi::TextureHandle> create_rgba16f_texture(
+    rhi::IDevice& device,
+    const HdrImageData& img,
+    std::string_view debug_name) {
+    if (!img.is_valid()) {
+        return err(ErrorCode::InvalidArgument, "HDR 纹理数据无效");
+    }
+    const auto half_data = pack_hdr_to_rgba16f(img);
+    auto tex_res = device.create_texture({
+        .width = img.width,
+        .height = img.height,
+        .mip_levels = 1,
+        .format = rhi::Format::R16G16B16A16_Float,
+        .usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::Sampled} | rhi::TextureUsage::TransferDst,
+        .debug_name = std::string{debug_name},
+    });
+    if (!tex_res) return std::unexpected(tex_res.error());
+    if (auto st = device.write_texture(*tex_res, std::as_bytes(std::span{half_data})); !st) {
+        device.destroy_texture(*tex_res);
+        return std::unexpected(st.error());
+    }
+    return *tex_res;
+}
+
 } // namespace
 
 Status SceneRenderer::initialize(
@@ -57,6 +82,7 @@ Status SceneRenderer::initialize(
     const SceneRendererConfig& config) {
     shutdown(device);
     config_ = config;
+    cached_assets_ = &assets;
 
     if (!config_.debug_vertex_shader_path.empty() && !config_.debug_fragment_shader_path.empty()) {
         if (auto st = debug_draw_.initialize(
@@ -87,7 +113,7 @@ Status SceneRenderer::initialize(
         return ok();
     }
 
-    // 1. 创建 384B 场景 UBO
+    // 1. 创建 592B 场景 UBO & 160B SSAO UBO & 4096B 骨骼 UBO
     auto ubo_res = device.create_buffer({
         .size = sizeof(SceneUniformData),
         .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Uniform},
@@ -100,27 +126,34 @@ Status SceneRenderer::initialize(
     }
     scene_ubo_ = *ubo_res;
 
-    // 2. 创建骨骼调色板 UBO (4096B)
-    auto skin_ubo_res = device.create_buffer({
-        .size = sizeof(SkinUniformData),
-        .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Uniform},
-        .memory = rhi::MemoryUsage::CpuToGpu,
-        .debug_name = "engine_skin_ubo",
-    });
-    if (skin_ubo_res) {
+    if (auto ssao_ubo_res = device.create_buffer({
+            .size = sizeof(SsaoUniformData),
+            .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Uniform},
+            .memory = rhi::MemoryUsage::CpuToGpu,
+            .debug_name = "engine_ssao_ubo",
+        })) {
+        ssao_ubo_ = *ssao_ubo_res;
+    }
+
+    if (auto skin_ubo_res = device.create_buffer({
+            .size = sizeof(SkinUniformData),
+            .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Uniform},
+            .memory = rhi::MemoryUsage::CpuToGpu,
+            .debug_name = "engine_skin_ubo",
+        })) {
         skin_ubo_ = *skin_ubo_res;
     }
 
-    // 3. 创建离屏方向光 D32_Float 阴影贴图与采样器
+    // 2. 创建 3 级联 CSM 阴影图集 (shadow_size * 3) x shadow_size
     const u32 shadow_size = std::max<u32>(config_.shadow_map_size, 64u);
     auto shadow_tex_res = device.create_texture({
-        .width = shadow_size,
+        .width = shadow_size * static_cast<u32>(kMaxShadowCascades),
         .height = shadow_size,
         .mip_levels = 1,
         .format = rhi::Format::D32_Float,
         .usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::DepthStencilAttachment} |
                  rhi::TextureUsage::Sampled,
-        .debug_name = "engine_shadow_map",
+        .debug_name = "engine_csm_shadow_atlas",
     });
     if (!shadow_tex_res) {
         shutdown(device);
@@ -150,8 +183,29 @@ Status SceneRenderer::initialize(
         .address_w = rhi::AddressMode::ClampToEdge,
         .debug_name = "engine_post_sampler",
     });
-    if (post_smp_res) {
-        post_sampler_ = *post_smp_res;
+    if (post_smp_res) post_sampler_ = *post_smp_res;
+
+    if (auto ismp = device.create_sampler({
+            .min_filter = rhi::FilterMode::Linear,
+            .mag_filter = rhi::FilterMode::Linear,
+            .address_u = rhi::AddressMode::Repeat,
+            .address_v = rhi::AddressMode::ClampToEdge,
+            .address_w = rhi::AddressMode::ClampToEdge,
+            .debug_name = "engine_ibl_sampler",
+        })) ibl_sampler_ = *ismp;
+
+    if (auto bsmp = device.create_sampler({
+            .min_filter = rhi::FilterMode::Linear,
+            .mag_filter = rhi::FilterMode::Linear,
+            .address_u = rhi::AddressMode::ClampToEdge,
+            .address_v = rhi::AddressMode::ClampToEdge,
+            .address_w = rhi::AddressMode::ClampToEdge,
+            .debug_name = "engine_ibl_brdf_sampler",
+        })) ibl_brdf_sampler_ = *bsmp;
+
+    // 3. 烘焙默认程序化物理天空 Split-Sum IBL 纹理集
+    if (auto st = rebuild_procedural_ibl(device); !st) {
+        log::warn("[Renderer] 默认 IBL 烘焙失败，将回退解析天空半球: {}", st.error().format());
     }
 
     // 4. 创建纯深度阴影管线
@@ -188,7 +242,7 @@ Status SceneRenderer::initialize(
         shadow_pipeline_ = *spipe;
     }
 
-    // 5. 加载 PBR 着色器并构建前向管线（Set 0: 0=UBO, 1=albedo, 2=shadow, 3=normal, 4=mr, 5=emissive）
+    // 5. 加载 PBR 着色器并构建前向管线（Set 0: 0=UBO, 1=albedo, 2=shadow, 3=normal, 4=mr, 5=emissive, 6=irr, 7=prefilter, 8=brdf）
     auto vs = assets.load_shader(config_.vertex_shader_path, rhi::ShaderStage::Vertex);
     if (!vs) {
         shutdown(device);
@@ -228,6 +282,9 @@ Status SceneRenderer::initialize(
                 rhi::BindingType::CombinedImageSampler,
                 rhi::BindingType::CombinedImageSampler,
                 rhi::BindingType::CombinedImageSampler,
+                rhi::BindingType::CombinedImageSampler,
+                rhi::BindingType::CombinedImageSampler,
+                rhi::BindingType::CombinedImageSampler,
             },
             .debug_name = std::string{name},
         };
@@ -240,7 +297,7 @@ Status SceneRenderer::initialize(
     }
     pipeline_ = *pipe_res;
 
-    // 6. 按需初始化 HDR / Bloom / ACES / Skybox 管线
+    // 6. 初始化 HDR / Bloom / SSAO / Tonemap / FXAA 管线
     const bool want_post = !config_.fullscreen_vertex_shader_path.empty() &&
                            !config_.post_bright_fragment_shader_path.empty() &&
                            !config_.post_blur_fragment_shader_path.empty() &&
@@ -276,31 +333,95 @@ Status SceneRenderer::initialize(
                 .bind_group_layout = {rhi::BindingType::CombinedImageSampler},
                 .debug_name = "engine_bloom_blur_pipeline",
             });
+            if (bp && blp) {
+                bright_pipeline_ = *bp;
+                blur_pipeline_ = *blp;
+            }
+
+            // 按需创建 SSAO + 双边滤波 + FXAA 管线
+            bool ssao_fxaa_ok = false;
+            if (!config_.post_ssao_fragment_shader_path.empty() &&
+                !config_.post_ssao_blur_fragment_shader_path.empty() &&
+                !config_.post_fxaa_fragment_shader_path.empty()) {
+                auto ssao_fs = assets.load_shader(config_.post_ssao_fragment_shader_path, rhi::ShaderStage::Fragment);
+                auto ssao_bl_fs = assets.load_shader(config_.post_ssao_blur_fragment_shader_path, rhi::ShaderStage::Fragment);
+                auto fxaa_fs = assets.load_shader(config_.post_fxaa_fragment_shader_path, rhi::ShaderStage::Fragment);
+                if (ssao_fs && ssao_bl_fs && fxaa_fs) {
+                    auto sp = device.create_graphics_pipeline({
+                        .vertex_shader = *fvs,
+                        .fragment_shader = *ssao_fs,
+                        .topology = rhi::PrimitiveTopology::TriangleList,
+                        .cull_mode = rhi::CullMode::None,
+                        .color_format = rhi::Format::R8G8B8A8_Unorm,
+                        .depth_format = rhi::Format::Undefined,
+                        .bind_group_layout = {
+                            rhi::BindingType::CombinedImageSampler,
+                            rhi::BindingType::UniformBuffer,
+                        },
+                        .debug_name = "engine_ssao_pipeline",
+                    });
+                    auto sbp = device.create_graphics_pipeline({
+                        .vertex_shader = *fvs,
+                        .fragment_shader = *ssao_bl_fs,
+                        .topology = rhi::PrimitiveTopology::TriangleList,
+                        .cull_mode = rhi::CullMode::None,
+                        .color_format = rhi::Format::R8G8B8A8_Unorm,
+                        .depth_format = rhi::Format::Undefined,
+                        .push_constant_size = static_cast<u32>(sizeof(math::Vec4)),
+                        .bind_group_layout = {
+                            rhi::BindingType::CombinedImageSampler,
+                            rhi::BindingType::CombinedImageSampler,
+                        },
+                        .debug_name = "engine_ssao_blur_pipeline",
+                    });
+                    auto fp = device.create_graphics_pipeline({
+                        .vertex_shader = *fvs,
+                        .fragment_shader = *fxaa_fs,
+                        .topology = rhi::PrimitiveTopology::TriangleList,
+                        .cull_mode = rhi::CullMode::None,
+                        .color_format = device.swapchain_format(),
+                        .depth_format = device.swapchain_depth_format(),
+                        .depth_test_enable = false,
+                        .depth_write_enable = false,
+                        .push_constant_size = static_cast<u32>(sizeof(math::Vec4) * 2),
+                        .bind_group_layout = {rhi::BindingType::CombinedImageSampler},
+                        .debug_name = "engine_fxaa_pipeline",
+                    });
+                    if (sp && sbp && fp) {
+                        ssao_pipeline_ = *sp;
+                        ssao_blur_pipeline_ = *sbp;
+                        fxaa_pipeline_ = *fp;
+                        ssao_fxaa_ok = true;
+                    }
+                }
+            }
+
+            // Tonemap 管线（结合 HDR + Bloom + SSAO + Depth，输出至 LDR 缓冲供 FXAA 采样）
             auto tmp = device.create_graphics_pipeline({
                 .vertex_shader = *fvs,
                 .fragment_shader = *tm_fs,
                 .topology = rhi::PrimitiveTopology::TriangleList,
                 .cull_mode = rhi::CullMode::None,
                 .color_format = device.swapchain_format(),
-                .depth_format = device.swapchain_depth_format(),
+                .depth_format = ssao_fxaa_ok ? rhi::Format::Undefined : device.swapchain_depth_format(),
                 .depth_test_enable = false,
                 .depth_write_enable = false,
-                .push_constant_size = static_cast<u32>(sizeof(math::Vec4)),
+                .push_constant_size = static_cast<u32>(sizeof(math::Vec4) * 2),
                 .bind_group_layout = {
+                    rhi::BindingType::CombinedImageSampler,
+                    rhi::BindingType::CombinedImageSampler,
                     rhi::BindingType::CombinedImageSampler,
                     rhi::BindingType::CombinedImageSampler,
                 },
                 .debug_name = "engine_tonemap_pipeline",
             });
-            if (bp && blp && tmp) {
-                bright_pipeline_ = *bp;
-                blur_pipeline_ = *blp;
+            if (tmp) {
                 tonemap_pipeline_ = *tmp;
             }
         }
     }
 
-    // 7. 按需初始化程序化天空盒管线
+    // 7. 初始化天空盒管线（Set 0 binding 0 = u_env_map）
     const rhi::Format scene_color_fmt =
         has_hdr_pipelines() ? rhi::Format::R16G16B16A16_Float : device.swapchain_format();
     if (!config_.skybox_vertex_shader_path.empty() && !config_.skybox_fragment_shader_path.empty()) {
@@ -318,6 +439,7 @@ Status SceneRenderer::initialize(
                 .depth_write_enable = false,
                 .depth_compare_op = rhi::CompareOp::LessOrEqual,
                 .push_constant_size = static_cast<u32>(sizeof(SkyboxPushConstants)),
+                .bind_group_layout = {rhi::BindingType::CombinedImageSampler},
                 .debug_name = "engine_skybox_pipeline",
             });
             if (sky) {
@@ -326,13 +448,10 @@ Status SceneRenderer::initialize(
         }
     }
 
-    // 8. 按需初始化 64 骨骼蒙皮 PBR 管线（Set 0 binding 0..6）
+    // 8. 初始化 64 骨骼蒙皮 PBR 管线（Set 0 binding 0..8 与 mesh3d.frag 一致，9=SkinUBO）
     if (!config_.skinned_vertex_shader_path.empty() && skin_ubo_.is_valid()) {
         auto skvs = assets.load_shader(config_.skinned_vertex_shader_path, rhi::ShaderStage::Vertex);
-        auto white_res = assets.white_texture();
-        auto norm_res = assets.flat_normal_texture();
-        auto smp_res = assets.default_sampler();
-        if (skvs && white_res && norm_res && smp_res) {
+        if (skvs) {
             auto skp = device.create_graphics_pipeline({
                 .vertex_shader = *skvs,
                 .fragment_shader = *fs,
@@ -361,34 +480,22 @@ Status SceneRenderer::initialize(
                     rhi::BindingType::CombinedImageSampler,
                     rhi::BindingType::CombinedImageSampler,
                     rhi::BindingType::CombinedImageSampler,
+                    rhi::BindingType::CombinedImageSampler,
+                    rhi::BindingType::CombinedImageSampler,
+                    rhi::BindingType::CombinedImageSampler,
                     rhi::BindingType::UniformBuffer,
                 },
                 .debug_name = "engine_skinned_pbr_pipeline",
             });
-            const auto* wt = assets.get_texture(*white_res);
-            const auto* nt = assets.get_texture(*norm_res);
-            if (skp && wt && nt) {
+            if (skp) {
                 skinned_pipeline_ = *skp;
-                auto sbg = device.create_bind_group({
-                    .bindings = {
-                        {0, rhi::BindingType::UniformBuffer, scene_ubo_, 0, sizeof(SceneUniformData)},
-                        {1, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
-                        {2, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, shadow_texture_, shadow_sampler_},
-                        {3, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, nt->texture, *smp_res},
-                        {4, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
-                        {5, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
-                        {6, rhi::BindingType::UniformBuffer, skin_ubo_, 0, sizeof(SkinUniformData)},
-                    },
-                    .debug_name = "engine_skinned_bg",
-                });
-                if (sbg) {
-                    skin_bg_ = *sbg;
-                }
             }
         }
     }
 
-    // 9. 按需初始化 3D 广告牌粒子渲染器
+    rebuild_skybox_and_skinned_bgs(device, assets);
+
+    // 9. 初始化 3D 广告牌粒子渲染器
     if (!config_.particle_vertex_shader_path.empty() && !config_.particle_fragment_shader_path.empty()) {
         (void)particle_renderer_.initialize(
             device,
@@ -402,11 +509,147 @@ Status SceneRenderer::initialize(
     return ok();
 }
 
+void SceneRenderer::destroy_ibl_textures(rhi::IDevice& device) {
+    safe_destroy_bg(device, bg_skybox_);
+    safe_destroy_bg(device, skin_bg_);
+    for (const auto& [key, entry] : bind_group_cache_) {
+        (void)key;
+        if (entry.group.is_valid()) {
+            device.destroy_bind_group(entry.group);
+        }
+    }
+    bind_group_cache_.clear();
+    safe_destroy_tex(device, ibl_brdf_lut_tex_);
+    safe_destroy_tex(device, ibl_prefilter_tex_);
+    safe_destroy_tex(device, ibl_irradiance_tex_);
+    safe_destroy_tex(device, ibl_env_tex_);
+}
+
+Status SceneRenderer::upload_ibl_data(rhi::IDevice& device, const IblBakedData& baked) {
+    device.wait_idle();
+    destroy_ibl_textures(device);
+
+    auto env_t = create_rgba16f_texture(device, baked.env_map, "ibl_env_hdr");
+    if (!env_t) return std::unexpected(env_t.error());
+    auto irr_t = create_rgba16f_texture(device, baked.irradiance_map, "ibl_irradiance");
+    if (!irr_t) {
+        device.destroy_texture(*env_t);
+        return std::unexpected(irr_t.error());
+    }
+    auto pref_t = create_rgba16f_texture(device, baked.prefiltered_map, "ibl_prefilter");
+    if (!pref_t) {
+        device.destroy_texture(*irr_t);
+        device.destroy_texture(*env_t);
+        return std::unexpected(pref_t.error());
+    }
+    auto lut_t = create_rgba16f_texture(device, baked.brdf_lut, "ibl_brdf_lut");
+    if (!lut_t) {
+        device.destroy_texture(*pref_t);
+        device.destroy_texture(*irr_t);
+        device.destroy_texture(*env_t);
+        return std::unexpected(lut_t.error());
+    }
+
+    ibl_env_tex_ = *env_t;
+    ibl_irradiance_tex_ = *irr_t;
+    ibl_prefilter_tex_ = *pref_t;
+    ibl_brdf_lut_tex_ = *lut_t;
+
+    if (cached_assets_ != nullptr) {
+        rebuild_skybox_and_skinned_bgs(device, *cached_assets_);
+    }
+    return ok();
+}
+
+void SceneRenderer::rebuild_skybox_and_skinned_bgs(rhi::IDevice& device, AssetManager& assets) {
+    safe_destroy_bg(device, bg_skybox_);
+    safe_destroy_bg(device, skin_bg_);
+
+    if (ibl_env_tex_.is_valid() && ibl_sampler_.is_valid()) {
+        if (auto sbg = device.create_bind_group({
+                .bindings = {{0, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, ibl_env_tex_, ibl_sampler_}},
+                .debug_name = "engine_skybox_bg",
+            })) {
+            bg_skybox_ = *sbg;
+        }
+    }
+
+    if (skinned_pipeline_.is_valid() && skin_ubo_.is_valid() && has_ibl_textures() &&
+        ibl_sampler_.is_valid() && ibl_brdf_sampler_.is_valid()) {
+        auto white_res = assets.white_texture();
+        auto norm_res = assets.flat_normal_texture();
+        auto smp_res = assets.default_sampler();
+        if (white_res && norm_res && smp_res) {
+            const auto* wt = assets.get_texture(*white_res);
+            const auto* nt = assets.get_texture(*norm_res);
+            if (wt && nt) {
+                if (auto sbg = device.create_bind_group({
+                        .bindings = {
+                            {0, rhi::BindingType::UniformBuffer, scene_ubo_, 0, sizeof(SceneUniformData)},
+                            {1, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
+                            {2, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, shadow_texture_, shadow_sampler_},
+                            {3, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, nt->texture, *smp_res},
+                            {4, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
+                            {5, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
+                            {6, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, ibl_irradiance_tex_, ibl_sampler_},
+                            {7, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, ibl_prefilter_tex_, ibl_sampler_},
+                            {8, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, ibl_brdf_lut_tex_, ibl_brdf_sampler_},
+                            {9, rhi::BindingType::UniformBuffer, skin_ubo_, 0, sizeof(SkinUniformData)},
+                        },
+                        .debug_name = "engine_skinned_bg",
+                    })) {
+                    skin_bg_ = *sbg;
+                }
+            }
+        }
+    }
+}
+
+Status SceneRenderer::rebuild_procedural_ibl(rhi::IDevice& device) {
+    const auto& pp = config_.post_process;
+    const HdrImageData sky = make_procedural_sky_hdr(
+        128, 64,
+        config_.light_direction,
+        config_.dir_light_intensity,
+        pp.sky_zenith,
+        pp.sky_horizon,
+        pp.sky_ground);
+    const IblBakedData baked = bake_ibl_from_hdr(sky);
+    active_hdr_path_.clear();
+    return upload_ibl_data(device, baked);
+}
+
+Status SceneRenderer::load_environment_hdr(
+    rhi::IDevice& device,
+    const io::VirtualFileSystem& vfs,
+    std::string_view virtual_path) {
+    auto bytes_res = vfs.read_bytes(virtual_path);
+    if (!bytes_res) return std::unexpected(bytes_res.error());
+    auto hdr_res = decode_hdr(*bytes_res);
+    if (!hdr_res) return std::unexpected(hdr_res.error());
+
+    const IblBakedData baked = bake_ibl_from_hdr(*hdr_res);
+    if (auto st = upload_ibl_data(device, baked); !st) {
+        return st;
+    }
+    active_hdr_path_.assign(virtual_path);
+    config_.post_process.use_hdr_skybox = true;
+    log::info("[Renderer] 已加载 HDR 全景环境并烘焙 Split-Sum IBL: {} ({}x{})",
+              virtual_path, hdr_res->width, hdr_res->height);
+    return ok();
+}
+
 void SceneRenderer::destroy_hdr_targets(rhi::IDevice& device) {
-    safe_destroy_bg(device, bg_bright_);
-    safe_destroy_bg(device, bg_blur_h_);
-    safe_destroy_bg(device, bg_blur_v_);
+    safe_destroy_bg(device, bg_fxaa_);
     safe_destroy_bg(device, bg_tonemap_);
+    safe_destroy_bg(device, bg_ssao_blur_);
+    safe_destroy_bg(device, bg_ssao_);
+    safe_destroy_bg(device, bg_blur_v_);
+    safe_destroy_bg(device, bg_blur_h_);
+    safe_destroy_bg(device, bg_bright_);
+    safe_destroy_tex(device, ldr_color_);
+    safe_destroy_tex(device, ssao_b_);
+    safe_destroy_tex(device, ssao_a_);
     safe_destroy_tex(device, bloom_b_);
     safe_destroy_tex(device, bloom_a_);
     safe_destroy_tex(device, hdr_depth_);
@@ -431,58 +674,45 @@ Status SceneRenderer::ensure_hdr_targets(
     const u32 bw = std::max<u32>(w / 2u, 16u);
     const u32 bh = std::max<u32>(h / 2u, 16u);
 
-    auto hc = device.create_texture({
-        .width = w,
-        .height = h,
-        .format = rhi::Format::R16G16B16A16_Float,
-        .usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::ColorAttachment} | rhi::TextureUsage::Sampled,
-        .debug_name = "hdr_scene_color",
-    });
-    if (!hc) return std::unexpected(hc.error());
+    auto make_rt = [&](u32 tw, u32 th, rhi::Format fmt, Flags<rhi::TextureUsage> usage, const char* name) {
+        return device.create_texture({
+            .width = tw,
+            .height = th,
+            .format = fmt,
+            .usage = usage,
+            .debug_name = name,
+        });
+    };
 
-    auto hd = device.create_texture({
-        .width = w,
-        .height = h,
-        .format = device.swapchain_depth_format(),
-        .usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::DepthStencilAttachment},
-        .debug_name = "hdr_scene_depth",
-    });
-    if (!hd) {
-        device.destroy_texture(*hc);
-        return std::unexpected(hd.error());
-    }
+    const auto col_usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::ColorAttachment} | rhi::TextureUsage::Sampled;
+    const auto dep_usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::DepthStencilAttachment} | rhi::TextureUsage::Sampled;
 
-    auto ba = device.create_texture({
-        .width = bw,
-        .height = bh,
-        .format = rhi::Format::R16G16B16A16_Float,
-        .usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::ColorAttachment} | rhi::TextureUsage::Sampled,
-        .debug_name = "bloom_ping",
-    });
-    if (!ba) {
-        device.destroy_texture(*hd);
-        device.destroy_texture(*hc);
-        return std::unexpected(ba.error());
-    }
+    auto hc = make_rt(w, h, rhi::Format::R16G16B16A16_Float, col_usage, "hdr_scene_color");
+    auto hd = make_rt(w, h, device.swapchain_depth_format(), dep_usage, "hdr_scene_depth");
+    auto ba = make_rt(bw, bh, rhi::Format::R16G16B16A16_Float, col_usage, "bloom_ping");
+    auto bb = make_rt(bw, bh, rhi::Format::R16G16B16A16_Float, col_usage, "bloom_pong");
+    auto sa = make_rt(bw, bh, rhi::Format::R8G8B8A8_Unorm, col_usage, "ssao_raw");
+    auto sb = make_rt(bw, bh, rhi::Format::R8G8B8A8_Unorm, col_usage, "ssao_blur");
+    auto lc = make_rt(w, h, device.swapchain_format(), col_usage, "ldr_tonemapped");
 
-    auto bb = device.create_texture({
-        .width = bw,
-        .height = bh,
-        .format = rhi::Format::R16G16B16A16_Float,
-        .usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::ColorAttachment} | rhi::TextureUsage::Sampled,
-        .debug_name = "bloom_pong",
-    });
-    if (!bb) {
-        device.destroy_texture(*ba);
-        device.destroy_texture(*hd);
-        device.destroy_texture(*hc);
-        return std::unexpected(bb.error());
+    if (!hc || !hd || !ba || !bb || !sa || !sb || !lc) {
+        if (hc) device.destroy_texture(*hc);
+        if (hd) device.destroy_texture(*hd);
+        if (ba) device.destroy_texture(*ba);
+        if (bb) device.destroy_texture(*bb);
+        if (sa) device.destroy_texture(*sa);
+        if (sb) device.destroy_texture(*sb);
+        if (lc) device.destroy_texture(*lc);
+        return err(ErrorCode::InternalError, "创建 HDR/Bloom/SSAO/LDR 渲染目标失败");
     }
 
     hdr_color_ = *hc;
     hdr_depth_ = *hd;
     bloom_a_ = *ba;
     bloom_b_ = *bb;
+    ssao_a_ = *sa;
+    ssao_b_ = *sb;
+    ldr_color_ = *lc;
     hdr_size_ = {w, h};
     bloom_size_ = {bw, bh};
 
@@ -499,35 +729,52 @@ Status SceneRenderer::ensure_hdr_targets(
                 .bindings = {{0, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, bloom_b_, post_sampler_}},
                 .debug_name = "bg_bloom_blur_v",
             })) bg_blur_v_ = *bg;
+        if (ssao_ubo_.is_valid()) {
+            if (auto bg = device.create_bind_group({
+                    .bindings = {
+                        {0, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, hdr_depth_, post_sampler_},
+                        {1, rhi::BindingType::UniformBuffer, ssao_ubo_, 0, sizeof(SsaoUniformData)},
+                    },
+                    .debug_name = "bg_ssao",
+                })) bg_ssao_ = *bg;
+        }
+        if (auto bg = device.create_bind_group({
+                .bindings = {
+                    {0, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, ssao_a_, post_sampler_},
+                    {1, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, hdr_depth_, post_sampler_},
+                },
+                .debug_name = "bg_ssao_blur",
+            })) bg_ssao_blur_ = *bg;
         if (auto bg = device.create_bind_group({
                 .bindings = {
                     {0, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, hdr_color_, post_sampler_},
                     {1, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, bloom_a_, post_sampler_},
+                    {2, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, ssao_b_, post_sampler_},
+                    {3, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, hdr_depth_, post_sampler_},
                 },
                 .debug_name = "bg_tonemap",
             })) bg_tonemap_ = *bg;
+        if (auto bg = device.create_bind_group({
+                .bindings = {{0, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, ldr_color_, post_sampler_}},
+                .debug_name = "bg_fxaa",
+            })) bg_fxaa_ = *bg;
     }
     return ok();
 }
 
 void SceneRenderer::shutdown(rhi::IDevice& device) {
     destroy_hdr_targets(device);
+    destroy_ibl_textures(device);
     disable_viewport_target(device);
     debug_draw_.shutdown(device);
     renderer2d_.shutdown(device);
     ui_renderer_.shutdown(device);
     particle_renderer_.shutdown(device);
 
-    for (const auto& [key, entry] : bind_group_cache_) {
-        (void)key;
-        if (entry.group.is_valid()) {
-            device.destroy_bind_group(entry.group);
-        }
-    }
-    bind_group_cache_.clear();
-    safe_destroy_bg(device, skin_bg_);
-
+    safe_destroy_pipe(device, fxaa_pipeline_);
     safe_destroy_pipe(device, tonemap_pipeline_);
+    safe_destroy_pipe(device, ssao_blur_pipeline_);
+    safe_destroy_pipe(device, ssao_pipeline_);
     safe_destroy_pipe(device, blur_pipeline_);
     safe_destroy_pipe(device, bright_pipeline_);
     safe_destroy_pipe(device, skybox_pipeline_);
@@ -536,6 +783,14 @@ void SceneRenderer::shutdown(rhi::IDevice& device) {
     safe_destroy_pipe(device, pipeline_);
     safe_destroy_pipe(device, shadow_pipeline_);
 
+    if (ibl_brdf_sampler_.is_valid()) {
+        device.destroy_sampler(ibl_brdf_sampler_);
+        ibl_brdf_sampler_ = rhi::SamplerHandle::invalid();
+    }
+    if (ibl_sampler_.is_valid()) {
+        device.destroy_sampler(ibl_sampler_);
+        ibl_sampler_ = rhi::SamplerHandle::invalid();
+    }
     if (post_sampler_.is_valid()) {
         device.destroy_sampler(post_sampler_);
         post_sampler_ = rhi::SamplerHandle::invalid();
@@ -550,10 +805,15 @@ void SceneRenderer::shutdown(rhi::IDevice& device) {
         device.destroy_buffer(skin_ubo_);
         skin_ubo_ = rhi::BufferHandle::invalid();
     }
+    if (ssao_ubo_.is_valid()) {
+        device.destroy_buffer(ssao_ubo_);
+        ssao_ubo_ = rhi::BufferHandle::invalid();
+    }
     if (scene_ubo_.is_valid()) {
         device.destroy_buffer(scene_ubo_);
         scene_ubo_ = rhi::BufferHandle::invalid();
     }
+    cached_assets_ = nullptr;
 }
 
 Result<rhi::BindGroupHandle> SceneRenderer::get_or_create_bind_group(
@@ -601,6 +861,12 @@ Result<rhi::BindGroupHandle> SceneRenderer::get_or_create_bind_group(
     auto sampler_res = assets.default_sampler();
     if (!sampler_res) return std::unexpected(sampler_res.error());
 
+    const rhi::TextureHandle irr_t = has_ibl_textures() ? ibl_irradiance_tex_ : a_t->texture;
+    const rhi::TextureHandle pref_t = has_ibl_textures() ? ibl_prefilter_tex_ : a_t->texture;
+    const rhi::TextureHandle lut_t = has_ibl_textures() ? ibl_brdf_lut_tex_ : a_t->texture;
+    const rhi::SamplerHandle ismp = (has_ibl_textures() && ibl_sampler_.is_valid()) ? ibl_sampler_ : *sampler_res;
+    const rhi::SamplerHandle bsmp = (has_ibl_textures() && ibl_brdf_sampler_.is_valid()) ? ibl_brdf_sampler_ : *sampler_res;
+
     auto bg_res = device.create_bind_group({
         .bindings = {
             {0, rhi::BindingType::UniformBuffer, scene_ubo_, 0, sizeof(SceneUniformData)},
@@ -609,6 +875,9 @@ Result<rhi::BindGroupHandle> SceneRenderer::get_or_create_bind_group(
             {3, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, n_t->texture, *sampler_res},
             {4, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, m_t->texture, *sampler_res},
             {5, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, e_t->texture, *sampler_res},
+            {6, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, irr_t, ismp},
+            {7, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, pref_t, ismp},
+            {8, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, lut_t, bsmp},
         },
         .debug_name = "engine_pbr_material_bg",
     });
@@ -688,24 +957,29 @@ Result<RenderStats> SceneRenderer::render_scene(
                            : 16.0f / 9.0f;
 
     const bool use_hdr = config_.post_process.enable_hdr && has_hdr_pipelines();
+    const bool use_ssao_fxaa = use_hdr && has_ssao_fxaa_pipelines();
     if (use_hdr && scene_size.x > 0 && scene_size.y > 0) {
         if (auto st = ensure_hdr_targets(device, assets, scene_size.x, scene_size.y); !st) {
             return std::unexpected(st.error());
         }
     }
 
-    // 1. 解析相机矩阵与方向光阴影矩阵
+    // 1. 解析相机矩阵与 3 级联 PSSM CSM 阴影矩阵
     math::Vec3 camera_pos{0.0f, 1.8f, 5.5f};
     math::Mat4 view = math::Mat4::look_at_rh(camera_pos, math::Vec3::zero(), math::Vec3::up());
     math::Mat4 proj_cull = math::Mat4::identity();
     math::Mat4 proj_draw = math::Mat4::identity();
     bool flip_y_for_vulkan = true;
+    f32 cam_fov_deg = 55.0f;
+    f32 cam_near = 0.1f;
 
     if (camera_override_.active) {
         camera_pos = camera_override_.position;
         view = camera_override_.view;
         proj_cull = camera_override_.proj_cull;
         proj_draw = camera_override_.proj_draw;
+        cam_fov_deg = camera_override_.fov_y_deg;
+        cam_near = camera_override_.near_plane;
     } else {
         CameraComponent active_cam{};
         if (const auto cam_entity = scene.find_primary_camera()) {
@@ -718,6 +992,8 @@ Result<RenderStats> SceneRenderer::render_scene(
             }
         }
         flip_y_for_vulkan = active_cam.flip_y_for_vulkan;
+        cam_fov_deg = active_cam.fov_y_deg;
+        cam_near = active_cam.near_plane;
         proj_cull = active_cam.projection_matrix(aspect, false);
         proj_draw = active_cam.projection_matrix(aspect, true);
     }
@@ -728,17 +1004,13 @@ Result<RenderStats> SceneRenderer::render_scene(
     const math::Vec3 cam_up{view.cols[0].y, view.cols[1].y, view.cols[2].y};
 
     const math::Vec3 light_world = math::normalize_safe(config_.light_direction, math::Vec3::up());
-    const f32 ortho_ext = std::max(config_.shadow_ortho_extent, 2.0f);
-    const math::Mat4 light_view = math::Mat4::look_at_rh(
-        light_world * 12.0f, math::Vec3::zero(), math::Vec3::up());
-    math::Mat4 light_proj = math::Mat4::ortho_rh_zo(
-        -ortho_ext, ortho_ext, -ortho_ext, ortho_ext, 0.5f, 32.0f);
-    if (flip_y_for_vulkan) {
-        light_proj[1].y = -light_proj[1].y;
-    }
-    const math::Mat4 light_vp = light_proj * light_view;
+    const u32 shadow_size = std::max<u32>(config_.shadow_map_size, 64u);
+    const u32 atlas_w = shadow_size * static_cast<u32>(kMaxShadowCascades);
+    const auto cascades = compute_csm_cascades(
+        view, math::to_radians(cam_fov_deg), aspect, cam_near,
+        std::max(config_.shadow_max_distance, 12.0f), light_world, shadow_size, flip_y_for_vulkan);
 
-    // 2. 收集点光源并上传场景 UBO
+    // 2. 收集点光源并上传场景 UBO & SSAO UBO
     std::array<GpuPointLight, kMaxPointLights> gpu_lights{};
     u32 light_count = 0;
     scene.world().view<TransformComponent, PointLightComponent>().each(
@@ -756,13 +1028,19 @@ Result<RenderStats> SceneRenderer::render_scene(
 
     const bool shadows_active =
         config_.enable_shadows && shadow_texture_.is_valid() && shadow_pipeline_.is_valid();
-    const u32 shadow_size = std::max<u32>(config_.shadow_map_size, 64u);
-
     const auto& pp = config_.post_process;
+
     if (scene_ubo_.is_valid()) {
         const SceneUniformData ubo{
             .view_proj = vp_draw,
-            .light_view_proj = light_vp,
+            .view = view,
+            .light_view_proj = {cascades[0].light_view_proj, cascades[1].light_view_proj, cascades[2].light_view_proj},
+            .cascade_splits = {
+                cascades[0].split_depth,
+                cascades[1].split_depth,
+                cascades[2].split_depth,
+                pp.visualize_csm_cascades ? 1.0f : 0.0f,
+            },
             .dir_light_dir_intensity = {light_world.x, light_world.y, light_world.z, config_.dir_light_intensity},
             .dir_light_color_ambient = {
                 config_.dir_light_color.r,
@@ -773,11 +1051,16 @@ Result<RenderStats> SceneRenderer::render_scene(
             .camera_pos_light_count = {camera_pos.x, camera_pos.y, camera_pos.z, static_cast<f32>(light_count)},
             .shadow_params = {
                 config_.shadow_bias,
-                1.0f / static_cast<f32>(shadow_size),
+                1.0f / static_cast<f32>(atlas_w),
                 shadows_active ? 1.0f : 0.0f,
-                0.0f,
+                1.0f / static_cast<f32>(shadow_size),
             },
-            .env_params = {use_hdr ? 1.0f : 0.0f, pp.env_intensity, pp.exposure, 0.0f},
+            .env_params = {
+                use_hdr ? 1.0f : 0.0f,
+                pp.env_intensity,
+                pp.exposure,
+                has_ibl_textures() ? 1.0f : 0.0f,
+            },
             .sky_zenith = pp.sky_zenith.to_vec4(),
             .sky_horizon = pp.sky_horizon.to_vec4(),
             .sky_ground = pp.sky_ground.to_vec4(),
@@ -788,18 +1071,29 @@ Result<RenderStats> SceneRenderer::render_scene(
         }
     }
 
+    if (use_ssao_fxaa && ssao_ubo_.is_valid()) {
+        const SsaoUniformData ssao_ubo{
+            .proj = proj_draw,
+            .inv_proj = proj_draw.inverse().value_or(math::Mat4::identity()),
+            .params = {pp.ssao_radius, pp.ssao_bias, pp.ssao_intensity, pp.enable_ssao ? 1.0f : 0.0f},
+            .screen_size = {
+                static_cast<f32>(bloom_size_.x),
+                static_cast<f32>(bloom_size_.y),
+                1.0f / static_cast<f32>(std::max<u32>(bloom_size_.x, 1u)),
+                1.0f / static_cast<f32>(std::max<u32>(bloom_size_.y, 1u)),
+            },
+        };
+        (void)device.write_buffer(ssao_ubo_, std::as_bytes(std::span{&ssao_ubo, 1}), 0);
+    }
+
     // 3. 收集网格、骨骼蒙皮物体与 3D 粒子
     std::vector<DrawItem> shadow_list;
     std::vector<DrawItem> draw_list;
     scene.world().view<TransformComponent, MeshRendererComponent>().each(
         [&](ecs::Entity e, TransformComponent& tf, MeshRendererComponent& mr) {
-            if (!mr.visible || !mr.mesh.is_valid()) {
-                return;
-            }
+            if (!mr.visible || !mr.mesh.is_valid()) return;
             const GpuMesh* gpu_mesh = assets.get_mesh(mr.mesh);
-            if (!gpu_mesh || gpu_mesh->index_count == 0) {
-                return;
-            }
+            if (!gpu_mesh || gpu_mesh->index_count == 0) return;
             ++stats.total_renderables;
 
             const math::Color combined_color{
@@ -863,13 +1157,11 @@ Result<RenderStats> SceneRenderer::render_scene(
     stats.visible_draw_calls = static_cast<u32>(draw_list.size());
     stats.skinned_draw_calls = static_cast<u32>(skinned_list.size());
     stats.particle_count = particle_renderer_.particle_count();
-    stats.shadow_draw_calls = shadows_active ? static_cast<u32>(shadow_list.size()) : 0u;
-    for (const auto& item : draw_list) {
-        stats.triangle_count += item.mesh->index_count / 3u;
-    }
-    for (const auto& sk : skinned_list) {
-        stats.triangle_count += sk.anim->gpu_mesh.index_count / 3u;
-    }
+    stats.shadow_draw_calls = shadows_active
+                                  ? static_cast<u32>(shadow_list.size() * kMaxShadowCascades)
+                                  : 0u;
+    for (const auto& item : draw_list) stats.triangle_count += item.mesh->index_count / 3u;
+    for (const auto& sk : skinned_list) stats.triangle_count += sk.anim->gpu_mesh.index_count / 3u;
     stats.debug_line_count = static_cast<u32>(debug_draw_.line_count());
     stats.sprite_count = renderer2d_.stats().sprite_count;
     stats.sprite_batch_count = renderer2d_.stats().batch_count;
@@ -886,11 +1178,12 @@ Result<RenderStats> SceneRenderer::render_scene(
     const auto rg_color = graph.create_resource("scene_color");
     const auto rg_backbuffer = graph.create_resource("backbuffer");
 
+    // 3 级联 PSSM CSM 阴影图集 Pass
     graph.add_pass("shadow_map", {}, {rg_shadow}, [&](const rhi::RenderPassContext& ctx) {
         if (!ctx.cmd || !shadows_active) return;
         ctx.cmd->transition_texture(shadow_texture_, rhi::TextureLayout::DepthStencilAttachment);
         rhi::RenderingDesc spass{};
-        spass.render_area = {0, 0, shadow_size, shadow_size};
+        spass.render_area = {0, 0, atlas_w, shadow_size};
         spass.depth_attachment = rhi::DepthAttachment{
             .texture = shadow_texture_,
             .load_op = rhi::LoadOp::Clear,
@@ -899,15 +1192,22 @@ Result<RenderStats> SceneRenderer::render_scene(
             .clear_stencil = 0,
         };
         ctx.cmd->begin_rendering(spass);
-        ctx.cmd->set_viewport({0.0f, 0.0f, static_cast<f32>(shadow_size), static_cast<f32>(shadow_size), 0.0f, 1.0f});
-        ctx.cmd->set_scissor({0, 0, shadow_size, shadow_size});
         ctx.cmd->bind_pipeline(shadow_pipeline_);
-        for (const auto& item : shadow_list) {
-            const ShadowPushConstants spc{.light_mvp = light_vp * item.model};
-            ctx.cmd->bind_vertex_buffer(0, item.mesh->vertex_buffer, 0);
-            ctx.cmd->bind_index_buffer(item.mesh->index_buffer, 0, false);
-            ctx.cmd->push_constants(shadow_pipeline_, std::as_bytes(std::span{&spc, 1}), 0);
-            ctx.cmd->draw_indexed(item.mesh->index_count);
+        for (usize c = 0; c < kMaxShadowCascades; ++c) {
+            const i32 ox = static_cast<i32>(c * shadow_size);
+            ctx.cmd->set_viewport({
+                static_cast<f32>(ox), 0.0f,
+                static_cast<f32>(shadow_size), static_cast<f32>(shadow_size),
+                0.0f, 1.0f,
+            });
+            ctx.cmd->set_scissor({ox, 0, shadow_size, shadow_size});
+            for (const auto& item : shadow_list) {
+                const ShadowPushConstants spc{.light_mvp = cascades[c].light_view_proj * item.model};
+                ctx.cmd->bind_vertex_buffer(0, item.mesh->vertex_buffer, 0);
+                ctx.cmd->bind_index_buffer(item.mesh->index_buffer, 0, false);
+                ctx.cmd->push_constants(shadow_pipeline_, std::as_bytes(std::span{&spc, 1}), 0);
+                ctx.cmd->draw_indexed(item.mesh->index_count);
+            }
         }
         ctx.cmd->end_rendering();
         ctx.cmd->transition_texture(shadow_texture_, rhi::TextureLayout::ShaderReadOnly);
@@ -925,8 +1225,8 @@ Result<RenderStats> SceneRenderer::render_scene(
             groups.push_back(*bg);
         }
 
-        // 先绘制程序化物理天空盒
-        if (pp.enable_skybox && skybox_pipeline_.is_valid()) {
+        // 绘制天空盒（支持等距柱状 HDR 全景图或程序化物理天空）
+        if (pp.enable_skybox && skybox_pipeline_.is_valid() && bg_skybox_.is_valid()) {
             const auto inv_vp = vp_draw.inverse();
             if (inv_vp) {
                 const SkyboxPushConstants spc{
@@ -934,9 +1234,13 @@ Result<RenderStats> SceneRenderer::render_scene(
                     .sun_dir_intensity = {light_world.x, light_world.y, light_world.z, config_.dir_light_intensity},
                     .sky_zenith = pp.sky_zenith.to_vec4(),
                     .sky_horizon = pp.sky_horizon.to_vec4(),
-                    .sky_ground = pp.sky_ground.to_vec4(),
+                    .sky_ground = {
+                        pp.sky_ground.r, pp.sky_ground.g, pp.sky_ground.b,
+                        (pp.use_hdr_skybox && has_ibl_textures()) ? 1.0f : 0.0f,
+                    },
                 };
                 c->bind_pipeline(skybox_pipeline_);
+                c->bind_group(skybox_pipeline_, 0, bg_skybox_);
                 c->push_constants(skybox_pipeline_, std::as_bytes(std::span{&spc, 1}), 0);
                 c->draw(3);
             }
@@ -990,7 +1294,7 @@ Result<RenderStats> SceneRenderer::render_scene(
             }
         }
 
-        // 绘制 3D 广告牌粒子（HDR 模式下直接叠加发光触发 Bloom）
+        // 绘制 3D 广告牌粒子
         if (particle_renderer_.has_pipeline() && particle_renderer_.particle_count() > 0) {
             particle_renderer_.flush(device, c, vp_draw);
         }
@@ -998,6 +1302,8 @@ Result<RenderStats> SceneRenderer::render_scene(
 
     if (use_hdr) {
         const auto rg_hdr = graph.create_resource("scene_hdr");
+        const auto rg_ssao_raw = graph.create_resource("ssao_raw");
+        const auto rg_ssao_out = graph.create_resource("ssao_blur");
         const auto rg_bloom_a = graph.create_resource("bloom_extract");
         const auto rg_bloom_b = graph.create_resource("bloom_blur_h");
         const auto rg_bloom_out = graph.create_resource("bloom_blur_v");
@@ -1027,6 +1333,69 @@ Result<RenderStats> SceneRenderer::render_scene(
             draw_scene_geometry(ctx.cmd, hdr_mesh_pipeline_);
             ctx.cmd->end_rendering();
             ctx.cmd->transition_texture(hdr_color_, rhi::TextureLayout::ShaderReadOnly);
+            ctx.cmd->transition_texture(hdr_depth_, rhi::TextureLayout::ShaderReadOnly);
+        });
+
+        graph.add_pass("ssao", {rg_hdr}, {rg_ssao_raw}, [&](const rhi::RenderPassContext& ctx) {
+            if (!ctx.cmd || (!use_offscreen && is_vulkan_headless)) return;
+            if (!use_ssao_fxaa || !pp.enable_ssao || !bg_ssao_.is_valid()) {
+                ctx.cmd->transition_texture(ssao_b_, rhi::TextureLayout::ColorAttachment);
+                rhi::RenderingDesc clr{};
+                clr.render_area = {0, 0, bloom_size_.x, bloom_size_.y};
+                clr.color_attachments.push_back({
+                    .texture = ssao_b_,
+                    .load_op = rhi::LoadOp::Clear,
+                    .store_op = rhi::StoreOp::Store,
+                    .clear_color = {1.0f, 1.0f, 1.0f, 1.0f},
+                });
+                ctx.cmd->begin_rendering(clr);
+                ctx.cmd->end_rendering();
+                ctx.cmd->transition_texture(ssao_b_, rhi::TextureLayout::ShaderReadOnly);
+                return;
+            }
+            ctx.cmd->transition_texture(ssao_a_, rhi::TextureLayout::ColorAttachment);
+            rhi::RenderingDesc pass{};
+            pass.render_area = {0, 0, bloom_size_.x, bloom_size_.y};
+            pass.color_attachments.push_back({
+                .texture = ssao_a_,
+                .load_op = rhi::LoadOp::DontCare,
+                .store_op = rhi::StoreOp::Store,
+            });
+            ctx.cmd->begin_rendering(pass);
+            ctx.cmd->set_viewport({0.0f, 0.0f, static_cast<f32>(bloom_size_.x), static_cast<f32>(bloom_size_.y), 0.0f, 1.0f});
+            ctx.cmd->set_scissor({0, 0, bloom_size_.x, bloom_size_.y});
+            ctx.cmd->bind_pipeline(ssao_pipeline_);
+            ctx.cmd->bind_group(ssao_pipeline_, 0, bg_ssao_);
+            ctx.cmd->draw(3);
+            ctx.cmd->end_rendering();
+            ctx.cmd->transition_texture(ssao_a_, rhi::TextureLayout::ShaderReadOnly);
+        });
+
+        graph.add_pass("ssao_blur", {rg_ssao_raw}, {rg_ssao_out}, [&](const rhi::RenderPassContext& ctx) {
+            if (!ctx.cmd || !use_ssao_fxaa || !pp.enable_ssao || !bg_ssao_blur_.is_valid() || (!use_offscreen && is_vulkan_headless)) return;
+            ctx.cmd->transition_texture(ssao_b_, rhi::TextureLayout::ColorAttachment);
+            rhi::RenderingDesc pass{};
+            pass.render_area = {0, 0, bloom_size_.x, bloom_size_.y};
+            pass.color_attachments.push_back({
+                .texture = ssao_b_,
+                .load_op = rhi::LoadOp::DontCare,
+                .store_op = rhi::StoreOp::Store,
+            });
+            ctx.cmd->begin_rendering(pass);
+            ctx.cmd->set_viewport({0.0f, 0.0f, static_cast<f32>(bloom_size_.x), static_cast<f32>(bloom_size_.y), 0.0f, 1.0f});
+            ctx.cmd->set_scissor({0, 0, bloom_size_.x, bloom_size_.y});
+            const math::Vec4 params{
+                1.0f / static_cast<f32>(bloom_size_.x),
+                1.0f / static_cast<f32>(bloom_size_.y),
+                240.0f,
+                0.0f,
+            };
+            ctx.cmd->bind_pipeline(ssao_blur_pipeline_);
+            ctx.cmd->bind_group(ssao_blur_pipeline_, 0, bg_ssao_blur_);
+            ctx.cmd->push_constants(ssao_blur_pipeline_, std::as_bytes(std::span{&params, 1}), 0);
+            ctx.cmd->draw(3);
+            ctx.cmd->end_rendering();
+            ctx.cmd->transition_texture(ssao_b_, rhi::TextureLayout::ShaderReadOnly);
         });
 
         graph.add_pass("bloom_extract", {rg_hdr}, {rg_bloom_a}, [&](const rhi::RenderPassContext& ctx) {
@@ -1096,40 +1465,116 @@ Result<RenderStats> SceneRenderer::render_scene(
             ctx.cmd->transition_texture(bloom_a_, rhi::TextureLayout::ShaderReadOnly);
         });
 
-        graph.add_pass("tonemap", {rg_hdr, rg_bloom_out}, {rg_color}, [&](const rhi::RenderPassContext& ctx) {
-            if (!ctx.cmd || !bg_tonemap_.is_valid() || (!use_offscreen && is_vulkan_headless)) return;
-            if (use_offscreen) {
-                ctx.cmd->transition_texture(offscreen_color_, rhi::TextureLayout::ColorAttachment);
-            }
-            rhi::RenderingDesc pass{};
-            pass.render_area = {0, 0, scene_size.x, scene_size.y};
-            pass.color_attachments.push_back({
-                .texture = use_offscreen ? offscreen_color_ : rhi::TextureHandle::invalid(),
-                .load_op = rhi::LoadOp::Clear,
-                .store_op = rhi::StoreOp::Store,
-                .clear_color = {0.0f, 0.0f, 0.0f, 1.0f},
+        if (use_ssao_fxaa) {
+            const auto rg_ldr = graph.create_resource("ldr_tonemap");
+            graph.add_pass("tonemap", {rg_hdr, rg_bloom_out, rg_ssao_out}, {rg_ldr}, [&](const rhi::RenderPassContext& ctx) {
+                if (!ctx.cmd || !bg_tonemap_.is_valid() || (!use_offscreen && is_vulkan_headless)) return;
+                ctx.cmd->transition_texture(ldr_color_, rhi::TextureLayout::ColorAttachment);
+                rhi::RenderingDesc pass{};
+                pass.render_area = {0, 0, scene_size.x, scene_size.y};
+                pass.color_attachments.push_back({
+                    .texture = ldr_color_,
+                    .load_op = rhi::LoadOp::DontCare,
+                    .store_op = rhi::StoreOp::Store,
+                });
+                ctx.cmd->begin_rendering(pass);
+                ctx.cmd->set_viewport({0.0f, 0.0f, static_cast<f32>(scene_size.x), static_cast<f32>(scene_size.y), 0.0f, 1.0f});
+                ctx.cmd->set_scissor({0, 0, scene_size.x, scene_size.y});
+                const std::array<math::Vec4, 2> params{
+                    math::Vec4{pp.exposure, pp.bloom_intensity, pp.enable_bloom ? 1.0f : 0.0f, pp.enable_ssao ? 1.0f : 0.0f},
+                    math::Vec4{pp.ssao_intensity, 0.0f, 0.0f, 0.0f},
+                };
+                ctx.cmd->bind_pipeline(tonemap_pipeline_);
+                ctx.cmd->bind_group(tonemap_pipeline_, 0, bg_tonemap_);
+                ctx.cmd->push_constants(tonemap_pipeline_, std::as_bytes(std::span{params}), 0);
+                ctx.cmd->draw(3);
+                ctx.cmd->end_rendering();
+                ctx.cmd->transition_texture(ldr_color_, rhi::TextureLayout::ShaderReadOnly);
             });
-            pass.depth_attachment = rhi::DepthAttachment{
-                .texture = use_offscreen ? hdr_depth_ : rhi::TextureHandle::invalid(),
-                .load_op = rhi::LoadOp::Load,
-                .store_op = rhi::StoreOp::DontCare,
-            };
-            ctx.cmd->begin_rendering(pass);
-            ctx.cmd->set_viewport({0.0f, 0.0f, static_cast<f32>(scene_size.x), static_cast<f32>(scene_size.y), 0.0f, 1.0f});
-            ctx.cmd->set_scissor({0, 0, scene_size.x, scene_size.y});
-            const math::Vec4 params{pp.exposure, pp.bloom_intensity, pp.enable_bloom ? 1.0f : 0.0f, 0.0f};
-            ctx.cmd->bind_pipeline(tonemap_pipeline_);
-            ctx.cmd->bind_group(tonemap_pipeline_, 0, bg_tonemap_);
-            ctx.cmd->push_constants(tonemap_pipeline_, std::as_bytes(std::span{&params, 1}), 0);
-            ctx.cmd->draw(3);
-            if (use_offscreen && debug_draw_.has_pipeline() && debug_draw_.line_count() > 0) {
-                debug_draw_.flush(device, ctx.cmd, vp_draw);
-            }
-            ctx.cmd->end_rendering();
-            if (use_offscreen) {
-                ctx.cmd->transition_texture(offscreen_color_, rhi::TextureLayout::ShaderReadOnly);
-            }
-        });
+
+            graph.add_pass("fxaa", {rg_ldr}, {rg_color}, [&](const rhi::RenderPassContext& ctx) {
+                if (!ctx.cmd || !bg_fxaa_.is_valid() || (!use_offscreen && is_vulkan_headless)) return;
+                if (use_offscreen) {
+                    ctx.cmd->transition_texture(offscreen_color_, rhi::TextureLayout::ColorAttachment);
+                    ctx.cmd->transition_texture(hdr_depth_, rhi::TextureLayout::DepthStencilAttachment);
+                }
+                rhi::RenderingDesc pass{};
+                pass.render_area = {0, 0, scene_size.x, scene_size.y};
+                pass.color_attachments.push_back({
+                    .texture = use_offscreen ? offscreen_color_ : rhi::TextureHandle::invalid(),
+                    .load_op = rhi::LoadOp::Clear,
+                    .store_op = rhi::StoreOp::Store,
+                    .clear_color = {0.0f, 0.0f, 0.0f, 1.0f},
+                });
+                pass.depth_attachment = rhi::DepthAttachment{
+                    .texture = use_offscreen ? hdr_depth_ : rhi::TextureHandle::invalid(),
+                    .load_op = rhi::LoadOp::Load,
+                    .store_op = rhi::StoreOp::DontCare,
+                };
+                ctx.cmd->begin_rendering(pass);
+                ctx.cmd->set_viewport({0.0f, 0.0f, static_cast<f32>(scene_size.x), static_cast<f32>(scene_size.y), 0.0f, 1.0f});
+                ctx.cmd->set_scissor({0, 0, scene_size.x, scene_size.y});
+                const std::array<math::Vec4, 2> params{
+                    math::Vec4{
+                        1.0f / static_cast<f32>(std::max<u32>(scene_size.x, 1u)),
+                        1.0f / static_cast<f32>(std::max<u32>(scene_size.y, 1u)),
+                        pp.enable_fxaa ? 1.0f : 0.0f,
+                        0.0f,
+                    },
+                    math::Vec4{pp.fxaa_contrast_threshold, pp.fxaa_relative_threshold, pp.fxaa_subpix_quality, 0.0f},
+                };
+                ctx.cmd->bind_pipeline(fxaa_pipeline_);
+                ctx.cmd->bind_group(fxaa_pipeline_, 0, bg_fxaa_);
+                ctx.cmd->push_constants(fxaa_pipeline_, std::as_bytes(std::span{params}), 0);
+                ctx.cmd->draw(3);
+                if (use_offscreen && debug_draw_.has_pipeline() && debug_draw_.line_count() > 0) {
+                    debug_draw_.flush(device, ctx.cmd, vp_draw);
+                }
+                ctx.cmd->end_rendering();
+                if (use_offscreen) {
+                    ctx.cmd->transition_texture(offscreen_color_, rhi::TextureLayout::ShaderReadOnly);
+                }
+            });
+        } else {
+            graph.add_pass("tonemap", {rg_hdr, rg_bloom_out, rg_ssao_out}, {rg_color}, [&](const rhi::RenderPassContext& ctx) {
+                if (!ctx.cmd || !bg_tonemap_.is_valid() || (!use_offscreen && is_vulkan_headless)) return;
+                if (use_offscreen) {
+                    ctx.cmd->transition_texture(offscreen_color_, rhi::TextureLayout::ColorAttachment);
+                    ctx.cmd->transition_texture(hdr_depth_, rhi::TextureLayout::DepthStencilAttachment);
+                }
+                rhi::RenderingDesc pass{};
+                pass.render_area = {0, 0, scene_size.x, scene_size.y};
+                pass.color_attachments.push_back({
+                    .texture = use_offscreen ? offscreen_color_ : rhi::TextureHandle::invalid(),
+                    .load_op = rhi::LoadOp::Clear,
+                    .store_op = rhi::StoreOp::Store,
+                    .clear_color = {0.0f, 0.0f, 0.0f, 1.0f},
+                });
+                pass.depth_attachment = rhi::DepthAttachment{
+                    .texture = use_offscreen ? hdr_depth_ : rhi::TextureHandle::invalid(),
+                    .load_op = rhi::LoadOp::Load,
+                    .store_op = rhi::StoreOp::DontCare,
+                };
+                ctx.cmd->begin_rendering(pass);
+                ctx.cmd->set_viewport({0.0f, 0.0f, static_cast<f32>(scene_size.x), static_cast<f32>(scene_size.y), 0.0f, 1.0f});
+                ctx.cmd->set_scissor({0, 0, scene_size.x, scene_size.y});
+                const std::array<math::Vec4, 2> params{
+                    math::Vec4{pp.exposure, pp.bloom_intensity, pp.enable_bloom ? 1.0f : 0.0f, 0.0f},
+                    math::Vec4{pp.ssao_intensity, 0.0f, 0.0f, 0.0f},
+                };
+                ctx.cmd->bind_pipeline(tonemap_pipeline_);
+                ctx.cmd->bind_group(tonemap_pipeline_, 0, bg_tonemap_);
+                ctx.cmd->push_constants(tonemap_pipeline_, std::as_bytes(std::span{params}), 0);
+                ctx.cmd->draw(3);
+                if (use_offscreen && debug_draw_.has_pipeline() && debug_draw_.line_count() > 0) {
+                    debug_draw_.flush(device, ctx.cmd, vp_draw);
+                }
+                ctx.cmd->end_rendering();
+                if (use_offscreen) {
+                    ctx.cmd->transition_texture(offscreen_color_, rhi::TextureLayout::ShaderReadOnly);
+                }
+            });
+        }
     } else {
         graph.add_pass("scene_main", {rg_shadow}, {rg_color}, [&](const rhi::RenderPassContext& ctx) {
             if (!ctx.cmd || !pipeline_.is_valid() || (!use_offscreen && is_vulkan_headless) || scene_size.x == 0 || scene_size.y == 0) {

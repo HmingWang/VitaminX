@@ -38,6 +38,7 @@ target_sources(vx_engine
                 src/components.cppm
                 src/assets.cppm
                 src/loaders.cppm
+                src/ibl.cppm
                 src/scene.cppm
                 src/debug_draw.cppm
                 src/renderer2d.cppm
@@ -55,6 +56,7 @@ target_sources(vx_engine
         src/components.cpp
         src/assets.cpp
         src/loaders.cpp
+        src/ibl.cpp
         src/scene.cpp
         src/debug_draw.cpp
         src/renderer2d.cpp

@@ -1,6 +1,7 @@
 #version 450
 
 const float PI = 3.14159265359;
+const float TWO_PI = 6.28318530718;
 
 struct PointLight {
     vec4 position_range;
@@ -9,12 +10,14 @@ struct PointLight {
 
 layout(set = 0, binding = 0) uniform SceneUBO {
     mat4 view_proj;
-    mat4 light_view_proj;
+    mat4 view;
+    mat4 light_view_proj[3];
+    vec4 cascade_splits;          // x=s0, y=s1, z=s2, w=debug_csm
     vec4 dir_light_dir_intensity;
     vec4 dir_light_color_ambient;
     vec4 camera_pos_light_count;
-    vec4 shadow_params;
-    vec4 env_params;   // x=hdr_output, y=env_intensity, z=exposure, w=reserved
+    vec4 shadow_params;           // x=bias, y=1/atlas_w, z=shadows_active, w=1/atlas_h
+    vec4 env_params;              // x=hdr_output, y=env_intensity, z=exposure, w=use_ibl_maps
     vec4 sky_zenith;
     vec4 sky_horizon;
     vec4 sky_ground;
@@ -26,6 +29,9 @@ layout(set = 0, binding = 2) uniform sampler2D u_shadow_map;
 layout(set = 0, binding = 3) uniform sampler2D u_normal_map;
 layout(set = 0, binding = 4) uniform sampler2D u_mr_map;
 layout(set = 0, binding = 5) uniform sampler2D u_emissive_map;
+layout(set = 0, binding = 6) uniform sampler2D u_ibl_irradiance;
+layout(set = 0, binding = 7) uniform sampler2D u_ibl_prefilter;
+layout(set = 0, binding = 8) uniform sampler2D u_ibl_brdf_lut;
 
 layout(location = 0) in vec3 in_world_pos;
 layout(location = 1) in vec3 in_world_normal;
@@ -62,6 +68,26 @@ vec3 fresnel_schlick(float cos_theta, vec3 F0) {
 
 vec3 fresnel_schlick_roughness(float cos_theta, vec3 F0, float roughness) {
     return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
+}
+
+vec2 dir_to_equirect_uv(vec3 dir) {
+    vec3 n = normalize(dir);
+    float u = atan(n.x, -n.z) / TWO_PI + 0.5;
+    float v = acos(clamp(n.y, -1.0, 1.0)) / PI;
+    return vec2(u, v);
+}
+
+vec3 sample_prefiltered_ibl(vec3 R, float roughness) {
+    const float bands = 4.0;
+    vec2 base_uv = dir_to_equirect_uv(R);
+    float v_clamped = clamp(base_uv.y, 0.01, 0.99);
+    float f_band = clamp(roughness, 0.0, 1.0) * (bands - 1.0);
+    float b0 = floor(f_band);
+    float b1 = min(b0 + 1.0, bands - 1.0);
+    float t = f_band - b0;
+    vec2 uv0 = vec2(base_uv.x, (b0 + v_clamped) / bands);
+    vec2 uv1 = vec2(base_uv.x, (b1 + v_clamped) / bands);
+    return mix(texture(u_ibl_prefilter, uv0).rgb, texture(u_ibl_prefilter, uv1).rgb, t);
 }
 
 vec3 sample_sky_ibl(vec3 dir, vec3 sun_dir) {
@@ -109,22 +135,38 @@ vec3 eval_brdf(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float metalli
     return (kD * albedo / PI + specular) * radiance * NdotL;
 }
 
-// 3x3 PCF 软阴影采样
-float compute_shadow(vec4 light_clip_pos, vec3 N, vec3 L) {
+// 3 级联 PSSM CSM + 3x3 PCF 软阴影图集采样
+float compute_csm_shadow(vec3 world_pos, vec3 N, vec3 L, out int out_cascade) {
+    float view_z = -(u_scene.view * vec4(world_pos, 1.0)).z;
+    int c = 2;
+    if (view_z <= u_scene.cascade_splits.x) {
+        c = 0;
+    } else if (view_z <= u_scene.cascade_splits.y) {
+        c = 1;
+    }
+    out_cascade = c;
+
     if (u_scene.shadow_params.z < 0.5) {
         return 1.0;
     }
-    vec3 proj = light_clip_pos.xyz / max(light_clip_pos.w, 1e-6);
-    vec2 uv = proj.xy * 0.5 + 0.5;
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || proj.z < 0.0 || proj.z > 1.0) {
+    vec4 light_clip = u_scene.light_view_proj[c] * vec4(world_pos, 1.0);
+    vec3 proj = light_clip.xyz / max(light_clip.w, 1e-6);
+    vec2 tile_uv = proj.xy * 0.5 + 0.5;
+    if (tile_uv.x < 0.0 || tile_uv.x > 1.0 || tile_uv.y < 0.0 || tile_uv.y > 1.0 || proj.z < 0.0 || proj.z > 1.0) {
         return 1.0;
     }
-    float bias = max(u_scene.shadow_params.x * (1.0 - dot(N, L)), u_scene.shadow_params.x * 0.35);
-    float texel = u_scene.shadow_params.y;
+
+    vec2 texel = vec2(u_scene.shadow_params.y, u_scene.shadow_params.w);
+    float pad = texel.x * 4.5;
+    vec2 atlas_uv = vec2((clamp(tile_uv.x, pad, 1.0 - pad) + float(c)) / 3.0,
+                         clamp(tile_uv.y, texel.y * 1.5, 1.0 - texel.y * 1.5));
+
+    float base_bias = u_scene.shadow_params.x * (1.0 + 0.55 * float(c));
+    float bias = max(base_bias * (1.0 - dot(N, L)), base_bias * 0.35);
     float lit = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
-            float closest = texture(u_shadow_map, uv + vec2(x, y) * texel).r;
+            float closest = texture(u_shadow_map, atlas_uv + vec2(x, y) * texel).r;
             lit += (proj.z - bias <= closest) ? 1.0 : 0.0;
         }
     }
@@ -157,10 +199,11 @@ void main() {
     vec3 V = normalize(u_scene.camera_pos_light_count.xyz - in_world_pos);
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
 
-    // 方向光 + PCF 阴影
+    // 方向光 + 3 级联 CSM PCF 软阴影
     vec3 Ld = normalize(u_scene.dir_light_dir_intensity.xyz);
     vec3 dir_rad = u_scene.dir_light_color_ambient.rgb * u_scene.dir_light_dir_intensity.w;
-    float shadow = compute_shadow(in_light_clip_pos, geom_n, Ld);
+    int cascade_idx = 0;
+    float shadow = compute_csm_shadow(in_world_pos, geom_n, Ld, cascade_idx);
     vec3 Lo = eval_brdf(N, V, Ld, dir_rad, albedo, metallic, roughness, F0) * shadow;
 
     // 最多 4 盏距离衰减点光源
@@ -182,19 +225,38 @@ void main() {
         }
     }
 
-    // 简易天空半球 + 镜面反射 IBL 近似
+    // 真实 Split-Sum IBL（未启用时回退解析天空半球）
     float env_strength = max(u_scene.env_params.y, 0.0);
     vec3 R = reflect(-V, N);
     float NdotV = max(dot(N, V), 0.0);
     vec3 F_env = fresnel_schlick_roughness(NdotV, F0, roughness);
     vec3 kD_env = (vec3(1.0) - F_env) * (1.0 - metallic);
-    vec3 irradiance = sample_sky_ibl(N, Ld);
-    vec3 prefiltered = sample_sky_ibl(R, Ld);
-    float spec_fade = clamp(1.0 - roughness * 0.85, 0.12, 1.0);
-    vec3 ambient = (kD_env * albedo * (u_scene.dir_light_color_ambient.w + irradiance * env_strength * 0.35) +
-                    F_env * prefiltered * env_strength * spec_fade * 0.65) * ao;
+
+    vec3 ambient;
+    if (u_scene.env_params.w > 0.5) {
+        vec3 irradiance = texture(u_ibl_irradiance, dir_to_equirect_uv(N)).rgb;
+        vec3 prefiltered = sample_prefiltered_ibl(R, roughness);
+        vec2 brdf = texture(u_ibl_brdf_lut, vec2(NdotV, roughness)).rg;
+        vec3 diffuse = irradiance * albedo;
+        vec3 specular = prefiltered * (F_env * brdf.x + brdf.y);
+        ambient = (kD_env * diffuse * (0.45 * env_strength) + specular * env_strength +
+                   kD_env * albedo * u_scene.dir_light_color_ambient.w * 0.35) * ao;
+    } else {
+        vec3 irradiance = sample_sky_ibl(N, Ld);
+        vec3 prefiltered = sample_sky_ibl(R, Ld);
+        float spec_fade = clamp(1.0 - roughness * 0.85, 0.12, 1.0);
+        ambient = (kD_env * albedo * (u_scene.dir_light_color_ambient.w + irradiance * env_strength * 0.35) +
+                   F_env * prefiltered * env_strength * spec_fade * 0.65) * ao;
+    }
 
     vec3 color = ambient + Lo + emissive_col;
+    if (u_scene.cascade_splits.w > 0.5) {
+        vec3 tint = (cascade_idx == 0) ? vec3(0.2, 1.0, 0.3)
+                  : (cascade_idx == 1) ? vec3(1.0, 0.9, 0.2)
+                                       : vec3(1.0, 0.3, 0.2);
+        color = mix(color, color * tint * 1.4, 0.25);
+    }
+
     if (u_scene.env_params.x < 0.5) {
         color = aces_tonemap(color * max(u_scene.env_params.z, 0.1));
     }

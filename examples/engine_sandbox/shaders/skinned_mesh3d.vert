@@ -7,7 +7,9 @@ struct PointLight {
 
 layout(set = 0, binding = 0) uniform SceneUBO {
     mat4 view_proj;
-    mat4 light_view_proj;
+    mat4 view;
+    mat4 light_view_proj[3];
+    vec4 cascade_splits;
     vec4 dir_light_dir_intensity;
     vec4 dir_light_color_ambient;
     vec4 camera_pos_light_count;
@@ -19,7 +21,7 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     PointLight point_lights[4];
 } u_scene;
 
-layout(set = 0, binding = 6) uniform SkinUBO {
+layout(set = 0, binding = 9) uniform SkinUBO {
     mat4 joints[64];
 } u_skin;
 
@@ -59,7 +61,7 @@ void main() {
     out_world_normal = normalize(mat3(pc.model) * local_n);
     out_color = in_color * pc.base_color;
     out_uv = in_uv;
-    out_light_clip_pos = u_scene.light_view_proj * world_pos;
+    out_light_clip_pos = u_scene.light_view_proj[0] * world_pos;
     out_pbr_params = pc.pbr_params;
     out_extra_params = pc.extra_params;
 }

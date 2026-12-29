@@ -93,7 +93,7 @@ bool matches_asset_filter(std::string_view name, bool is_dir, AssetFilter filter
     case AssetFilter::Prefab: return lower.ends_with(".vxprefab.json");
     case AssetFilter::Scene: return lower.ends_with(".json") && !lower.ends_with(".vxprefab.json");
     case AssetFilter::Model: return lower.ends_with(".gltf") || lower.ends_with(".glb");
-    case AssetFilter::Texture: return lower.ends_with(".png") || lower.ends_with(".tga") || lower.ends_with(".bmp");
+    case AssetFilter::Texture: return lower.ends_with(".png") || lower.ends_with(".tga") || lower.ends_with(".bmp") || lower.ends_with(".hdr");
     case AssetFilter::Script: return lower.ends_with(".lua");
     case AssetFilter::Audio: return lower.ends_with(".wav");
     case AssetFilter::All: return true;
@@ -107,6 +107,7 @@ std::pair<std::string_view, vx::math::Color> asset_badge(std::string_view name, 
     if (lower.ends_with(".vxprefab.json")) return {"PREFAB", {0.36f, 0.88f, 0.64f, 1.0f}};
     if (lower.ends_with(".json")) return {"SCENE", {0.42f, 0.76f, 1.0f, 1.0f}};
     if (lower.ends_with(".gltf") || lower.ends_with(".glb")) return {"MODEL", {0.86f, 0.56f, 0.96f, 1.0f}};
+    if (lower.ends_with(".hdr")) return {"HDR", {1.0f, 0.78f, 0.24f, 1.0f}};
     if (lower.ends_with(".png") || lower.ends_with(".tga") || lower.ends_with(".bmp")) return {"TEX", {0.98f, 0.62f, 0.32f, 1.0f}};
     if (lower.ends_with(".lua")) return {"LUA", {0.44f, 0.84f, 0.98f, 1.0f}};
     if (lower.ends_with(".wav")) return {"AUDIO", {0.98f, 0.48f, 0.64f, 1.0f}};
@@ -198,6 +199,8 @@ protected:
                 .proj_cull = editor_cam_.projection_matrix(aspect, false),
                 .proj_draw = editor_cam_.projection_matrix(aspect, true),
                 .position = editor_cam_.position,
+                .fov_y_deg = editor_cam_.fov_y_deg,
+                .near_plane = editor_cam_.near_plane,
             });
         } else {
             renderer().clear_camera_override();
@@ -1194,6 +1197,10 @@ private:
                     const auto ev = file_extension_lower(*asset_path, ext);
                     if (ev == ".gltf" || ev == ".glb") {
                         spawn_gltf_from_vfs(*asset_path, vx::ecs::Entity::invalid(), compute_viewport_drop_position(uv, aspect));
+                    } else if (ev == ".hdr") {
+                        if (auto st = renderer().load_environment_hdr(device(), vfs(), *asset_path); !st) {
+                            vx::log::error("[Editor] 加载 HDR 环境图失败: {}", st.error().format());
+                        }
                     } else if (ev == ".json") {
                         stop_play_mode();
                         load_scene(*asset_path);
@@ -1282,14 +1289,52 @@ private:
     }
 
     void draw_environment_panel(vx::ui::UiContext& ui_ctx) {
-        if (!ui_ctx.begin_window(kWinEnvironment, {640.0f, 60.0f}, {300.0f, 360.0f}, &show_environment_)) return;
+        if (!ui_ctx.begin_window(kWinEnvironment, {640.0f, 60.0f}, {320.0f, 480.0f}, &show_environment_)) return;
         auto& cfg = renderer().mutable_config();
         auto& pp = renderer().post_process();
 
-        if (ui_ctx.collapsing_header("HDR 与色调映射", true)) {
+        if (ui_ctx.collapsing_header("HDR 与真实 IBL", true)) {
             ui_ctx.toggle_switch("启用 HDR 管线", pp.enable_hdr);
             ui_ctx.slider_float("曝光度", pp.exposure, 0.2f, 3.0f);
-            ui_ctx.slider_float("环境反射 (IBL)", pp.env_intensity, 0.0f, 2.0f);
+            ui_ctx.slider_float("IBL 环境强度", pp.env_intensity, 0.0f, 2.0f);
+            const std::string_view hdr_src = renderer().active_hdr_path();
+            ui_ctx.label(std::format("当前环境: {}", hdr_src.empty() ? "程序化天空 IBL" : hdr_src),
+                         {0.62f, 0.78f, 0.92f, 1.0f});
+            if (ui_ctx.begin_drag_drop_target()) {
+                if (auto path = ui_ctx.accept_drag_drop_payload_string(vx::engine::kAssetDragDropPayload)) {
+                    if (to_lower_copy(*path).ends_with(".hdr")) {
+                        if (auto st = renderer().load_environment_hdr(device(), vfs(), *path); !st) {
+                            vx::log::error("[Editor] 加载 HDR 环境图失败: {}", st.error().format());
+                        }
+                    }
+                }
+                ui_ctx.end_drag_drop_target();
+            }
+            if (ui_ctx.button("加载示例 HDR")) {
+                constexpr std::string_view kDemoHdr = "/workspace/examples/editor/assets/studio_sunset.hdr";
+                if (auto st = renderer().load_environment_hdr(device(), vfs(), kDemoHdr); !st) {
+                    vx::log::error("[Editor] 加载示例 HDR 失败: {}", st.error().format());
+                }
+            }
+            ui_ctx.same_line();
+            if (ui_ctx.button("重烘焙程序化天空")) {
+                pp.use_hdr_skybox = false;
+                (void)renderer().rebuild_procedural_ibl(device());
+            }
+        }
+        if (ui_ctx.collapsing_header("CSM 级联阴影", true)) {
+            ui_ctx.toggle_switch("启用 3 级联阴影", cfg.enable_shadows);
+            ui_ctx.slider_float("最大阴影距离", cfg.shadow_max_distance, 15.0f, 120.0f);
+            ui_ctx.toggle_switch("级联调试着色 (绿/黄/红)", pp.visualize_csm_cascades);
+        }
+        if (ui_ctx.collapsing_header("SSAO 与 FXAA 抗锯齿", true)) {
+            ui_ctx.toggle_switch("启用 SSAO 环境光遮蔽", pp.enable_ssao);
+            ui_ctx.slider_float("SSAO 半径", pp.ssao_radius, 0.15f, 2.0f);
+            ui_ctx.slider_float("SSAO 偏移", pp.ssao_bias, 0.005f, 0.12f);
+            ui_ctx.slider_float("SSAO 强度", pp.ssao_intensity, 0.2f, 3.0f);
+            ui_ctx.separator();
+            ui_ctx.toggle_switch("启用 FXAA 3.11 抗锯齿", pp.enable_fxaa);
+            ui_ctx.slider_float("亚像素平滑", pp.fxaa_subpix_quality, 0.0f, 1.0f);
         }
         if (ui_ctx.collapsing_header("Bloom 辉光", true)) {
             ui_ctx.toggle_switch("启用 Bloom", pp.enable_bloom);
@@ -1298,6 +1343,7 @@ private:
         }
         if (ui_ctx.collapsing_header("天空盒与太阳光", true)) {
             ui_ctx.toggle_switch("显示天空盒", pp.enable_skybox);
+            ui_ctx.toggle_switch("使用 HDR 全景背景", pp.use_hdr_skybox);
             ui_ctx.drag_float3("太阳方向", cfg.light_direction, 0.02f, -1.0f, 1.0f);
             ui_ctx.slider_float("太阳强度", cfg.dir_light_intensity, 0.0f, 8.0f);
             ui_ctx.color_edit3("天顶颜色", pp.sky_zenith);
@@ -1503,6 +1549,10 @@ private:
                             load_scene(full);
                         } else if (ev == ".gltf" || ev == ".glb") {
                             spawn_gltf_from_vfs(full);
+                        } else if (ev == ".hdr") {
+                            if (auto hdr_st = renderer().load_environment_hdr(device(), vfs(), full); !hdr_st) {
+                                vx::log::error("[Editor] 加载 HDR 环境图失败: {}", hdr_st.error().format());
+                            }
                         } else if (ev == ".wav") {
                             audition_audio_from_vfs(full);
                         } else if ((ev == ".lua" || ev == ".png" || ev == ".tga" || ev == ".bmp") && is_selected_valid()) {
@@ -1606,7 +1656,10 @@ int main(int argc, char** argv) {
         cfg.renderer.fullscreen_vertex_shader_path = "/shaders/fullscreen.vert.spv";
         cfg.renderer.post_bright_fragment_shader_path = "/shaders/post_bright.frag.spv";
         cfg.renderer.post_blur_fragment_shader_path = "/shaders/post_blur.frag.spv";
+        cfg.renderer.post_ssao_fragment_shader_path = "/shaders/post_ssao.frag.spv";
+        cfg.renderer.post_ssao_blur_fragment_shader_path = "/shaders/post_ssao_blur.frag.spv";
         cfg.renderer.post_tonemap_fragment_shader_path = "/shaders/post_tonemap.frag.spv";
+        cfg.renderer.post_fxaa_fragment_shader_path = "/shaders/post_fxaa.frag.spv";
         cfg.renderer.particle_vertex_shader_path = "/shaders/particle.vert.spv";
         cfg.renderer.particle_fragment_shader_path = "/shaders/particle.frag.spv";
     }

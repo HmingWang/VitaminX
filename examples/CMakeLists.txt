@@ -89,7 +89,10 @@ if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
         skybox.frag
         post_bright.frag
         post_blur.frag
+        post_ssao.frag
+        post_ssao_blur.frag
         post_tonemap.frag
+        post_fxaa.frag
         particle.vert
         particle.frag
     )

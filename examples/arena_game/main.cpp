@@ -642,7 +642,10 @@ int main(int argc, char** argv) {
         cfg.renderer.fullscreen_vertex_shader_path = "/shaders/fullscreen.vert.spv";
         cfg.renderer.post_bright_fragment_shader_path = "/shaders/post_bright.frag.spv";
         cfg.renderer.post_blur_fragment_shader_path = "/shaders/post_blur.frag.spv";
+        cfg.renderer.post_ssao_fragment_shader_path = "/shaders/post_ssao.frag.spv";
+        cfg.renderer.post_ssao_blur_fragment_shader_path = "/shaders/post_ssao_blur.frag.spv";
         cfg.renderer.post_tonemap_fragment_shader_path = "/shaders/post_tonemap.frag.spv";
+        cfg.renderer.post_fxaa_fragment_shader_path = "/shaders/post_fxaa.frag.spv";
         cfg.renderer.particle_vertex_shader_path = "/shaders/particle.vert.spv";
         cfg.renderer.particle_fragment_shader_path = "/shaders/particle.frag.spv";
     }

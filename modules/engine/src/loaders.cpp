@@ -1249,4 +1249,223 @@ Result<std::vector<byte>> encode_png(const ImageData& image) {
     return out;
 }
 
+namespace {
+
+u16 float_to_half_bits(f32 value) noexcept {
+    if (!std::isfinite(value)) {
+        value = (value > 0.0f) ? 65000.0f : 0.0f;
+    }
+    value = std::clamp(value, -65000.0f, 65000.0f);
+    const u32 bits = std::bit_cast<u32>(value);
+    const u32 sign = (bits >> 16) & 0x8000u;
+    const i32 exp = static_cast<i32>((bits >> 23) & 0xFFu) - 127 + 15;
+    u32 mant = bits & 0x007FFFFFu;
+
+    if (exp <= 0) {
+        if (exp < -10) {
+            return static_cast<u16>(sign);
+        }
+        mant = (mant | 0x00800000u) >> static_cast<u32>(1 - exp);
+        return static_cast<u16>(sign | ((mant + 0x00001000u) >> 13));
+    }
+    if (exp >= 31) {
+        return static_cast<u16>(sign | 0x7BFFu);
+    }
+    return static_cast<u16>(sign | (static_cast<u32>(exp) << 10) | ((mant + 0x00001000u) >> 13));
+}
+
+void rgbe_to_rgb(u8 r, u8 g, u8 b, u8 e, f32& out_r, f32& out_g, f32& out_b) noexcept {
+    if (e == 0) {
+        out_r = out_g = out_b = 0.0f;
+        return;
+    }
+    const f32 scale = std::ldexp(1.0f, static_cast<int>(e) - (128 + 8));
+    out_r = static_cast<f32>(r) * scale;
+    out_g = static_cast<f32>(g) * scale;
+    out_b = static_cast<f32>(b) * scale;
+}
+
+void rgb_to_rgbe(f32 r, f32 g, f32 b, u8 out[4]) noexcept {
+    r = std::max(0.0f, std::isfinite(r) ? r : 0.0f);
+    g = std::max(0.0f, std::isfinite(g) ? g : 0.0f);
+    b = std::max(0.0f, std::isfinite(b) ? b : 0.0f);
+    const f32 v = std::max({r, g, b});
+    if (v < 1e-32f) {
+        out[0] = out[1] = out[2] = out[3] = 0;
+        return;
+    }
+    int exp = 0;
+    const f32 scale = std::frexp(v, &exp) * 256.0f / v;
+    out[0] = static_cast<u8>(std::clamp(r * scale, 0.0f, 255.0f));
+    out[1] = static_cast<u8>(std::clamp(g * scale, 0.0f, 255.0f));
+    out[2] = static_cast<u8>(std::clamp(b * scale, 0.0f, 255.0f));
+    out[3] = static_cast<u8>(std::clamp(exp + 128, 0, 255));
+}
+
+bool read_hdr_line(const u8* data, usize size, usize& pos, std::string& out_line) {
+    out_line.clear();
+    if (pos >= size) return false;
+    while (pos < size) {
+        const char ch = static_cast<char>(data[pos++]);
+        if (ch == '\n') return true;
+        if (ch != '\r') out_line.push_back(ch);
+    }
+    return !out_line.empty();
+}
+
+} // namespace
+
+Result<HdrImageData> decode_hdr(std::span<const byte> bytes) {
+    if (bytes.size() < 16) {
+        return err(ErrorCode::InvalidArgument, "HDR 数据过短");
+    }
+    const auto* raw = reinterpret_cast<const u8*>(bytes.data());
+    const usize size = bytes.size();
+    usize pos = 0;
+
+    std::string line;
+    if (!read_hdr_line(raw, size, pos, line) ||
+        (!line.starts_with("#?RADIANCE") && !line.starts_with("#?RGBE"))) {
+        return err(ErrorCode::InvalidArgument, "无效的 Radiance HDR 文件签名");
+    }
+
+    bool format_ok = false;
+    while (read_hdr_line(raw, size, pos, line)) {
+        if (line.empty()) break;
+        if (line.starts_with("FORMAT=")) {
+            format_ok = (line.find("32-bit_rle_rgbe") != std::string::npos);
+        }
+    }
+    (void)format_ok;
+
+    if (!read_hdr_line(raw, size, pos, line)) {
+        return err(ErrorCode::InvalidArgument, "HDR 缺少分辨率声明行");
+    }
+
+    // 解析 "-Y <H> +X <W>" 或其他常见方向
+    i64 height = 0;
+    i64 width = 0;
+    std::istringstream iss{line};
+    std::string t0, t2;
+    iss >> t0 >> height >> t2 >> width;
+    if (width <= 0 || height <= 0 || width > 8192 || height > 8192) {
+        return err(ErrorCode::InvalidArgument, std::format("无效的 HDR 分辨率: {}", line));
+    }
+
+    const u32 w = static_cast<u32>(width);
+    const u32 h = static_cast<u32>(height);
+    HdrImageData out{};
+    out.width = w;
+    out.height = h;
+    out.rgba32f.resize(static_cast<usize>(w) * static_cast<usize>(h) * 4u, 1.0f);
+
+    std::vector<u8> scanline(static_cast<usize>(w) * 4u, 0);
+    for (u32 y = 0; y < h; ++y) {
+        if (pos + 4 > size) {
+            return err(ErrorCode::InvalidArgument, "HDR 扫描线数据截断");
+        }
+        const u8 b0 = raw[pos];
+        const u8 b1 = raw[pos + 1];
+        const u8 b2 = raw[pos + 2];
+        const u8 b3 = raw[pos + 3];
+
+        const bool is_new_rle = (b0 == 2 && b1 == 2 && (b2 & 0x80u) == 0 && w >= 8 && w <= 0x7FFFu &&
+                                 ((static_cast<u32>(b2) << 8) | static_cast<u32>(b3)) == w);
+        if (is_new_rle) {
+            pos += 4;
+            for (u32 ch = 0; ch < 4; ++ch) {
+                u32 x = 0;
+                while (x < w) {
+                    if (pos >= size) {
+                        return err(ErrorCode::InvalidArgument, "HDR RLE 流提前结束");
+                    }
+                    const u8 count = raw[pos++];
+                    if (count > 128) {
+                        if (pos >= size) return err(ErrorCode::InvalidArgument, "HDR RLE 重复值缺失");
+                        const u32 run = static_cast<u32>(count - 128);
+                        const u8 val = raw[pos++];
+                        if (x + run > w) return err(ErrorCode::InvalidArgument, "HDR RLE 重复计数越界");
+                        for (u32 k = 0; k < run; ++k) {
+                            scanline[static_cast<usize>(x + k) * 4u + ch] = val;
+                        }
+                        x += run;
+                    } else {
+                        const u32 run = static_cast<u32>(count);
+                        if (run == 0 || x + run > w || pos + run > size) {
+                            return err(ErrorCode::InvalidArgument, "HDR RLE 字面量计数越界");
+                        }
+                        for (u32 k = 0; k < run; ++k) {
+                            scanline[static_cast<usize>(x + k) * 4u + ch] = raw[pos++];
+                        }
+                        x += run;
+                    }
+                }
+            }
+        } else {
+            const usize need = static_cast<usize>(w) * 4u;
+            if (pos + need > size) {
+                return err(ErrorCode::InvalidArgument, "HDR 未压缩扫描线数据截断");
+            }
+            std::memcpy(scanline.data(), raw + pos, need);
+            pos += need;
+        }
+
+        const usize row_base = static_cast<usize>(y) * static_cast<usize>(w) * 4u;
+        for (u32 x = 0; x < w; ++x) {
+            f32 r = 0.0f, g = 0.0f, b = 0.0f;
+            rgbe_to_rgb(
+                scanline[static_cast<usize>(x) * 4u + 0u],
+                scanline[static_cast<usize>(x) * 4u + 1u],
+                scanline[static_cast<usize>(x) * 4u + 2u],
+                scanline[static_cast<usize>(x) * 4u + 3u],
+                r, g, b);
+            out.rgba32f[row_base + static_cast<usize>(x) * 4u + 0u] = r;
+            out.rgba32f[row_base + static_cast<usize>(x) * 4u + 1u] = g;
+            out.rgba32f[row_base + static_cast<usize>(x) * 4u + 2u] = b;
+            out.rgba32f[row_base + static_cast<usize>(x) * 4u + 3u] = 1.0f;
+        }
+    }
+    return out;
+}
+
+Result<std::vector<byte>> encode_hdr(const HdrImageData& image) {
+    if (!image.is_valid()) {
+        return err(ErrorCode::InvalidArgument, "无效的 HdrImageData，无法编码为 .hdr");
+    }
+    std::string header = std::format(
+        "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {} +X {}\n",
+        image.height, image.width);
+
+    const usize pixel_count = static_cast<usize>(image.width) * static_cast<usize>(image.height);
+    std::vector<byte> out;
+    out.reserve(header.size() + pixel_count * 4u);
+    for (char ch : header) {
+        out.push_back(static_cast<byte>(static_cast<u8>(ch)));
+    }
+    for (usize i = 0; i < pixel_count; ++i) {
+        u8 rgbe[4]{};
+        rgb_to_rgbe(
+            image.rgba32f[i * 4u + 0u],
+            image.rgba32f[i * 4u + 1u],
+            image.rgba32f[i * 4u + 2u],
+            rgbe);
+        for (u8 b : rgbe) {
+            out.push_back(static_cast<byte>(b));
+        }
+    }
+    return out;
+}
+
+std::vector<u16> pack_hdr_to_rgba16f(const HdrImageData& image) {
+    if (!image.is_valid()) {
+        return {};
+    }
+    std::vector<u16> out;
+    out.resize(image.rgba32f.size());
+    for (usize i = 0; i < image.rgba32f.size(); ++i) {
+        out[i] = float_to_half_bits(image.rgba32f[i]);
+    }
+    return out;
+}
+
 } // namespace vx::engine

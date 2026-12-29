@@ -1,22 +1,23 @@
 // ============================================================================
-// 模块分区：vx.engine:renderer（HDR PBR 场景渲染器、后处理、天空盒、蒙皮与粒子）
+// 模块分区：vx.engine:renderer（HDR PBR 场景渲染器：IBL / CSM / SSAO / FXAA）
 // 功能：通过多 Pass RenderGraph 编排完整现代 3D 渲染管线：
-//       1) shadow_map     — 离屏 D32_Float 方向光阴影贴图（3x3 PCF 软阴影）；
-//       2) scene_hdr      — R16G16B16A16_Float HDR 场景（程序化天空盒 + 多贴图 PBR
-//                           + IBL 近似 + 64 骨骼蒙皮 + 叠加发光 3D 粒子）；
-//       3) bloom_*        — 半分辨率软阈值亮度提取 + 9-tap 可分离高斯模糊；
-//       4) tonemap        — 曝光 + ACES Filmic 色调映射输出至离屏视口或交换链；
-//       5) overlay        — 叠加 DebugDraw 线框、Renderer2D 与 Dear ImGui UI。
-//       未配置后处理着色器时自动回退至传统前向 scene_main 路径。
+//       1) shadow_map     — 3 级联 PSSM CSM D32_Float 图集（3x3 PCF 软阴影）；
+//       2) scene_hdr      — R16G16B16A16_Float HDR 场景（HDR/程序化天空盒 + 多贴图 PBR
+//                           + 真实 Split-Sum IBL + 64 骨骼蒙皮 + 叠加发光 3D 粒子）；
+//       3) ssao / blur    — 半分辨率深度重构 SSAO + 5x5 双边滤波去噪；
+//       4) bloom_*        — 半分辨率软阈值亮度提取 + 9-tap 可分离高斯模糊；
+//       5) tonemap        — SSAO 调制 + Bloom 叠加 + 曝光 + ACES Filmic 色调映射；
+//       6) fxaa           — FXAA 3.11 屏幕空间抗锯齿输出至离屏视口或交换链；
+//       7) overlay        — 叠加 DebugDraw 线框、Renderer2D 与 Dear ImGui UI。
 // 核心接口：
-//   GpuPointLight（32B）, SceneUniformData（384B）, DrawPushConstants（112B）
-//   SkyboxPushConstants（128B）, ShadowPushConstants（64B）, PostProcessConfig
-//   RenderStats, SceneRendererConfig, CameraOverride, SceneRenderer
-// 依赖：vx.core, vx.math, vx.rhi, :components, :assets, :scene, :debug_draw,
-//       :renderer2d, :ui_renderer, :animation, :particles
+//   GpuPointLight（32B）, SceneUniformData（592B）, DrawPushConstants（112B）
+//   SsaoUniformData（160B）, SkyboxPushConstants（128B）, ShadowPushConstants（64B）
+//   PostProcessConfig, RenderStats, SceneRendererConfig, CameraOverride, SceneRenderer
+// 依赖：vx.core, vx.math, vx.io, vx.rhi, :components, :assets, :loaders, :ibl,
+//       :scene, :debug_draw, :renderer2d, :ui_renderer, :animation, :particles
 // 用法：
 //   import vx.engine;
-//   renderer.post_process().exposure = 1.15f;
+//   renderer.load_environment_hdr(device, vfs, "/workspace/examples/editor/assets/studio_sunset.hdr");
 //   auto stats = renderer.render_scene(device, assets, scene, cmd, {1280, 720});
 // ============================================================================
 export module vx.engine:renderer;
@@ -24,9 +25,12 @@ export module vx.engine:renderer;
 import std;
 import vx.core;
 import vx.math;
+import vx.io;
 import vx.rhi;
 import :components;
 import :assets;
+import :loaders;
+import :ibl;
 import :scene;
 import :debug_draw;
 import :renderer2d;
@@ -46,22 +50,35 @@ struct GpuPointLight {
 
 static_assert(std::is_trivially_copyable_v<GpuPointLight> && sizeof(GpuPointLight) == 32);
 
-// 每帧全局场景 Uniform 布局：64 + 64 + 16*8 + 128 = 384B
+// 每帧全局场景 Uniform 布局：64 + 64 + 192 + 16*9 + 128 = 592B
 struct SceneUniformData {
     math::Mat4 view_proj{math::Mat4::identity()};
-    math::Mat4 light_view_proj{math::Mat4::identity()};
+    math::Mat4 view{math::Mat4::identity()};
+    std::array<math::Mat4, kMaxShadowCascades> light_view_proj{
+        math::Mat4::identity(), math::Mat4::identity(), math::Mat4::identity()};
+    math::Vec4 cascade_splits{8.0f, 22.0f, 55.0f, 0.0f};          // x=s0, y=s1, z=s2, w=debug_csm
     math::Vec4 dir_light_dir_intensity{0.45f, 0.82f, 0.35f, 2.4f};
     math::Vec4 dir_light_color_ambient{1.0f, 0.96f, 0.90f, 0.16f};
     math::Vec4 camera_pos_light_count{0.0f, 1.8f, 5.5f, 0.0f};
-    math::Vec4 shadow_params{0.002f, 1.0f / 1024.0f, 1.0f, 0.0f};
-    math::Vec4 env_params{1.0f, 0.65f, 1.0f, 0.0f}; // x=hdr_output, y=env_intensity, z=exposure
+    math::Vec4 shadow_params{0.002f, 1.0f / 3072.0f, 1.0f, 1.0f / 1024.0f}; // x=bias, y=1/atlas_w, z=active, w=1/atlas_h
+    math::Vec4 env_params{1.0f, 0.65f, 1.0f, 0.0f};               // x=hdr_output, y=env_intensity, z=exposure, w=use_ibl_maps
     math::Vec4 sky_zenith{0.08f, 0.22f, 0.50f, 1.0f};
     math::Vec4 sky_horizon{0.50f, 0.66f, 0.86f, 1.0f};
     math::Vec4 sky_ground{0.08f, 0.09f, 0.12f, 1.0f};
     std::array<GpuPointLight, kMaxPointLights> point_lights{};
 };
 
-static_assert(std::is_trivially_copyable_v<SceneUniformData> && sizeof(SceneUniformData) == 384);
+static_assert(std::is_trivially_copyable_v<SceneUniformData> && sizeof(SceneUniformData) == 592);
+
+// SSAO Uniform 布局：64 + 64 + 16 + 16 = 160B
+struct SsaoUniformData {
+    math::Mat4 proj{math::Mat4::identity()};
+    math::Mat4 inv_proj{math::Mat4::identity()};
+    math::Vec4 params{0.65f, 0.025f, 1.25f, 1.0f};      // x=radius, y=bias, z=intensity, w=enabled
+    math::Vec4 screen_size{640.0f, 360.0f, 1.0f / 640.0f, 1.0f / 360.0f};
+};
+
+static_assert(std::is_trivially_copyable_v<SsaoUniformData> && sizeof(SsaoUniformData) == 160);
 
 // 每绘制调用 PBR 推送常量布局：64 + 16 + 16 + 16 = 112B
 struct DrawPushConstants {
@@ -79,7 +96,7 @@ struct SkyboxPushConstants {
     math::Vec4 sun_dir_intensity{0.45f, 0.82f, 0.35f, 2.4f};
     math::Vec4 sky_zenith{0.08f, 0.22f, 0.50f, 1.0f};
     math::Vec4 sky_horizon{0.50f, 0.66f, 0.86f, 1.0f};
-    math::Vec4 sky_ground{0.08f, 0.09f, 0.12f, 1.0f};
+    math::Vec4 sky_ground{0.08f, 0.09f, 0.12f, 0.0f}; // w > 0.5 时采样 HDR 全景贴图
 };
 
 static_assert(std::is_trivially_copyable_v<SkyboxPushConstants> && sizeof(SkyboxPushConstants) == 128);
@@ -102,12 +119,22 @@ static_assert(std::is_trivially_copyable_v<SkinUniformData> && sizeof(SkinUnifor
 struct PostProcessConfig {
     bool enable_hdr{true};
     bool enable_skybox{true};
+    bool use_hdr_skybox{false};
     bool enable_bloom{true};
+    bool enable_ssao{true};
+    bool enable_fxaa{true};
+    bool visualize_csm_cascades{false};
     f32 exposure{1.05f};
     f32 bloom_threshold{0.95f};
     f32 bloom_knee{0.35f};
     f32 bloom_intensity{0.45f};
-    f32 env_intensity{0.65f};
+    f32 env_intensity{0.75f};
+    f32 ssao_radius{0.65f};
+    f32 ssao_bias{0.025f};
+    f32 ssao_intensity{1.25f};
+    f32 fxaa_contrast_threshold{0.0312f};
+    f32 fxaa_relative_threshold{0.125f};
+    f32 fxaa_subpix_quality{0.75f};
     math::Color sky_zenith{0.08f, 0.22f, 0.50f, 1.0f};
     math::Color sky_horizon{0.50f, 0.66f, 0.86f, 1.0f};
     math::Color sky_ground{0.08f, 0.09f, 0.12f, 1.0f};
@@ -143,7 +170,8 @@ struct SceneRendererConfig {
     bool enable_shadows{true};
     u32 shadow_map_size{1024};
     f32 shadow_ortho_extent{10.0f};
-    f32 shadow_bias{0.002f};
+    f32 shadow_max_distance{55.0f};
+    f32 shadow_bias{0.0018f};
     PostProcessConfig post_process{};
     std::string vertex_shader_path{};
     std::string fragment_shader_path{};
@@ -160,7 +188,10 @@ struct SceneRendererConfig {
     std::string fullscreen_vertex_shader_path{};
     std::string post_bright_fragment_shader_path{};
     std::string post_blur_fragment_shader_path{};
+    std::string post_ssao_fragment_shader_path{};
+    std::string post_ssao_blur_fragment_shader_path{};
     std::string post_tonemap_fragment_shader_path{};
+    std::string post_fxaa_fragment_shader_path{};
     std::string particle_vertex_shader_path{};
     std::string particle_fragment_shader_path{};
 };
@@ -172,9 +203,11 @@ struct CameraOverride {
     math::Mat4 proj_cull{math::Mat4::identity()};
     math::Mat4 proj_draw{math::Mat4::identity()};
     math::Vec3 position{math::Vec3::zero()};
+    f32 fov_y_deg{55.0f};
+    f32 near_plane{0.1f};
 };
 
-// 现代前向 HDR PBR 场景渲染器
+// 现代前向 HDR PBR 场景渲染器（真实 IBL / 3 级联 CSM / SSAO / Bloom / ACES / FXAA）
 class SceneRenderer : public NonMovable {
 public:
     SceneRenderer() = default;
@@ -192,6 +225,24 @@ public:
         return hdr_mesh_pipeline_.is_valid() && bright_pipeline_.is_valid() &&
                blur_pipeline_.is_valid() && tonemap_pipeline_.is_valid();
     }
+    bool has_ssao_fxaa_pipelines() const noexcept {
+        return ssao_pipeline_.is_valid() && ssao_blur_pipeline_.is_valid() && fxaa_pipeline_.is_valid();
+    }
+    bool has_ibl_textures() const noexcept {
+        return ibl_env_tex_.is_valid() && ibl_irradiance_tex_.is_valid() &&
+               ibl_prefilter_tex_.is_valid() && ibl_brdf_lut_tex_.is_valid();
+    }
+    std::string_view active_hdr_path() const noexcept { return active_hdr_path_; }
+
+    // 重新基于当前程序化天空与太阳参数烘焙 Split-Sum IBL 贴图
+    Status rebuild_procedural_ibl(rhi::IDevice& device);
+
+    // 从 VFS 加载 Radiance (.hdr) 全景环境图并实时烘焙真实 IBL
+    Status load_environment_hdr(
+        rhi::IDevice& device,
+        const io::VirtualFileSystem& vfs,
+        std::string_view virtual_path);
+
     const SceneRendererConfig& config() const noexcept { return config_; }
     SceneRendererConfig& mutable_config() noexcept { return config_; }
     PostProcessConfig& post_process() noexcept { return config_.post_process; }
@@ -258,6 +309,10 @@ private:
         rhi::BindGroupHandle group{rhi::BindGroupHandle::invalid()};
     };
 
+    Status upload_ibl_data(rhi::IDevice& device, const IblBakedData& baked);
+    void destroy_ibl_textures(rhi::IDevice& device);
+    void rebuild_skybox_and_skinned_bgs(rhi::IDevice& device, AssetManager& assets);
+
     Result<rhi::BindGroupHandle> get_or_create_bind_group(
         rhi::IDevice& device,
         AssetManager& assets,
@@ -275,22 +330,40 @@ private:
 
     SceneRendererConfig config_{};
     CameraOverride camera_override_{};
+    AssetManager* cached_assets_{nullptr};
     rhi::TextureHandle offscreen_color_{rhi::TextureHandle::invalid()};
     rhi::TextureHandle offscreen_depth_{rhi::TextureHandle::invalid()};
     math::Vec2u offscreen_size_{0, 0};
 
-    // HDR 与半分辨率 Bloom 目标
+    // Split-Sum IBL 纹理资源
+    std::string active_hdr_path_{};
+    rhi::TextureHandle ibl_env_tex_{rhi::TextureHandle::invalid()};
+    rhi::TextureHandle ibl_irradiance_tex_{rhi::TextureHandle::invalid()};
+    rhi::TextureHandle ibl_prefilter_tex_{rhi::TextureHandle::invalid()};
+    rhi::TextureHandle ibl_brdf_lut_tex_{rhi::TextureHandle::invalid()};
+    rhi::SamplerHandle ibl_sampler_{rhi::SamplerHandle::invalid()};
+    rhi::SamplerHandle ibl_brdf_sampler_{rhi::SamplerHandle::invalid()};
+    rhi::BindGroupHandle bg_skybox_{rhi::BindGroupHandle::invalid()};
+
+    // HDR / Bloom / SSAO / LDR(FXAA) 目标
     rhi::TextureHandle hdr_color_{rhi::TextureHandle::invalid()};
     rhi::TextureHandle hdr_depth_{rhi::TextureHandle::invalid()};
     rhi::TextureHandle bloom_a_{rhi::TextureHandle::invalid()};
     rhi::TextureHandle bloom_b_{rhi::TextureHandle::invalid()};
+    rhi::TextureHandle ssao_a_{rhi::TextureHandle::invalid()};
+    rhi::TextureHandle ssao_b_{rhi::TextureHandle::invalid()};
+    rhi::TextureHandle ldr_color_{rhi::TextureHandle::invalid()};
     math::Vec2u hdr_size_{0, 0};
     math::Vec2u bloom_size_{0, 0};
     rhi::SamplerHandle post_sampler_{rhi::SamplerHandle::invalid()};
+    rhi::BufferHandle ssao_ubo_{rhi::BufferHandle::invalid()};
     rhi::BindGroupHandle bg_bright_{rhi::BindGroupHandle::invalid()};
     rhi::BindGroupHandle bg_blur_h_{rhi::BindGroupHandle::invalid()};
     rhi::BindGroupHandle bg_blur_v_{rhi::BindGroupHandle::invalid()};
+    rhi::BindGroupHandle bg_ssao_{rhi::BindGroupHandle::invalid()};
+    rhi::BindGroupHandle bg_ssao_blur_{rhi::BindGroupHandle::invalid()};
     rhi::BindGroupHandle bg_tonemap_{rhi::BindGroupHandle::invalid()};
+    rhi::BindGroupHandle bg_fxaa_{rhi::BindGroupHandle::invalid()};
 
     rhi::BufferHandle scene_ubo_{rhi::BufferHandle::invalid()};
     rhi::BufferHandle skin_ubo_{rhi::BufferHandle::invalid()};
@@ -305,7 +378,10 @@ private:
     rhi::PipelineHandle skybox_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle bright_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle blur_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle ssao_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle ssao_blur_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle tonemap_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle fxaa_pipeline_{rhi::PipelineHandle::invalid()};
     std::unordered_map<MaterialKey, CachedBindGroup, MaterialKeyHash> bind_group_cache_{};
 
     DebugDraw debug_draw_{};

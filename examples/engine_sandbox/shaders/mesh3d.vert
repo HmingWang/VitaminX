@@ -5,15 +5,17 @@ struct PointLight {
     vec4 color_intensity;
 };
 
-// Set 0 Binding 0：每帧 PBR 场景 Uniform 缓冲（384B）
+// Set 0 Binding 0：每帧 PBR 场景 Uniform 缓冲（592B）
 layout(set = 0, binding = 0) uniform SceneUBO {
     mat4 view_proj;
-    mat4 light_view_proj;
+    mat4 view;
+    mat4 light_view_proj[3];
+    vec4 cascade_splits;          // x=s0, y=s1, z=s2, w=debug_csm
     vec4 dir_light_dir_intensity;
     vec4 dir_light_color_ambient;
     vec4 camera_pos_light_count;
-    vec4 shadow_params;
-    vec4 env_params;   // x=hdr_output, y=env_intensity, z=exposure, w=reserved
+    vec4 shadow_params;           // x=bias, y=1/atlas_w, z=shadows_active, w=1/atlas_h
+    vec4 env_params;              // x=hdr_output, y=env_intensity, z=exposure, w=use_ibl_maps
     vec4 sky_zenith;
     vec4 sky_horizon;
     vec4 sky_ground;
@@ -48,7 +50,7 @@ void main() {
     out_world_normal = normalize(mat3(pc.model) * in_normal);
     out_color = in_color * pc.base_color;
     out_uv = in_uv;
-    out_light_clip_pos = u_scene.light_view_proj * world_pos;
+    out_light_clip_pos = u_scene.light_view_proj[0] * world_pos;
     out_pbr_params = pc.pbr_params;
     out_extra_params = pc.extra_params;
 }

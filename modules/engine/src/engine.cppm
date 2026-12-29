@@ -34,6 +34,7 @@ export module vx.engine;
 export import :components;
 export import :assets;
 export import :loaders;
+export import :ibl;
 export import :animation;
 export import :particles;
 export import :scene;

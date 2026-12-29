@@ -1,11 +1,16 @@
 #version 450
 
+const float PI = 3.14159265359;
+const float TWO_PI = 6.28318530718;
+
+layout(set = 0, binding = 0) uniform sampler2D u_env_map;
+
 layout(push_constant) uniform SkyPC {
     mat4 inv_view_proj;
     vec4 sun_dir_intensity;
     vec4 sky_zenith;
     vec4 sky_horizon;
-    vec4 sky_ground;
+    vec4 sky_ground; // w > 0.5 时采样等距柱状 HDR 环境贴图
 } pc;
 
 layout(location = 0) in vec3 in_dir;
@@ -13,6 +18,13 @@ layout(location = 0) out vec4 out_frag_color;
 
 void main() {
     vec3 d = normalize(in_dir);
+    if (pc.sky_ground.w > 0.5) {
+        float u = atan(d.x, -d.z) / TWO_PI + 0.5;
+        float v = acos(clamp(d.y, -1.0, 1.0)) / PI;
+        out_frag_color = vec4(texture(u_env_map, vec2(u, v)).rgb, 1.0);
+        return;
+    }
+
     vec3 sun = normalize(pc.sun_dir_intensity.xyz);
     float up = clamp(d.y, -1.0, 1.0);
 

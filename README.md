@@ -2,7 +2,7 @@
 
 一个从零打造的模块化 **C++23（`import std;`）** 瑞士军刀工具库。基础层保持零第三方依赖，面向 **Windows / macOS / Linux** 跨平台设计，最终目标是一个现代通用 3D/2D 游戏引擎（Vulkan 优先的 RHI 抽象、ECS 与工作窃取 `JobSystem` 驱动）。
 
-## 模块特性（Phase 1 – Phase 21）
+## 模块特性（Phase 1 – Phase 22）
 
 - **`vx.core`**（纯 C++23 模块，零导出宏）：
   - `:types` — 定宽标量别名、字节单位辅助函数、`NonCopyable` / `NonMovable`、带代际校验的强类型 `Handle<Tag>`、类型安全位标志 `Flags<Enum>`、`ScopeExit`、`Overloaded`、编译期 FNV-1a 与 `StringHash` / `_h32` / `_h64` 字面量。
@@ -48,14 +48,15 @@
 - **`vx.engine`**（通用 3D/2D 游戏引擎层）：
   - `:components` — `MeshHandle` / `TextureAssetHandle` / `ShaderAssetHandle`、内置 ECS 组件（含 `MaterialParams`、`PointLightComponent`、`CameraComponent`、`MeshRendererComponent` 等）与 `register_builtin_components()` 反射注册。
   - `:assets` — `Vertex3D`（48 B 位置/法线/颜色/UV）、程序化几何体工厂（`make_quad` / `make_cube` / `make_pyramid` / `make_uv_sphere`）与 `AssetManager`（GPU 缓冲/纹理/采样器缓存 + VFS glTF/TGA/BMP/SPIR-V 加载）。
-  - `:loaders` — 零第三方依赖的纯 C++23 图像生成/编解码（程序化棋盘格、24/32 位未压缩与 RLE **TGA** 编解码、24/32 位 **BMP** 解码）及 **glTF 2.0（`.gltf` / `.glb`）** 网格加载器。
+  - `:loaders` — 零第三方依赖的纯 C++23 图像生成/编解码（程序化棋盘格、法线贴图、**PNG**、**TGA**、**BMP**、Radiance **`.hdr` / RGBE** 与 fp16 打包）及 **glTF 2.0（`.gltf` / `.glb`）** 网格加载器。
+  - `:ibl` — 真实 **Split-Sum HDR IBL** 预计算（Irradiance 半球卷积、4 档粗糙度 GGX Prefiltered Specular 图集、Hammersley BRDF LUT）与带纹素对齐防抖动的 **3 级联 PSSM CSM** 阴影矩阵计算。
   - `:scene` — 流式 `EntityBuilder`、`Scene` 父子层级（含环路检测与递归销毁）、自顶向下世界矩阵传播、全组件 **JSON v2** 序列化/反序列化往返，以及 **Prefab（`.vxprefab.json`）** 导出与实例化（`export_prefab` / `instantiate_prefab`）。
   - `:debug_draw` — `DebugDraw` 3D 线框调试绘制器（线段/射线/AABB/坐标轴/网格/球体/视锥体）。
   - `:renderer2d` — `Renderer2D` 2D 精灵批渲染器（按 `(layer, texture)` 自动排序合批、旋转/锚点/UV 图集与 Alpha 混合）。
   - `:animation` — 64 骨骼蒙皮动画（`SkinnedVertex3D`、`evaluate_animation`、`AnimatorComponent`、`make_demo_skinned_beacon` 与 glTF 蒙皮加载接口）。
   - `:particles` — 3D 广告牌粒子发射器（`ParticleEmitterComponent` + `ParticleRenderer`，HDR 叠加发光自动触发 Bloom）。
   - `:async_loader` — 基于 `vx.async` 的多线程异步纹理/网格加载器（后台解码、主线程 GPU 上传）。
-  - `:renderer` — `SceneRenderer`（384 B 场景 UBO、多贴图 PBR + 天空 IBL 近似、程序化物理天空盒、离屏 `D32_Float` 阴影 + 3×3 PCF 软阴影、HDR `R16G16B16A16_Float` + 半分辨率 Bloom + ACES Filmic 色调映射多 Pass `RenderGraph`）。
+  - `:renderer` — `SceneRenderer`（592 B 场景 UBO、多贴图 PBR + 真实 **Split-Sum IBL**、`.hdr`/程序化天空盒、**3 级联 PSSM CSM** `D32_Float` 阴影图集 + 3×3 PCF、**SSAO + 5×5 双边滤波**、HDR `R16G16B16A16_Float` + 半分辨率 Bloom + ACES Filmic 色调映射 + **FXAA 3.11 抗锯齿**多 Pass `RenderGraph`）。
   - **`vx.script`**（基于 **Lua 5.4.8** 的 C++23 模块化热重载脚本系统）：PIMPL 零 `lua.h` 泄漏，支持 FNV-1a VFS 自动热重载与原生 ECS/反射属性绑定（`vx_log`/`vx_get_pos`/`vx_set_pos`/`vx_set_prop`）。
   - `:hot_reload` — `AssetHotReloader`（基于 FNV-1a 内容哈希的跨平台 VFS 热重载监听，支持纹理/glTF 原位重载、自动刷新 `BindGroup` 缓存及自定义回调）。
   - `:inspector` — `ReflectInspector`（基于 `vx.reflect` 的组件/实体属性快照、字符串实时编辑及 JSON 导出）。
