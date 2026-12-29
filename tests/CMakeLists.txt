@@ -299,6 +299,7 @@ add_executable(vx_tools_tests
     tools/test_phase23.cpp
     tools/test_phase24.cpp
     tools/test_phase25.cpp
+    tools/test_gltf_scene.cpp
 )
 
 target_link_libraries(vx_tools_tests

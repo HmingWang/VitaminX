@@ -108,12 +108,12 @@ struct ShadowPushConstants {
 
 static_assert(std::is_trivially_copyable_v<ShadowPushConstants> && sizeof(ShadowPushConstants) == 64);
 
-// 骨骼调色板 Uniform 布局：64 * 64 = 4096B
+// 骨骼调色板 Uniform 布局：256 * 64 = 16384B
 struct SkinUniformData {
     std::array<math::Mat4, kMaxSkinJoints> joints{};
 };
 
-static_assert(std::is_trivially_copyable_v<SkinUniformData> && sizeof(SkinUniformData) == 4096);
+static_assert(std::is_trivially_copyable_v<SkinUniformData> && sizeof(SkinUniformData) == 16384);
 
 // 环境与 HDR 后处理可调参数
 struct PostProcessConfig {
@@ -309,9 +309,38 @@ private:
         rhi::BindGroupHandle group{rhi::BindGroupHandle::invalid()};
     };
 
+    struct SkinnedBgKey {
+        u64 skin_ubo{0};
+        u64 albedo{0};
+        u64 normal{0};
+        bool operator==(const SkinnedBgKey&) const noexcept = default;
+    };
+
+    struct SkinnedBgKeyHash {
+        usize operator()(const SkinnedBgKey& k) const noexcept {
+            usize h = static_cast<usize>(k.skin_ubo);
+            h ^= static_cast<usize>(k.albedo) * 0x9E3779B97F4A7C15ull;
+            h ^= static_cast<usize>(k.normal) * 0xBF58476D1CE4E5B9ull;
+            return h;
+        }
+    };
+
+    struct CachedSkinnedBindGroup {
+        rhi::TextureHandle albedo_tex{rhi::TextureHandle::invalid()};
+        rhi::TextureHandle normal_tex{rhi::TextureHandle::invalid()};
+        rhi::BindGroupHandle group{rhi::BindGroupHandle::invalid()};
+    };
+
     Status upload_ibl_data(rhi::IDevice& device, const IblBakedData& baked);
     void destroy_ibl_textures(rhi::IDevice& device);
     void rebuild_skybox_and_skinned_bgs(rhi::IDevice& device, AssetManager& assets);
+    rhi::BufferHandle ensure_skin_ubo_slot(rhi::IDevice& device, usize slot_idx);
+    Result<rhi::BindGroupHandle> get_or_create_skinned_bind_group(
+        rhi::IDevice& device,
+        AssetManager& assets,
+        rhi::BufferHandle skin_ubo,
+        TextureAssetHandle albedo_handle,
+        TextureAssetHandle normal_handle);
 
     Result<rhi::BindGroupHandle> get_or_create_bind_group(
         rhi::IDevice& device,
@@ -366,8 +395,8 @@ private:
     rhi::BindGroupHandle bg_fxaa_{rhi::BindGroupHandle::invalid()};
 
     rhi::BufferHandle scene_ubo_{rhi::BufferHandle::invalid()};
-    rhi::BufferHandle skin_ubo_{rhi::BufferHandle::invalid()};
-    rhi::BindGroupHandle skin_bg_{rhi::BindGroupHandle::invalid()};
+    std::vector<rhi::BufferHandle> skin_ubos_{};
+    std::unordered_map<SkinnedBgKey, CachedSkinnedBindGroup, SkinnedBgKeyHash> skinned_bg_cache_{};
     rhi::TextureHandle shadow_texture_{rhi::TextureHandle::invalid()};
     rhi::SamplerHandle shadow_sampler_{rhi::SamplerHandle::invalid()};
 

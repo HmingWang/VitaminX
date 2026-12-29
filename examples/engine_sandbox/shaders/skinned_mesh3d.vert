@@ -22,7 +22,7 @@ layout(set = 0, binding = 0) uniform SceneUBO {
 } u_scene;
 
 layout(set = 0, binding = 9) uniform SkinUBO {
-    mat4 joints[64];
+    mat4 joints[256];
 } u_skin;
 
 layout(push_constant) uniform DrawPC {
@@ -48,11 +48,14 @@ layout(location = 5) out vec4 out_pbr_params;
 layout(location = 6) out vec4 out_extra_params;
 
 void main() {
-    ivec4 j = clamp(ivec4(in_joints + 0.5), ivec4(0), ivec4(63));
-    mat4 skin = u_skin.joints[j.x] * in_weights.x +
-                u_skin.joints[j.y] * in_weights.y +
-                u_skin.joints[j.z] * in_weights.z +
-                u_skin.joints[j.w] * in_weights.w;
+    ivec4 j = clamp(ivec4(in_joints + 0.5), ivec4(0), ivec4(255));
+    float wsum = in_weights.x + in_weights.y + in_weights.z + in_weights.w;
+    mat4 skin = (wsum > 1e-4)
+        ? ((u_skin.joints[j.x] * in_weights.x +
+            u_skin.joints[j.y] * in_weights.y +
+            u_skin.joints[j.z] * in_weights.z +
+            u_skin.joints[j.w] * in_weights.w) / wsum)
+        : mat4(1.0);
     vec4 local_pos = skin * vec4(in_pos, 1.0);
     vec3 local_n = normalize(mat3(skin) * in_normal);
     vec4 world_pos = pc.model * local_pos;

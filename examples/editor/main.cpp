@@ -757,36 +757,121 @@ private:
     void spawn_gltf_from_vfs(
         std::string_view vfs_path,
         vx::ecs::Entity parent = vx::ecs::Entity::invalid(),
-        vx::math::Vec3 pos = {0.0f, 0.5f, 0.0f}) {
-        auto mh_res = assets().load_gltf_mesh(vfs_path);
-        if (!mh_res) {
-            vx::log::error("[Editor] 加载 glTF 网格失败 ({}): {}", vfs_path, mh_res.error().format());
+        vx::math::Vec3 pos = {0.0f, 0.0f, 0.0f}) {
+        std::string base_name{vfs_path};
+        if (const auto slash = base_name.rfind('/'); slash != std::string::npos) {
+            base_name = base_name.substr(slash + 1);
+        }
+
+        // 若模型包含 skins 骨骼定义，则以完整骨骼蒙皮动画角色实体导入（默认播放 Stand/Idle）
+        if (vx::engine::has_gltf_skin(vfs(), vfs_path)) {
+            std::shared_ptr<vx::engine::SkeletonAsset> skel_asset;
+            const std::string sk_key{vfs_path};
+            if (auto it = skinned_asset_cache_.find(sk_key); it != skinned_asset_cache_.end()) {
+                skel_asset = it->second;
+            } else {
+                auto loaded_sk = vx::engine::load_gltf_skinned_asset(vfs(), vfs_path);
+                if (!loaded_sk) {
+                    vx::log::error("[Editor] 加载 glTF 骨骼动画失败 ({}): {}", vfs_path, loaded_sk.error().format());
+                    return;
+                }
+                skel_asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(*loaded_sk));
+                skinned_asset_cache_.emplace(sk_key, skel_asset);
+            }
+
+            const auto before = scene().to_json();
+            auto root_builder = scene().spawn(base_name).with_position(pos);
+            if (parent.is_valid() && scene().world().alive(parent)) {
+                root_builder.with_parent(parent);
+            }
+            const vx::ecs::Entity e = root_builder.entity();
+
+            vx::engine::AnimatorComponent anim{};
+            anim.asset = skel_asset;
+            anim.asset_path = sk_key;
+            anim.clip_index = skel_asset->default_clip_index;
+            anim.playing = true;
+            anim.looping = true;
+            anim.speed = 1.0f;
+            vx::engine::advance_animator(anim, 0.0f);
+            scene().world().emplace<vx::engine::AnimatorComponent>(e, std::move(anim));
+            if (skel_asset->bounds.is_valid()) {
+                scene().world().emplace<vx::engine::BoundsComponent>(
+                    e, vx::engine::BoundsComponent{.local_bounds = skel_asset->bounds});
+            }
+
+            scene().update_transforms();
+            selected_ = e;
+            set_inspected_entity(selected_);
+            push_scene_undo("导入 glTF 骨骼动画角色", before);
+            vx::log::info("[Editor] 已导入骨骼动画角色: {} | 骨骼={} | 动作={} | 子网格={} | 顶点={} | 默认动作={}",
+                          base_name,
+                          skel_asset->skeleton.joints.size(),
+                          skel_asset->clips.size(),
+                          skel_asset->submeshes.size(),
+                          skel_asset->vertices.size(),
+                          skel_asset->clips.empty() ? "(无)" : skel_asset->clips[skel_asset->default_clip_index].name);
             return;
         }
+
+        auto gltf_res = assets().load_gltf_scene(vfs_path);
+        if (!gltf_res || gltf_res->parts.empty()) {
+            vx::log::error("[Editor] 加载 glTF 模型失败 ({}): {}",
+                           vfs_path, gltf_res ? "模型无有效子网格" : gltf_res.error().format());
+            return;
+        }
+        const auto& gltf = *gltf_res;
         const auto before = scene().to_json();
-        std::string name{vfs_path};
-        if (const auto slash = name.rfind('/'); slash != std::string::npos) {
-            name = name.substr(slash + 1);
-        }
-        auto builder = scene().spawn(std::move(name)).with_position(pos);
+
+        auto attach_part = [&](vx::ecs::Entity target, const vx::engine::LoadedGltfPart& part) {
+            scene().world().emplace<vx::engine::MeshRendererComponent>(target, vx::engine::MeshRendererComponent{
+                .mesh = part.mesh,
+                .texture = part.albedo_texture,
+                .normal_texture = part.normal_texture,
+                .mesh_asset = part.mesh_key,
+                .texture_asset = part.albedo_key,
+                .normal_texture_asset = part.normal_key,
+                .tint = part.base_color,
+                .visible = true,
+                .material = {
+                    .metallic = part.metallic,
+                    .roughness = std::clamp(part.roughness, 0.04f, 1.0f),
+                    .ao = 1.0f,
+                    .emissive_strength = part.emissive_strength,
+                },
+            });
+            if (part.bounds.is_valid()) {
+                scene().world().emplace<vx::engine::BoundsComponent>(
+                    target, vx::engine::BoundsComponent{.local_bounds = part.bounds});
+            }
+        };
+
+        auto root_builder = scene().spawn(base_name).with_position(pos);
         if (parent.is_valid() && scene().world().alive(parent)) {
-            builder.with_parent(parent);
+            root_builder.with_parent(parent);
         }
-        const vx::ecs::Entity e = builder.entity();
-        scene().world().emplace<vx::engine::MeshRendererComponent>(e, vx::engine::MeshRendererComponent{
-            .mesh = *mh_res,
-            .mesh_asset = std::string{vfs_path},
-            .tint = vx::math::Color::white(),
-            .visible = true,
-            .material = {.metallic = 0.25f, .roughness = 0.45f, .ao = 1.0f},
-        });
-        if (const auto* gm = assets().get_mesh(*mh_res); gm && gm->bounds.is_valid()) {
-            scene().world().emplace<vx::engine::BoundsComponent>(e, vx::engine::BoundsComponent{.local_bounds = gm->bounds});
+        const vx::ecs::Entity root_e = root_builder.entity();
+
+        if (gltf.parts.size() == 1) {
+            attach_part(root_e, gltf.parts[0]);
+        } else {
+            if (gltf.bounds.is_valid()) {
+                scene().world().emplace<vx::engine::BoundsComponent>(
+                    root_e, vx::engine::BoundsComponent{.local_bounds = gltf.bounds});
+            }
+            for (const auto& part : gltf.parts) {
+                const vx::ecs::Entity child_e = scene().spawn(part.name).with_parent(root_e).entity();
+                attach_part(child_e, part);
+            }
         }
+
         scene().update_transforms();
-        selected_ = e;
+        selected_ = root_e;
         set_inspected_entity(selected_);
-        push_scene_undo("导入 glTF 实体", before);
+        push_scene_undo("导入 glTF 模型", before);
+        vx::log::info("[Editor] 已导入 glTF 模型: {} | 子部件={} | 贴图={} | 顶点数={} | 三角形={}",
+                      base_name, gltf.parts.size(), gltf.texture_count,
+                      gltf.total_vertices, gltf.total_triangles);
     }
 
     void audition_audio_from_vfs(std::string_view vfs_path) {
@@ -1704,6 +1789,7 @@ private:
     vx::engine::EditorLogBuffer log_buffer_{512};
     vx::engine::UndoStack undo_stack_{128};
     vx::engine::PlaySessionSnapshot play_snapshot_{};
+    std::unordered_map<std::string, std::shared_ptr<vx::engine::SkeletonAsset>> skinned_asset_cache_{};
 
     vx::ecs::Entity selected_{vx::ecs::Entity::invalid()};
     vx::ecs::Entity gizmo_entity_{vx::ecs::Entity::invalid()};

@@ -74,6 +74,31 @@ struct GpuTexture {
     u32 height{0};
 };
 
+// 已上传 GPU 的 glTF 2.0 多部件子项
+struct LoadedGltfPart {
+    std::string name{};
+    MeshHandle mesh{MeshHandle::invalid()};
+    std::string mesh_key{};
+    TextureAssetHandle albedo_texture{TextureAssetHandle::invalid()};
+    std::string albedo_key{};
+    TextureAssetHandle normal_texture{TextureAssetHandle::invalid()};
+    std::string normal_key{};
+    math::Color base_color{math::Color::white()};
+    f32 metallic{0.0f};
+    f32 roughness{0.65f};
+    f32 emissive_strength{0.0f};
+    math::Aabb bounds{math::Aabb::empty()};
+};
+
+// 已上传 GPU 的完整 glTF 2.0 场景缓存
+struct LoadedGltfScene {
+    std::vector<LoadedGltfPart> parts{};
+    math::Aabb bounds{math::Aabb::empty()};
+    u32 total_vertices{0};
+    u32 total_triangles{0};
+    usize texture_count{0};
+};
+
 // 资产管理器：集中托管 GPU 网格、纹理、采样器与通过 VFS 加载的 SPIR-V 着色器
 class AssetManager : public NonMovable {
 public:
@@ -84,6 +109,8 @@ public:
     Result<MeshHandle> create_mesh(std::string name, const MeshData& data);
     Result<MeshHandle> get_or_create_mesh(std::string name, const MeshData& data);
     Result<MeshHandle> load_gltf_mesh(std::string_view virtual_path);
+    // 加载完整 glTF 2.0 多部件场景（自动缓存子网格与内嵌 PBR 贴图）
+    Result<LoadedGltfScene> load_gltf_scene(std::string_view virtual_path);
     // 原位热重载 glTF 网格（保留既有 MeshHandle，自动等待 GPU 空闲并替换缓冲）
     Result<MeshHandle> reload_gltf_mesh(std::string_view virtual_path);
     const GpuMesh* get_mesh(MeshHandle handle) const noexcept;
@@ -139,6 +166,7 @@ private:
     SlotMap<GpuTexture, TextureAssetTag> textures_{};
     std::unordered_map<std::string, MeshHandle> mesh_names_{};
     std::unordered_map<std::string, TextureAssetHandle> texture_names_{};
+    std::unordered_map<std::string, LoadedGltfScene> gltf_scene_cache_{};
     std::unordered_map<std::string, rhi::ShaderHandle> shader_cache_{};
     rhi::SamplerHandle default_sampler_{rhi::SamplerHandle::invalid()};
     rhi::SamplerHandle nearest_sampler_{rhi::SamplerHandle::invalid()};

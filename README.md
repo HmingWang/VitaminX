@@ -2,7 +2,7 @@
 
 一个从零打造的模块化 **C++23（`import std;`）** 瑞士军刀工具库。基础层保持零第三方依赖，面向 **Windows / macOS / Linux** 跨平台设计，最终目标是一个现代通用 3D/2D 游戏引擎（Vulkan 优先的 RHI 抽象、ECS 与工作窃取 `JobSystem` 驱动）。
 
-## 模块特性（Phase 1 – Phase 25）
+## 模块特性（Phase 1 – Phase 26）
 
 - **`vx.core`**（纯 C++23 模块，零导出宏）：
   - `:types` — 定宽标量别名、字节单位辅助函数、`NonCopyable` / `NonMovable`、带代际校验的强类型 `Handle<Tag>`、类型安全位标志 `Flags<Enum>`、`ScopeExit`、`Overloaded`、编译期 FNV-1a 与 `StringHash` / `_h32` / `_h64` 字面量。
@@ -57,7 +57,7 @@
   - `:scene` — 流式 `EntityBuilder`、`Scene` 父子层级（含环路检测与递归销毁）、自顶向下世界矩阵传播、全组件 **JSON v2** 序列化/反序列化往返，以及 **Prefab（`.vxprefab.json`）** 导出与实例化（`export_prefab` / `instantiate_prefab`）。
   - `:debug_draw` — `DebugDraw` 3D 线框调试绘制器（线段/射线/AABB/坐标轴/网格/球体/视锥体）。
   - `:renderer2d` — `Renderer2D` 2D 精灵批渲染器（按 `(layer, texture)` 自动排序合批、旋转/锚点/UV 图集与 Alpha 混合）。
-  - `:animation` — 64 骨骼蒙皮动画（`SkinnedVertex3D`、双剪辑 Crossfade 交叉融合、`AnimationStateMachine`、时间轴事件、全局骨骼姿态导出、双动作演示灯塔与 `BoneSocketComponent` 挂点吸附）。
+  - `:animation` — **256 骨骼**蒙皮动画（`SkinnedVertex3D`、`Joint::pre_transform` 兼容中间 Pivot 父节点、记忆化任意顺序求值、二分关键帧采样、双剪辑 Crossfade 交叉融合、`AnimationStateMachine`、时间轴事件、多材质贴图 `SkinnedSubMesh` 与高速流式 **glTF 2.0 `skins` + `animations` 完整加载器**）。
   - `:particles` — 3D 广告牌粒子发射器（`ParticleEmitterComponent` + `ParticleRenderer`，HDR 叠加发光自动触发 Bloom）。
   - `:async_loader` — 基于 `vx.async` 的多线程异步纹理/网格加载器（后台解码、主线程 GPU 上传）。
   - `:renderer` — `SceneRenderer`（592 B 场景 UBO、多贴图 PBR + 真实 **Split-Sum IBL**、`.hdr`/程序化天空盒、**3 级联 PSSM CSM** `D32_Float` 阴影图集 + 3×3 PCF、**SSAO + 5×5 双边滤波**、HDR `R16G16B16A16_Float` + 半分辨率 Bloom + ACES Filmic 色调映射 + **FXAA 3.11 抗锯齿**多 Pass `RenderGraph`）。

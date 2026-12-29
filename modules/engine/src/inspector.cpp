@@ -660,23 +660,88 @@ void ReflectInspector::draw_entity_inspector(
     draw_component_ui_if_present<VelocityComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<ParticleEmitterComponent>(ui, world, selected_entity, registry);
 
-    // 骨骼动画播放器控制面板（交叉淡入淡出 + 状态机参数 + 最近事件）
+    // 骨骼动画播放器控制面板（支持 256 骨骼、多动作搜索浏览、时间轴预览、Crossfade 与状态机）
     if (auto* anim = world.try_get<AnimatorComponent>(selected_entity)) {
         if (ui.collapsing_header("AnimatorComponent", true)) {
+            const usize bone_cnt = anim->asset ? anim->asset->skeleton.joints.size() : 0u;
+            const usize clip_cnt = anim->asset ? anim->asset->clips.size() : 0u;
+            ui.label(std::format("骨骼: {} | 动作: {}", bone_cnt, clip_cnt), {0.62f, 0.78f, 0.92f, 1.0f});
+
             ui.checkbox("播放动画", anim->playing);
             ui.same_line();
             ui.checkbox("循环", anim->looping);
             ui.slider_float("播放速度", anim->speed, 0.1f, 3.0f);
+
             if (anim->asset && !anim->asset->clips.empty()) {
-                ui.label("交叉切换动作 (0.3s Crossfade):", {0.62f, 0.72f, 0.84f, 1.0f});
-                for (usize i = 0; i < anim->asset->clips.size(); ++i) {
-                    if (i > 0) ui.same_line();
-                    const bool active = (anim->clip_index == i);
-                    if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
-                    if (ui.button(anim->asset->clips[i].name)) {
-                        anim->crossfade_to(i, 0.3f);
+                anim->clip_index = std::min(anim->clip_index, clip_cnt - 1u);
+                const f32 cur_dur = std::max(anim->asset->clips[anim->clip_index].duration, 0.01f);
+                if (ui.slider_float("时间进度 (s)", anim->time_sec, 0.0f, cur_dur)) {
+                    const bool was_playing = anim->playing;
+                    anim->playing = false;
+                    advance_animator(*anim, 0.0f);
+                    anim->playing = was_playing;
+                }
+
+                if (clip_cnt <= 6u) {
+                    ui.label("交叉切换动作 (0.3s Crossfade):", {0.62f, 0.72f, 0.84f, 1.0f});
+                    for (usize i = 0; i < clip_cnt; ++i) {
+                        if (i > 0) ui.same_line();
+                        const bool active = (anim->clip_index == i);
+                        if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+                        if (ui.button(anim->asset->clips[i].name)) {
+                            anim->crossfade_to(i, 0.3f);
+                            advance_animator(*anim, 0.0f);
+                        }
+                        if (active) ui.pop_button_colors();
                     }
-                    if (active) ui.pop_button_colors();
+                } else {
+                    const auto& cur_clip = anim->asset->clips[anim->clip_index];
+                    ui.label(std::format("当前 [{}/{}]: {} ({:.2f}s)",
+                                         anim->clip_index + 1u, clip_cnt, cur_clip.name, cur_clip.duration),
+                             {0.46f, 0.88f, 0.72f, 1.0f});
+                    if (ui.button("◀ 上一个")) {
+                        const usize prev = (anim->clip_index + clip_cnt - 1u) % clip_cnt;
+                        anim->crossfade_to(prev, 0.25f);
+                        advance_animator(*anim, 0.0f);
+                    }
+                    ui.same_line();
+                    if (ui.button("▶ 下一个")) {
+                        const usize next = (anim->clip_index + 1u) % clip_cnt;
+                        anim->crossfade_to(next, 0.25f);
+                        advance_animator(*anim, 0.0f);
+                    }
+                    static std::string s_clip_filter{};
+                    ui.text_input("动作筛选", s_clip_filter);
+                    std::string filter_lower;
+                    filter_lower.reserve(s_clip_filter.size());
+                    for (char c : s_clip_filter) {
+                        filter_lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
+                    }
+                    if (ui.begin_child("anim_clip_list", {0.0f, 150.0f}, true)) {
+                        for (usize i = 0; i < clip_cnt; ++i) {
+                            const auto& cname = anim->asset->clips[i].name;
+                            if (!filter_lower.empty()) {
+                                std::string name_lower;
+                                name_lower.reserve(cname.size());
+                                for (char c : cname) {
+                                    name_lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
+                                }
+                                if (name_lower.find(filter_lower) == std::string::npos) {
+                                    continue;
+                                }
+                            }
+                            const bool active = (anim->clip_index == i);
+                            ui.push_id(static_cast<i32>(i));
+                            if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+                            if (ui.button(std::format("[{:03}] {} ({:.2f}s)", i, cname, anim->asset->clips[i].duration), {-1.0f, 0.0f})) {
+                                anim->crossfade_to(i, 0.25f);
+                                advance_animator(*anim, 0.0f);
+                            }
+                            if (active) ui.pop_button_colors();
+                            ui.pop_id();
+                        }
+                        ui.end_child();
+                    }
                 }
             }
             if (anim->state_machine.active) {
@@ -911,23 +976,88 @@ void ReflectInspector::draw_ui(
     draw_component_ui_if_present<VelocityComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<ParticleEmitterComponent>(ui, world, selected_entity, registry);
 
-    // 骨骼动画播放器控制面板（交叉淡入淡出 + 状态机参数 + 最近事件）
+    // 骨骼动画播放器控制面板（支持 256 骨骼、多动作搜索浏览、时间轴预览、Crossfade 与状态机）
     if (auto* anim = world.try_get<AnimatorComponent>(selected_entity)) {
         if (ui.collapsing_header("AnimatorComponent", true)) {
+            const usize bone_cnt = anim->asset ? anim->asset->skeleton.joints.size() : 0u;
+            const usize clip_cnt = anim->asset ? anim->asset->clips.size() : 0u;
+            ui.label(std::format("骨骼: {} | 动作: {}", bone_cnt, clip_cnt), {0.62f, 0.78f, 0.92f, 1.0f});
+
             ui.checkbox("播放动画", anim->playing);
             ui.same_line();
             ui.checkbox("循环", anim->looping);
             ui.slider_float("播放速度", anim->speed, 0.1f, 3.0f);
+
             if (anim->asset && !anim->asset->clips.empty()) {
-                ui.label("交叉切换动作 (0.3s Crossfade):", {0.62f, 0.72f, 0.84f, 1.0f});
-                for (usize i = 0; i < anim->asset->clips.size(); ++i) {
-                    if (i > 0) ui.same_line();
-                    const bool active = (anim->clip_index == i);
-                    if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
-                    if (ui.button(anim->asset->clips[i].name)) {
-                        anim->crossfade_to(i, 0.3f);
+                anim->clip_index = std::min(anim->clip_index, clip_cnt - 1u);
+                const f32 cur_dur = std::max(anim->asset->clips[anim->clip_index].duration, 0.01f);
+                if (ui.slider_float("时间进度 (s)", anim->time_sec, 0.0f, cur_dur)) {
+                    const bool was_playing = anim->playing;
+                    anim->playing = false;
+                    advance_animator(*anim, 0.0f);
+                    anim->playing = was_playing;
+                }
+
+                if (clip_cnt <= 6u) {
+                    ui.label("交叉切换动作 (0.3s Crossfade):", {0.62f, 0.72f, 0.84f, 1.0f});
+                    for (usize i = 0; i < clip_cnt; ++i) {
+                        if (i > 0) ui.same_line();
+                        const bool active = (anim->clip_index == i);
+                        if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+                        if (ui.button(anim->asset->clips[i].name)) {
+                            anim->crossfade_to(i, 0.3f);
+                            advance_animator(*anim, 0.0f);
+                        }
+                        if (active) ui.pop_button_colors();
                     }
-                    if (active) ui.pop_button_colors();
+                } else {
+                    const auto& cur_clip = anim->asset->clips[anim->clip_index];
+                    ui.label(std::format("当前 [{}/{}]: {} ({:.2f}s)",
+                                         anim->clip_index + 1u, clip_cnt, cur_clip.name, cur_clip.duration),
+                             {0.46f, 0.88f, 0.72f, 1.0f});
+                    if (ui.button("◀ 上一个")) {
+                        const usize prev = (anim->clip_index + clip_cnt - 1u) % clip_cnt;
+                        anim->crossfade_to(prev, 0.25f);
+                        advance_animator(*anim, 0.0f);
+                    }
+                    ui.same_line();
+                    if (ui.button("▶ 下一个")) {
+                        const usize next = (anim->clip_index + 1u) % clip_cnt;
+                        anim->crossfade_to(next, 0.25f);
+                        advance_animator(*anim, 0.0f);
+                    }
+                    static std::string s_clip_filter{};
+                    ui.text_input("动作筛选", s_clip_filter);
+                    std::string filter_lower;
+                    filter_lower.reserve(s_clip_filter.size());
+                    for (char c : s_clip_filter) {
+                        filter_lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
+                    }
+                    if (ui.begin_child("anim_clip_list", {0.0f, 150.0f}, true)) {
+                        for (usize i = 0; i < clip_cnt; ++i) {
+                            const auto& cname = anim->asset->clips[i].name;
+                            if (!filter_lower.empty()) {
+                                std::string name_lower;
+                                name_lower.reserve(cname.size());
+                                for (char c : cname) {
+                                    name_lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
+                                }
+                                if (name_lower.find(filter_lower) == std::string::npos) {
+                                    continue;
+                                }
+                            }
+                            const bool active = (anim->clip_index == i);
+                            ui.push_id(static_cast<i32>(i));
+                            if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+                            if (ui.button(std::format("[{:03}] {} ({:.2f}s)", i, cname, anim->asset->clips[i].duration), {-1.0f, 0.0f})) {
+                                anim->crossfade_to(i, 0.25f);
+                                advance_animator(*anim, 0.0f);
+                            }
+                            if (active) ui.pop_button_colors();
+                            ui.pop_id();
+                        }
+                        ui.end_child();
+                    }
                 }
             }
             if (anim->state_machine.active) {

@@ -261,6 +261,104 @@ Result<MeshHandle> AssetManager::load_gltf_mesh(std::string_view virtual_path) {
     return create_mesh(std::string{virtual_path}, *data_res);
 }
 
+Result<LoadedGltfScene> AssetManager::load_gltf_scene(std::string_view virtual_path) {
+    const std::string cache_key{virtual_path};
+    if (auto it = gltf_scene_cache_.find(cache_key); it != gltf_scene_cache_.end()) {
+        return it->second;
+    }
+
+    auto scene_data_res = vx::engine::load_gltf_scene(*vfs_, virtual_path);
+    if (!scene_data_res) {
+        return std::unexpected(scene_data_res.error());
+    }
+    const auto& sd = *scene_data_res;
+
+    LoadedGltfScene loaded{};
+    loaded.bounds = sd.bounds;
+
+    // 1. 按索引上传已解码的内嵌/外链贴图（按 <path>#img<i> 缓存，复用同一 GPU 纹理）
+    std::vector<TextureAssetHandle> base_tex_handles(sd.images.size(), TextureAssetHandle::invalid());
+    std::vector<std::string> base_tex_keys(sd.images.size());
+    std::vector<TextureAssetHandle> norm_tex_handles(sd.images.size(), TextureAssetHandle::invalid());
+    std::vector<std::string> norm_tex_keys(sd.images.size());
+
+    std::unordered_set<i32> albedo_img_set;
+    std::unordered_set<i32> normal_img_set;
+    for (const auto& mat : sd.materials) {
+        if (mat.base_color_image >= 0) albedo_img_set.insert(mat.base_color_image);
+        if (mat.normal_image >= 0) normal_img_set.insert(mat.normal_image);
+    }
+
+    for (usize i = 0; i < sd.images.size(); ++i) {
+        if (!sd.images[i].is_valid()) {
+            continue;
+        }
+        const i32 ii = static_cast<i32>(i);
+        if (albedo_img_set.contains(ii)) {
+            const std::string tkey = std::format("{}#img{}", virtual_path, i);
+            auto th = get_or_create_texture(
+                tkey, sd.images[i].width, sd.images[i].height, sd.images[i].as_bytes(),
+                rhi::Format::R8G8B8A8_Srgb);
+            if (th) {
+                base_tex_handles[i] = *th;
+                base_tex_keys[i] = tkey;
+                ++loaded.texture_count;
+            }
+        }
+        if (normal_img_set.contains(ii)) {
+            const std::string nkey = std::format("{}#img{}_n", virtual_path, i);
+            auto nh = get_or_create_texture(
+                nkey, sd.images[i].width, sd.images[i].height, sd.images[i].as_bytes(),
+                rhi::Format::R8G8B8A8_Unorm);
+            if (nh) {
+                norm_tex_handles[i] = *nh;
+                norm_tex_keys[i] = nkey;
+                ++loaded.texture_count;
+            }
+        }
+    }
+
+    // 2. 上传每个子网格（按 <path>#sub<i> 缓存）
+    loaded.parts.reserve(sd.submeshes.size());
+    for (usize i = 0; i < sd.submeshes.size(); ++i) {
+        const auto& sub = sd.submeshes[i];
+        const std::string mkey = std::format("{}#sub{}", virtual_path, i);
+        auto mh = get_or_create_mesh(mkey, sub.mesh);
+        if (!mh) {
+            return std::unexpected(mh.error());
+        }
+
+        LoadedGltfPart part{};
+        part.name = sub.name;
+        part.mesh = *mh;
+        part.mesh_key = mkey;
+        part.bounds = sub.mesh.bounds;
+
+        if (sub.material_index >= 0 && static_cast<usize>(sub.material_index) < sd.materials.size()) {
+            const auto& mat = sd.materials[static_cast<usize>(sub.material_index)];
+            part.base_color = mat.base_color_factor;
+            part.metallic = mat.metallic_factor;
+            part.roughness = mat.roughness_factor;
+            part.emissive_strength = std::max({mat.emissive_factor.x, mat.emissive_factor.y, mat.emissive_factor.z});
+            if (mat.base_color_image >= 0 && static_cast<usize>(mat.base_color_image) < base_tex_handles.size()) {
+                part.albedo_texture = base_tex_handles[static_cast<usize>(mat.base_color_image)];
+                part.albedo_key = base_tex_keys[static_cast<usize>(mat.base_color_image)];
+            }
+            if (mat.normal_image >= 0 && static_cast<usize>(mat.normal_image) < norm_tex_handles.size()) {
+                part.normal_texture = norm_tex_handles[static_cast<usize>(mat.normal_image)];
+                part.normal_key = norm_tex_keys[static_cast<usize>(mat.normal_image)];
+            }
+        }
+
+        loaded.total_vertices += static_cast<u32>(sub.mesh.vertices.size());
+        loaded.total_triangles += static_cast<u32>(sub.mesh.indices.size() / 3u);
+        loaded.parts.push_back(std::move(part));
+    }
+
+    gltf_scene_cache_.insert_or_assign(cache_key, loaded);
+    return loaded;
+}
+
 Result<MeshHandle> AssetManager::reload_gltf_mesh(std::string_view virtual_path) {
     const MeshHandle existing = find_mesh(virtual_path);
     if (!existing.is_valid()) {
@@ -664,6 +762,7 @@ void AssetManager::clear() {
     });
     meshes_.clear();
     mesh_names_.clear();
+    gltf_scene_cache_.clear();
 
     textures_.for_each([this](TextureAssetHandle, GpuTexture& tex) {
         if (tex.texture.is_valid()) {

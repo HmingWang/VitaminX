@@ -1,18 +1,18 @@
 // ============================================================================
 // 模块分区：vx.engine:loaders（纯 C++23 图像与 glTF 2.0 资产加载器）
 // 功能：零第三方依赖实现程序化纹理生成、TGA（24/32 位未压缩与 RLE）编解码、
-//       BMP（24/32 位无压缩）解码以及 glTF 2.0（.gltf + .bin/data-URI 与 .glb）
-//       网格解析，直接复用 vx.io 的 ByteReader/JsonValue/VirtualFileSystem。
+//       BMP（24/32 位无压缩）解码、PNG 编解码、Radiance HDR 编解码以及高性能
+//       glTF 2.0（.gltf + .bin/data-URI 与 .glb）多部件场景/材质/内嵌贴图解析。
 // 核心接口：
 //   ImageData{width, height, rgba8, is_valid}
+//   GltfMaterialData, GltfSubMeshData, GltfSceneData
 //   make_solid_image(), make_checkerboard_image()
-//   decode_tga(), encode_tga(), decode_bmp()
-//   load_gltf_mesh(vfs, virtual_path)
+//   decode_tga(), encode_tga(), decode_bmp(), decode_png(), encode_png()
+//   decode_hdr(), encode_hdr(), pack_hdr_to_rgba16f()
+//   load_gltf_scene(vfs, virtual_path), load_gltf_mesh(vfs, virtual_path)
 // 用法：
 //   import vx.engine;
-//   auto checker = vx::engine::make_checkerboard_image(64, 64, 8,
-//       vx::math::Color::white(), {0.2f, 0.25f, 0.35f, 1.0f});
-//   auto tga_bytes = vx::engine::encode_tga(checker);
+//   auto scene = vx::engine::load_gltf_scene(vfs, "/assets/character.glb");
 //   auto mesh = vx::engine::load_gltf_mesh(vfs, "/assets/model.glb");
 // ============================================================================
 export module vx.engine:loaders;
@@ -87,7 +87,41 @@ Result<std::vector<byte>> encode_hdr(const HdrImageData& image);
 // 将 RGBA32F 精确转换为 IEEE-754 RGBA16F（钳制极值避免半精度 Inf/NaN）
 std::vector<u16> pack_hdr_to_rgba16f(const HdrImageData& image);
 
-// 纯 C++23 glTF 2.0 网格加载器（支持 .glb 与 .gltf + 外部 .bin / base64 data URI）
+// glTF 2.0 材质元数据（图像索引 -1 表示无贴图）
+struct GltfMaterialData {
+    std::string name{};
+    math::Color base_color_factor{math::Color::white()};
+    f32 metallic_factor{0.0f};
+    f32 roughness_factor{0.65f};
+    math::Vec3 emissive_factor{0.0f, 0.0f, 0.0f};
+    i32 base_color_image{-1};
+    i32 normal_image{-1};
+    i32 metallic_roughness_image{-1};
+    i32 emissive_image{-1};
+    std::string alpha_mode{"OPAQUE"};
+    f32 alpha_cutoff{0.5f};
+    bool double_sided{false};
+};
+
+// glTF 2.0 子网格（已应用节点世界变换并按索引压缩顶点）
+struct GltfSubMeshData {
+    std::string name{};
+    MeshData mesh{};
+    i32 material_index{-1};
+};
+
+// 完整 glTF 2.0 多部件场景数据（含按需解码的内嵌/外链贴图与材质）
+struct GltfSceneData {
+    std::vector<ImageData> images{};
+    std::vector<GltfMaterialData> materials{};
+    std::vector<GltfSubMeshData> submeshes{};
+    math::Aabb bounds{math::Aabb::empty()};
+};
+
+// 纯 C++23 glTF 2.0 完整多部件场景加载器（支持选择性高速 JSON 扫描、节点层级变换、顶点压缩与内嵌贴图）
+Result<GltfSceneData> load_gltf_scene(const io::VirtualFileSystem& vfs, std::string_view virtual_path);
+
+// 纯 C++23 glTF 2.0 网格加载器（复用 load_gltf_scene 合并全部子网格，支持 .glb 与 .gltf）
 Result<MeshData> load_gltf_mesh(const io::VirtualFileSystem& vfs, std::string_view virtual_path);
 
 } // namespace vx::engine

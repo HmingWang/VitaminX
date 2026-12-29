@@ -115,6 +115,22 @@ MeshHandle resolve_mesh_asset(AssetManager& assets, std::string_view key, math::
         out_bounds = data.bounds;
         res = assets.get_or_create_mesh("primitive:quad", data);
     } else if (key.starts_with('/')) {
+        if (const MeshHandle existing = assets.find_mesh(key); existing.is_valid()) {
+            if (const auto* gm = assets.get_mesh(existing); gm && gm->bounds.is_valid()) {
+                out_bounds = gm->bounds;
+            }
+            return existing;
+        }
+        if (const usize hash_pos = key.find("#sub"); hash_pos != std::string_view::npos) {
+            const std::string_view base_path = key.substr(0, hash_pos);
+            (void)assets.load_gltf_scene(base_path);
+            if (const MeshHandle sub = assets.find_mesh(key); sub.is_valid()) {
+                if (const auto* gm = assets.get_mesh(sub); gm && gm->bounds.is_valid()) {
+                    out_bounds = gm->bounds;
+                }
+                return sub;
+            }
+        }
         res = assets.load_gltf_mesh(key);
         if (res) {
             if (const auto* gm = assets.get_mesh(*res)) {
@@ -154,6 +170,16 @@ TextureAssetHandle resolve_texture_asset(AssetManager& assets, std::string_view 
         return TextureAssetHandle::invalid();
     }
     if (key.starts_with('/')) {
+        if (auto existing = assets.find_texture(key); existing.is_valid()) {
+            return existing;
+        }
+        if (const usize hash_pos = key.find("#img"); hash_pos != std::string_view::npos) {
+            const std::string_view base_path = key.substr(0, hash_pos);
+            (void)assets.load_gltf_scene(base_path);
+            if (auto sub_tex = assets.find_texture(key); sub_tex.is_valid()) {
+                return sub_tex;
+            }
+        }
         if (is_normal_map) {
             if (auto existing = assets.find_texture(key); existing.is_valid()) {
                 return existing;
@@ -688,8 +714,11 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     anim.asset = std::make_shared<SkeletonAsset>(std::move(*loaded));
                 }
             }
-            if (anim.asset && anim.asset->bounds.is_valid() && !world.has<BoundsComponent>(e)) {
-                world.emplace<BoundsComponent>(e, BoundsComponent{.local_bounds = anim.asset->bounds});
+            if (anim.asset) {
+                advance_animator(anim, 0.0f);
+                if (anim.asset->bounds.is_valid() && !world.has<BoundsComponent>(e)) {
+                    world.emplace<BoundsComponent>(e, BoundsComponent{.local_bounds = anim.asset->bounds});
+                }
             }
             world.emplace<AnimatorComponent>(e, std::move(anim));
         }

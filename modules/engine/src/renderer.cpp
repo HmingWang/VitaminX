@@ -135,13 +135,8 @@ Status SceneRenderer::initialize(
         ssao_ubo_ = *ssao_ubo_res;
     }
 
-    if (auto skin_ubo_res = device.create_buffer({
-            .size = sizeof(SkinUniformData),
-            .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Uniform},
-            .memory = rhi::MemoryUsage::CpuToGpu,
-            .debug_name = "engine_skin_ubo",
-        })) {
-        skin_ubo_ = *skin_ubo_res;
+    if (auto skin_ubo_res = ensure_skin_ubo_slot(device, 0); !skin_ubo_res.is_valid()) {
+        log::warn("[Renderer] 创建骨骼 UBO 槽位 0 失败");
     }
 
     // 2. 创建 3 级联 CSM 阴影图集 (shadow_size * 3) x shadow_size
@@ -448,8 +443,8 @@ Status SceneRenderer::initialize(
         }
     }
 
-    // 8. 初始化 64 骨骼蒙皮 PBR 管线（Set 0 binding 0..8 与 mesh3d.frag 一致，9=SkinUBO）
-    if (!config_.skinned_vertex_shader_path.empty() && skin_ubo_.is_valid()) {
+    // 8. 初始化 256 骨骼蒙皮 PBR 管线（Set 0 binding 0..8 与 mesh3d.frag 一致，9=SkinUBO）
+    if (!config_.skinned_vertex_shader_path.empty() && !skin_ubos_.empty() && skin_ubos_[0].is_valid()) {
         auto skvs = assets.load_shader(config_.skinned_vertex_shader_path, rhi::ShaderStage::Vertex);
         if (skvs) {
             auto skp = device.create_graphics_pipeline({
@@ -511,7 +506,13 @@ Status SceneRenderer::initialize(
 
 void SceneRenderer::destroy_ibl_textures(rhi::IDevice& device) {
     safe_destroy_bg(device, bg_skybox_);
-    safe_destroy_bg(device, skin_bg_);
+    for (const auto& [key, entry] : skinned_bg_cache_) {
+        (void)key;
+        if (entry.group.is_valid()) {
+            device.destroy_bind_group(entry.group);
+        }
+    }
+    skinned_bg_cache_.clear();
     for (const auto& [key, entry] : bind_group_cache_) {
         (void)key;
         if (entry.group.is_valid()) {
@@ -562,8 +563,15 @@ Status SceneRenderer::upload_ibl_data(rhi::IDevice& device, const IblBakedData& 
 }
 
 void SceneRenderer::rebuild_skybox_and_skinned_bgs(rhi::IDevice& device, AssetManager& assets) {
+    (void)assets;
     safe_destroy_bg(device, bg_skybox_);
-    safe_destroy_bg(device, skin_bg_);
+    for (const auto& [key, entry] : skinned_bg_cache_) {
+        (void)key;
+        if (entry.group.is_valid()) {
+            device.destroy_bind_group(entry.group);
+        }
+    }
+    skinned_bg_cache_.clear();
 
     if (ibl_env_tex_.is_valid() && ibl_sampler_.is_valid()) {
         if (auto sbg = device.create_bind_group({
@@ -573,36 +581,89 @@ void SceneRenderer::rebuild_skybox_and_skinned_bgs(rhi::IDevice& device, AssetMa
             bg_skybox_ = *sbg;
         }
     }
+}
 
-    if (skinned_pipeline_.is_valid() && skin_ubo_.is_valid() && has_ibl_textures() &&
-        ibl_sampler_.is_valid() && ibl_brdf_sampler_.is_valid()) {
-        auto white_res = assets.white_texture();
-        auto norm_res = assets.flat_normal_texture();
-        auto smp_res = assets.default_sampler();
-        if (white_res && norm_res && smp_res) {
-            const auto* wt = assets.get_texture(*white_res);
-            const auto* nt = assets.get_texture(*norm_res);
-            if (wt && nt) {
-                if (auto sbg = device.create_bind_group({
-                        .bindings = {
-                            {0, rhi::BindingType::UniformBuffer, scene_ubo_, 0, sizeof(SceneUniformData)},
-                            {1, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
-                            {2, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, shadow_texture_, shadow_sampler_},
-                            {3, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, nt->texture, *smp_res},
-                            {4, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
-                            {5, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
-                            {6, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, ibl_irradiance_tex_, ibl_sampler_},
-                            {7, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, ibl_prefilter_tex_, ibl_sampler_},
-                            {8, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, ibl_brdf_lut_tex_, ibl_brdf_sampler_},
-                            {9, rhi::BindingType::UniformBuffer, skin_ubo_, 0, sizeof(SkinUniformData)},
-                        },
-                        .debug_name = "engine_skinned_bg",
-                    })) {
-                    skin_bg_ = *sbg;
-                }
-            }
+rhi::BufferHandle SceneRenderer::ensure_skin_ubo_slot(rhi::IDevice& device, usize slot_idx) {
+    while (skin_ubos_.size() <= slot_idx) {
+        auto res = device.create_buffer({
+            .size = sizeof(SkinUniformData),
+            .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Uniform},
+            .memory = rhi::MemoryUsage::CpuToGpu,
+            .debug_name = std::format("engine_skin_ubo_{}", skin_ubos_.size()),
+        });
+        if (!res) {
+            return rhi::BufferHandle::invalid();
         }
+        skin_ubos_.push_back(*res);
     }
+    return skin_ubos_[slot_idx];
+}
+
+Result<rhi::BindGroupHandle> SceneRenderer::get_or_create_skinned_bind_group(
+    rhi::IDevice& device,
+    AssetManager& assets,
+    rhi::BufferHandle skin_ubo,
+    TextureAssetHandle albedo_handle,
+    TextureAssetHandle normal_handle) {
+    auto white_res = assets.white_texture();
+    if (!white_res) return std::unexpected(white_res.error());
+    auto norm_res = assets.flat_normal_texture();
+    if (!norm_res) return std::unexpected(norm_res.error());
+    auto smp_res = assets.default_sampler();
+    if (!smp_res) return std::unexpected(smp_res.error());
+
+    const auto* wt = assets.get_texture(*white_res);
+    const auto* nt = assets.get_texture(*norm_res);
+    if (!wt || !nt) return err(ErrorCode::InternalError, "默认兜底纹理无效");
+
+    const TextureAssetHandle eff_albedo = (albedo_handle.is_valid() && assets.get_texture(albedo_handle))
+                                              ? albedo_handle
+                                              : *white_res;
+    const TextureAssetHandle eff_normal = (normal_handle.is_valid() && assets.get_texture(normal_handle))
+                                              ? normal_handle
+                                              : *norm_res;
+
+    const auto* at = assets.get_texture(eff_albedo);
+    const auto* nmt = assets.get_texture(eff_normal);
+    if (!at || !nmt) return err(ErrorCode::InternalError, "蒙皮材质纹理无效");
+
+    const SkinnedBgKey key{skin_ubo.raw(), eff_albedo.raw(), eff_normal.raw()};
+    if (const auto it = skinned_bg_cache_.find(key); it != skinned_bg_cache_.end()) {
+        if (it->second.albedo_tex == at->texture &&
+            it->second.normal_tex == nmt->texture &&
+            it->second.group.is_valid()) {
+            return it->second.group;
+        }
+        if (it->second.group.is_valid()) {
+            device.destroy_bind_group(it->second.group);
+        }
+        skinned_bg_cache_.erase(it);
+    }
+
+    const rhi::TextureHandle irr_tex = ibl_irradiance_tex_.is_valid() ? ibl_irradiance_tex_ : wt->texture;
+    const rhi::TextureHandle pref_tex = ibl_prefilter_tex_.is_valid() ? ibl_prefilter_tex_ : wt->texture;
+    const rhi::TextureHandle brdf_tex = ibl_brdf_lut_tex_.is_valid() ? ibl_brdf_lut_tex_ : wt->texture;
+    const rhi::SamplerHandle irr_smp = ibl_sampler_.is_valid() ? ibl_sampler_ : *smp_res;
+    const rhi::SamplerHandle brdf_smp = ibl_brdf_sampler_.is_valid() ? ibl_brdf_sampler_ : *smp_res;
+
+    auto bg_res = device.create_bind_group({
+        .bindings = {
+            {0, rhi::BindingType::UniformBuffer, scene_ubo_, 0, sizeof(SceneUniformData)},
+            {1, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, at->texture, *smp_res},
+            {2, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, shadow_texture_, shadow_sampler_},
+            {3, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, nmt->texture, *smp_res},
+            {4, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
+            {5, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
+            {6, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, irr_tex, irr_smp},
+            {7, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, pref_tex, irr_smp},
+            {8, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, brdf_tex, brdf_smp},
+            {9, rhi::BindingType::UniformBuffer, skin_ubo, 0, sizeof(SkinUniformData)},
+        },
+        .debug_name = "engine_skinned_bg",
+    });
+    if (!bg_res) return std::unexpected(bg_res.error());
+    skinned_bg_cache_.emplace(key, CachedSkinnedBindGroup{at->texture, nmt->texture, *bg_res});
+    return *bg_res;
 }
 
 Status SceneRenderer::rebuild_procedural_ibl(rhi::IDevice& device) {
@@ -801,10 +862,12 @@ void SceneRenderer::shutdown(rhi::IDevice& device) {
     }
     safe_destroy_tex(device, shadow_texture_);
 
-    if (skin_ubo_.is_valid()) {
-        device.destroy_buffer(skin_ubo_);
-        skin_ubo_ = rhi::BufferHandle::invalid();
+    for (auto ubo : skin_ubos_) {
+        if (ubo.is_valid()) {
+            device.destroy_buffer(ubo);
+        }
     }
+    skin_ubos_.clear();
     if (ssao_ubo_.is_valid()) {
         device.destroy_buffer(ssao_ubo_);
         ssao_ubo_ = rhi::BufferHandle::invalid();
@@ -1139,7 +1202,7 @@ Result<RenderStats> SceneRenderer::render_scene(
     scene.world().view<TransformComponent, AnimatorComponent>().each(
         [&](TransformComponent& tf, AnimatorComponent& anim) {
             if (anim.asset && anim.gpu_mesh.index_count == 0) {
-                if (auto res = create_gpu_skinned_mesh(device, *anim.asset)) {
+                if (auto res = create_gpu_skinned_mesh(device, *anim.asset, &assets, anim.asset_path)) {
                     anim.gpu_mesh = *res;
                 }
             }
@@ -1268,29 +1331,73 @@ Result<RenderStats> SceneRenderer::render_scene(
             c->draw_indexed(item.mesh->index_count);
         }
 
-        // 绘制骨骼蒙皮网格
-        if (!skinned_list.empty() && skinned_pipeline_.is_valid() && skin_bg_.is_valid() && skin_ubo_.is_valid()) {
+        // 绘制骨骼蒙皮网格（每实体独立 SkinUBO 槽位 + 子网格 PBR 贴图）
+        if (!skinned_list.empty() && skinned_pipeline_.is_valid()) {
             c->bind_pipeline(skinned_pipeline_);
-            c->bind_group(skinned_pipeline_, 0, skin_bg_);
-            for (const auto& sk : skinned_list) {
+            for (usize si = 0; si < skinned_list.size(); ++si) {
+                const auto& sk = skinned_list[si];
+                const rhi::BufferHandle ubo = ensure_skin_ubo_slot(device, si);
+                if (!ubo.is_valid()) {
+                    continue;
+                }
                 SkinUniformData su{};
                 su.joints = sk.anim->bone_palette;
-                (void)device.write_buffer(skin_ubo_, std::as_bytes(std::span{&su, 1}), 0);
-                const DrawPushConstants pc{
-                    .model = sk.model,
-                    .base_color = sk.anim->tint.to_vec4(),
-                    .pbr_params = {
-                        math::saturate(sk.anim->metallic),
-                        math::clamp(sk.anim->roughness, 0.04f, 1.0f),
-                        1.0f,
-                        std::max(sk.anim->emissive_strength, 0.0f),
-                    },
-                    .extra_params = {1.0f, 0.0f, 0.0f, 0.0f},
-                };
+                (void)device.write_buffer(ubo, std::as_bytes(std::span{&su, 1}), 0);
+
                 c->bind_vertex_buffer(0, sk.anim->gpu_mesh.vertex_buffer, 0);
                 c->bind_index_buffer(sk.anim->gpu_mesh.index_buffer, 0, false);
-                c->push_constants(skinned_pipeline_, std::as_bytes(std::span{&pc, 1}), 0);
-                c->draw_indexed(sk.anim->gpu_mesh.index_count);
+
+                if (!sk.anim->gpu_mesh.submeshes.empty()) {
+                    for (const auto& sub : sk.anim->gpu_mesh.submeshes) {
+                        auto bg_res = get_or_create_skinned_bind_group(
+                            device, assets, ubo, sub.albedo_texture, sub.normal_texture);
+                        if (!bg_res) {
+                            draw_status = std::unexpected(bg_res.error());
+                            return;
+                        }
+                        const math::Color tint{
+                            sk.anim->tint.r * sub.base_color.r,
+                            sk.anim->tint.g * sub.base_color.g,
+                            sk.anim->tint.b * sub.base_color.b,
+                            sk.anim->tint.a * sub.base_color.a,
+                        };
+                        const DrawPushConstants pc{
+                            .model = sk.model,
+                            .base_color = tint.to_vec4(),
+                            .pbr_params = {
+                                math::saturate(sub.metallic),
+                                math::clamp(sub.roughness, 0.04f, 1.0f),
+                                1.0f,
+                                std::max(sub.emissive_strength, 0.0f),
+                            },
+                            .extra_params = {1.0f, 0.0f, 0.0f, 0.0f},
+                        };
+                        c->bind_group(skinned_pipeline_, 0, *bg_res);
+                        c->push_constants(skinned_pipeline_, std::as_bytes(std::span{&pc, 1}), 0);
+                        c->draw_indexed(sub.index_count, 1, sub.index_offset, 0, 0);
+                    }
+                } else {
+                    auto bg_res = get_or_create_skinned_bind_group(
+                        device, assets, ubo, TextureAssetHandle::invalid(), TextureAssetHandle::invalid());
+                    if (!bg_res) {
+                        draw_status = std::unexpected(bg_res.error());
+                        return;
+                    }
+                    const DrawPushConstants pc{
+                        .model = sk.model,
+                        .base_color = sk.anim->tint.to_vec4(),
+                        .pbr_params = {
+                            math::saturate(sk.anim->metallic),
+                            math::clamp(sk.anim->roughness, 0.04f, 1.0f),
+                            1.0f,
+                            std::max(sk.anim->emissive_strength, 0.0f),
+                        },
+                        .extra_params = {1.0f, 0.0f, 0.0f, 0.0f},
+                    };
+                    c->bind_group(skinned_pipeline_, 0, *bg_res);
+                    c->push_constants(skinned_pipeline_, std::as_bytes(std::span{&pc, 1}), 0);
+                    c->draw_indexed(sk.anim->gpu_mesh.index_count);
+                }
             }
         }
 

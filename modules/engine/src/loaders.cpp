@@ -75,16 +75,33 @@ std::string join_virtual_path(std::string_view dir, std::string_view rel) {
     return std::string{dir} + "/" + std::string{rel};
 }
 
-// 读取 glTF 访问器元数据
+// 高性能扁平 glTF bufferView / accessor 结构（避免对 20 万+ 项构造 std::map DOM）
+struct RawGltfBufferView {
+    i32 buffer{-1};
+    usize byte_offset{0};
+    usize byte_length{0};
+    usize byte_stride{0};
+};
+
+struct RawGltfAccessor {
+    i32 buffer_view{-1};
+    usize byte_offset{0};
+    i32 component_type{0};
+    usize count{0};
+    u8 component_count{0}; // SCALAR=1, VEC2=2, VEC3=3, VEC4=4, MAT2=4, MAT3=9, MAT4=16
+    bool normalized{false};
+};
+
 struct AccessorView {
     const byte* base_ptr{nullptr};
     usize stride{0};
     usize count{0};
-    i64 component_type{0};
-    std::string type{};
+    i32 component_type{0};
+    u8 component_count{0};
+    bool normalized{false};
 };
 
-usize component_byte_size(i64 component_type) noexcept {
+usize component_byte_size(i32 component_type) noexcept {
     switch (component_type) {
     case 5120: // BYTE
     case 5121: // UNSIGNED_BYTE
@@ -100,7 +117,7 @@ usize component_byte_size(i64 component_type) noexcept {
     }
 }
 
-usize accessor_component_count(std::string_view type) noexcept {
+u8 accessor_component_count(std::string_view type) noexcept {
     if (type == "SCALAR") return 1;
     if (type == "VEC2") return 2;
     if (type == "VEC3") return 3;
@@ -111,89 +128,303 @@ usize accessor_component_count(std::string_view type) noexcept {
     return 0;
 }
 
-Result<AccessorView> resolve_accessor(
-    const io::JsonValue& doc,
+void skip_json_ws(std::string_view s, usize& pos) noexcept {
+    while (pos < s.size()) {
+        const char c = s[pos];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            ++pos;
+        } else {
+            break;
+        }
+    }
+}
+
+bool skip_json_string(std::string_view s, usize& pos, std::string_view* out_raw = nullptr) noexcept {
+    if (pos >= s.size() || s[pos] != '"') {
+        return false;
+    }
+    const usize start = pos + 1;
+    ++pos;
+    while (pos < s.size()) {
+        const char c = s[pos++];
+        if (c == '\\') {
+            if (pos >= s.size()) {
+                return false;
+            }
+            ++pos;
+        } else if (c == '"') {
+            if (out_raw) {
+                *out_raw = s.substr(start, (pos - 1) - start);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool skip_json_value(std::string_view s, usize& pos) noexcept {
+    skip_json_ws(s, pos);
+    if (pos >= s.size()) {
+        return false;
+    }
+    const char first = s[pos];
+    if (first == '"') {
+        return skip_json_string(s, pos);
+    }
+    if (first == '{' || first == '[') {
+        int depth = 0;
+        while (pos < s.size()) {
+            const char c = s[pos];
+            if (c == '"') {
+                if (!skip_json_string(s, pos)) {
+                    return false;
+                }
+                continue;
+            }
+            if (c == '{' || c == '[') {
+                ++depth;
+            } else if (c == '}' || c == ']') {
+                --depth;
+                ++pos;
+                if (depth == 0) {
+                    return true;
+                }
+                continue;
+            }
+            ++pos;
+        }
+        return false;
+    }
+    while (pos < s.size()) {
+        const char c = s[pos];
+        if (c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            return true;
+        }
+        ++pos;
+    }
+    return true;
+}
+
+Result<std::unordered_map<std::string, std::string_view>> extract_gltf_top_level_slices(std::string_view json) {
+    std::unordered_map<std::string, std::string_view> out;
+    usize pos = 0;
+    skip_json_ws(json, pos);
+    if (pos >= json.size() || json[pos] != '{') {
+        return err(ErrorCode::InvalidArgument, "glTF 根节点不是 JSON 对象");
+    }
+    ++pos;
+    while (pos < json.size()) {
+        skip_json_ws(json, pos);
+        if (pos >= json.size()) {
+            break;
+        }
+        if (json[pos] == '}') {
+            return out;
+        }
+        std::string_view key;
+        if (!skip_json_string(json, pos, &key)) {
+            return err(ErrorCode::InvalidArgument, "glTF 顶层键解析失败");
+        }
+        skip_json_ws(json, pos);
+        if (pos >= json.size() || json[pos] != ':') {
+            return err(ErrorCode::InvalidArgument, "glTF 顶层键缺少冒号");
+        }
+        ++pos;
+        skip_json_ws(json, pos);
+        const usize val_start = pos;
+        if (!skip_json_value(json, pos)) {
+            return err(ErrorCode::InvalidArgument, std::format("glTF 顶层键 '{}' 值解析失败", key));
+        }
+        out.emplace(std::string{key}, json.substr(val_start, pos - val_start));
+        skip_json_ws(json, pos);
+        if (pos < json.size() && json[pos] == ',') {
+            ++pos;
+        }
+    }
+    return out;
+}
+
+bool parse_fast_i64(std::string_view sv, i64& out) noexcept {
+    const auto* begin = sv.data();
+    const auto* end = sv.data() + sv.size();
+    auto res = std::from_chars(begin, end, out);
+    return res.ec == std::errc{};
+}
+
+Result<std::vector<RawGltfBufferView>> parse_gltf_buffer_views(std::string_view arr_slice) {
+    std::vector<RawGltfBufferView> out;
+    usize pos = 0;
+    skip_json_ws(arr_slice, pos);
+    if (pos >= arr_slice.size() || arr_slice[pos] != '[') {
+        return err(ErrorCode::InvalidArgument, "glTF bufferViews 不是数组");
+    }
+    ++pos;
+    out.reserve(64);
+    while (pos < arr_slice.size()) {
+        skip_json_ws(arr_slice, pos);
+        if (pos >= arr_slice.size() || arr_slice[pos] == ']') {
+            break;
+        }
+        if (arr_slice[pos] != '{') {
+            if (!skip_json_value(arr_slice, pos)) {
+                return err(ErrorCode::InvalidArgument, "glTF bufferView 条目语法错误");
+            }
+        } else {
+            ++pos;
+            RawGltfBufferView bv{};
+            while (pos < arr_slice.size()) {
+                skip_json_ws(arr_slice, pos);
+                if (pos >= arr_slice.size() || arr_slice[pos] == '}') {
+                    if (pos < arr_slice.size()) ++pos;
+                    break;
+                }
+                std::string_view key;
+                if (!skip_json_string(arr_slice, pos, &key)) {
+                    return err(ErrorCode::InvalidArgument, "glTF bufferView 字段名错误");
+                }
+                skip_json_ws(arr_slice, pos);
+                if (pos >= arr_slice.size() || arr_slice[pos] != ':') {
+                    return err(ErrorCode::InvalidArgument, "glTF bufferView 缺少冒号");
+                }
+                ++pos;
+                skip_json_ws(arr_slice, pos);
+                const usize vstart = pos;
+                if (!skip_json_value(arr_slice, pos)) {
+                    return err(ErrorCode::InvalidArgument, "glTF bufferView 字段值错误");
+                }
+                const std::string_view val = arr_slice.substr(vstart, pos - vstart);
+                i64 num = 0;
+                if (key == "buffer" && parse_fast_i64(val, num)) {
+                    bv.buffer = static_cast<i32>(num);
+                } else if (key == "byteOffset" && parse_fast_i64(val, num) && num >= 0) {
+                    bv.byte_offset = static_cast<usize>(num);
+                } else if (key == "byteLength" && parse_fast_i64(val, num) && num >= 0) {
+                    bv.byte_length = static_cast<usize>(num);
+                } else if (key == "byteStride" && parse_fast_i64(val, num) && num > 0) {
+                    bv.byte_stride = static_cast<usize>(num);
+                }
+                skip_json_ws(arr_slice, pos);
+                if (pos < arr_slice.size() && arr_slice[pos] == ',') {
+                    ++pos;
+                }
+            }
+            out.push_back(bv);
+        }
+        skip_json_ws(arr_slice, pos);
+        if (pos < arr_slice.size() && arr_slice[pos] == ',') {
+            ++pos;
+        }
+    }
+    return out;
+}
+
+Result<std::vector<RawGltfAccessor>> parse_gltf_accessors(std::string_view arr_slice) {
+    std::vector<RawGltfAccessor> out;
+    usize pos = 0;
+    skip_json_ws(arr_slice, pos);
+    if (pos >= arr_slice.size() || arr_slice[pos] != '[') {
+        return err(ErrorCode::InvalidArgument, "glTF accessors 不是数组");
+    }
+    ++pos;
+    out.reserve(64);
+    while (pos < arr_slice.size()) {
+        skip_json_ws(arr_slice, pos);
+        if (pos >= arr_slice.size() || arr_slice[pos] == ']') {
+            break;
+        }
+        if (arr_slice[pos] != '{') {
+            if (!skip_json_value(arr_slice, pos)) {
+                return err(ErrorCode::InvalidArgument, "glTF accessor 条目语法错误");
+            }
+        } else {
+            ++pos;
+            RawGltfAccessor acc{};
+            while (pos < arr_slice.size()) {
+                skip_json_ws(arr_slice, pos);
+                if (pos >= arr_slice.size() || arr_slice[pos] == '}') {
+                    if (pos < arr_slice.size()) ++pos;
+                    break;
+                }
+                std::string_view key;
+                if (!skip_json_string(arr_slice, pos, &key)) {
+                    return err(ErrorCode::InvalidArgument, "glTF accessor 字段名错误");
+                }
+                skip_json_ws(arr_slice, pos);
+                if (pos >= arr_slice.size() || arr_slice[pos] != ':') {
+                    return err(ErrorCode::InvalidArgument, "glTF accessor 缺少冒号");
+                }
+                ++pos;
+                skip_json_ws(arr_slice, pos);
+                const usize vstart = pos;
+                if (!skip_json_value(arr_slice, pos)) {
+                    return err(ErrorCode::InvalidArgument, "glTF accessor 字段值错误");
+                }
+                const std::string_view val = arr_slice.substr(vstart, pos - vstart);
+                i64 num = 0;
+                if (key == "bufferView" && parse_fast_i64(val, num)) {
+                    acc.buffer_view = static_cast<i32>(num);
+                } else if (key == "byteOffset" && parse_fast_i64(val, num) && num >= 0) {
+                    acc.byte_offset = static_cast<usize>(num);
+                } else if (key == "componentType" && parse_fast_i64(val, num)) {
+                    acc.component_type = static_cast<i32>(num);
+                } else if (key == "count" && parse_fast_i64(val, num) && num >= 0) {
+                    acc.count = static_cast<usize>(num);
+                } else if (key == "normalized") {
+                    acc.normalized = (val == "true");
+                } else if (key == "type" && val.size() >= 2 && val.front() == '"' && val.back() == '"') {
+                    acc.component_count = accessor_component_count(val.substr(1, val.size() - 2));
+                }
+                skip_json_ws(arr_slice, pos);
+                if (pos < arr_slice.size() && arr_slice[pos] == ',') {
+                    ++pos;
+                }
+            }
+            out.push_back(acc);
+        }
+        skip_json_ws(arr_slice, pos);
+        if (pos < arr_slice.size() && arr_slice[pos] == ',') {
+            ++pos;
+        }
+    }
+    return out;
+}
+
+Result<AccessorView> resolve_raw_accessor(
+    const std::vector<RawGltfAccessor>& accessors,
+    const std::vector<RawGltfBufferView>& views,
     const std::vector<std::vector<byte>>& buffers,
     usize accessor_idx) {
-    const auto* accessors_val = doc.find("accessors");
-    const auto* views_val = doc.find("bufferViews");
-    if (!accessors_val || !accessors_val->is_array() || !views_val || !views_val->is_array()) {
-        return err(ErrorCode::InvalidArgument, "glTF 缺少 accessors 或 bufferViews");
-    }
-    const auto& accessors = *accessors_val->as_array();
-    const auto& views = *views_val->as_array();
     if (accessor_idx >= accessors.size()) {
         return err(ErrorCode::OutOfRange, "glTF accessor 索引越界");
     }
     const auto& acc = accessors[accessor_idx];
-
-    const auto* view_idx_val = acc.find("bufferView");
-    const auto* comp_type_val = acc.find("componentType");
-    const auto* count_val = acc.find("count");
-    const auto* type_val = acc.find("type");
-    if (!view_idx_val || !comp_type_val || !count_val || !type_val) {
-        return err(ErrorCode::InvalidArgument, "glTF accessor 字段不完整");
-    }
-
-    auto view_idx_res = view_idx_val->as_i64();
-    auto comp_type_res = comp_type_val->as_i64();
-    auto count_res = count_val->as_i64();
-    auto type_res = type_val->as_string();
-    if (!view_idx_res || !comp_type_res || !count_res || !type_res) {
-        return err(ErrorCode::InvalidArgument, "glTF accessor 字段类型错误");
-    }
-    if (*view_idx_res < 0 || static_cast<usize>(*view_idx_res) >= views.size()) {
+    if (acc.buffer_view < 0 || static_cast<usize>(acc.buffer_view) >= views.size()) {
         return err(ErrorCode::OutOfRange, "glTF bufferView 索引越界");
     }
-
-    const auto& view = views[static_cast<usize>(*view_idx_res)];
-    const auto* buf_idx_val = view.find("buffer");
-    const auto* byte_len_val = view.find("byteLength");
-    if (!buf_idx_val || !byte_len_val) {
-        return err(ErrorCode::InvalidArgument, "glTF bufferView 字段不完整");
+    const auto& view = views[static_cast<usize>(acc.buffer_view)];
+    if (view.buffer < 0 || static_cast<usize>(view.buffer) >= buffers.size()) {
+        return err(ErrorCode::OutOfRange, "glTF buffer 索引无效");
     }
-    auto buf_idx_res = buf_idx_val->as_i64();
-    auto byte_len_res = byte_len_val->as_i64();
-    if (!buf_idx_res || !byte_len_res || *buf_idx_res < 0 ||
-        static_cast<usize>(*buf_idx_res) >= buffers.size()) {
-        return err(ErrorCode::InvalidArgument, "glTF buffer 索引无效");
-    }
-
-    usize view_offset = 0;
-    if (const auto* vo = view.find("byteOffset")) {
-        if (auto r = vo->as_i64(); r && *r >= 0) view_offset = static_cast<usize>(*r);
-    }
-    usize acc_offset = 0;
-    if (const auto* ao = acc.find("byteOffset")) {
-        if (auto r = ao->as_i64(); r && *r >= 0) acc_offset = static_cast<usize>(*r);
-    }
-
-    const usize elem_size = component_byte_size(*comp_type_res) * accessor_component_count(*type_res);
+    const usize elem_size = component_byte_size(acc.component_type) * static_cast<usize>(acc.component_count);
     if (elem_size == 0) {
         return err(ErrorCode::Unsupported, "不支持的 glTF accessor 组件类型");
     }
-
-    usize stride = elem_size;
-    if (const auto* st = view.find("byteStride")) {
-        if (auto r = st->as_i64(); r && *r > 0) stride = static_cast<usize>(*r);
-    }
-
-    const auto& buf = buffers[static_cast<usize>(*buf_idx_res)];
-    const usize start = view_offset + acc_offset;
-    const usize count = static_cast<usize>(std::max<i64>(0, *count_res));
-    if (count > 0) {
-        const usize needed = start + (count - 1) * stride + elem_size;
+    const usize stride = view.byte_stride > 0 ? view.byte_stride : elem_size;
+    const auto& buf = buffers[static_cast<usize>(view.buffer)];
+    const usize start = view.byte_offset + acc.byte_offset;
+    if (acc.count > 0) {
+        const usize needed = start + (acc.count - 1u) * stride + elem_size;
         if (start > buf.size() || needed > buf.size()) {
             return err(ErrorCode::OutOfRange, "glTF accessor 访问超出 buffer 边界");
         }
     }
-
     return AccessorView{
         .base_ptr = buf.data() + start,
         .stride = stride,
-        .count = count,
-        .component_type = *comp_type_res,
-        .type = std::string{*type_res},
+        .count = acc.count,
+        .component_type = acc.component_type,
+        .component_count = acc.component_count,
+        .normalized = acc.normalized,
     };
 }
 
@@ -213,6 +444,111 @@ u32 read_u32_le(const byte* ptr) noexcept {
     u32 v = 0;
     std::memcpy(&v, ptr, sizeof(u32));
     return v;
+}
+
+f32 read_attr_scalar(const byte* ptr, i32 comp_type, bool normalized) noexcept {
+    switch (comp_type) {
+    case 5126: // FLOAT
+        return read_f32_le(ptr);
+    case 5121: // UNSIGNED_BYTE
+        return normalized ? (static_cast<f32>(static_cast<u8>(*ptr)) / 255.0f)
+                          : static_cast<f32>(static_cast<u8>(*ptr));
+    case 5123: // UNSIGNED_SHORT
+        return normalized ? (static_cast<f32>(read_u16_le(ptr)) / 65535.0f)
+                          : static_cast<f32>(read_u16_le(ptr));
+    default:
+        return 0.0f;
+    }
+}
+
+math::Mat4 compute_node_local_matrix(const io::JsonValue& node) {
+    if (const auto* mat_val = node.find("matrix"); mat_val && mat_val->is_array()) {
+        const auto& arr = *mat_val->as_array();
+        if (arr.size() == 16) {
+            math::Mat4 m{};
+            for (usize col = 0; col < 4; ++col) {
+                for (usize row = 0; row < 4; ++row) {
+                    m.cols[col][row] = static_cast<f32>(arr[col * 4u + row].as_f64().value_or(col == row ? 1.0 : 0.0));
+                }
+            }
+            return m;
+        }
+    }
+    math::Transform tf = math::Transform::identity();
+    if (const auto* t_val = node.find("translation"); t_val && t_val->is_array()) {
+        const auto& arr = *t_val->as_array();
+        if (arr.size() == 3) {
+            tf.position = {
+                static_cast<f32>(arr[0].as_f64().value_or(0.0)),
+                static_cast<f32>(arr[1].as_f64().value_or(0.0)),
+                static_cast<f32>(arr[2].as_f64().value_or(0.0)),
+            };
+        }
+    }
+    if (const auto* r_val = node.find("rotation"); r_val && r_val->is_array()) {
+        const auto& arr = *r_val->as_array();
+        if (arr.size() == 4) {
+            tf.rotation = math::Quat{
+                static_cast<f32>(arr[0].as_f64().value_or(0.0)),
+                static_cast<f32>(arr[1].as_f64().value_or(0.0)),
+                static_cast<f32>(arr[2].as_f64().value_or(0.0)),
+                static_cast<f32>(arr[3].as_f64().value_or(1.0)),
+            };
+        }
+    }
+    if (const auto* s_val = node.find("scale"); s_val && s_val->is_array()) {
+        const auto& arr = *s_val->as_array();
+        if (arr.size() == 3) {
+            tf.scale = {
+                static_cast<f32>(arr[0].as_f64().value_or(1.0)),
+                static_cast<f32>(arr[1].as_f64().value_or(1.0)),
+                static_cast<f32>(arr[2].as_f64().value_or(1.0)),
+            };
+        }
+    }
+    return tf.to_mat4();
+}
+
+Result<ImageData> decode_image_auto(std::span<const byte> bytes, std::string_view hint_mime_or_path) {
+    if (bytes.size() >= 8) {
+        const auto* u = reinterpret_cast<const u8*>(bytes.data());
+        if (u[0] == 137 && u[1] == 80 && u[2] == 78 && u[3] == 71) {
+            return decode_png(bytes);
+        }
+        if (u[0] == 'B' && u[1] == 'M') {
+            return decode_bmp(bytes);
+        }
+    }
+    if (hint_mime_or_path.find("png") != std::string_view::npos) {
+        return decode_png(bytes);
+    }
+    if (hint_mime_or_path.find("bmp") != std::string_view::npos) {
+        return decode_bmp(bytes);
+    }
+    return decode_tga(bytes);
+}
+
+i32 texture_info_to_image_index(
+    const io::JsonValue* tex_info,
+    const io::JsonValue* textures_doc) {
+    if (!tex_info || !tex_info->is_object() || !textures_doc || !textures_doc->is_array()) {
+        return -1;
+    }
+    const auto* idx_val = tex_info->find("index");
+    if (!idx_val) {
+        return -1;
+    }
+    auto tex_idx = idx_val->as_i64();
+    const auto& textures = *textures_doc->as_array();
+    if (!tex_idx || *tex_idx < 0 || static_cast<usize>(*tex_idx) >= textures.size()) {
+        return -1;
+    }
+    const auto* src_val = textures[static_cast<usize>(*tex_idx)].find("source");
+    if (!src_val) {
+        return -1;
+    }
+    auto img_idx = src_val->as_i64();
+    return (img_idx && *img_idx >= 0) ? static_cast<i32>(*img_idx) : -1;
 }
 
 } // namespace
@@ -453,7 +789,7 @@ Result<ImageData> decode_bmp(std::span<const byte> bytes) {
     return img;
 }
 
-Result<MeshData> load_gltf_mesh(const io::VirtualFileSystem& vfs, std::string_view virtual_path) {
+Result<GltfSceneData> load_gltf_scene(const io::VirtualFileSystem& vfs, std::string_view virtual_path) {
     auto file_bytes_res = vfs.read_bytes(virtual_path);
     if (!file_bytes_res) {
         return std::unexpected(file_bytes_res.error());
@@ -463,7 +799,7 @@ Result<MeshData> load_gltf_mesh(const io::VirtualFileSystem& vfs, std::string_vi
         return err(ErrorCode::InvalidArgument, "glTF 文件为空");
     }
 
-    std::string json_text;
+    std::string_view json_slice{};
     std::vector<byte> embedded_bin;
     bool is_glb = false;
 
@@ -486,7 +822,8 @@ Result<MeshData> load_gltf_mesh(const io::VirtualFileSystem& vfs, std::string_vi
                     return std::unexpected(chunk_data.error());
                 }
                 if (chunk_type == 0x4E4F534Au) { // "JSON"
-                    json_text.assign(reinterpret_cast<const char*>(chunk_data->data()), chunk_data->size());
+                    json_slice = std::string_view{
+                        reinterpret_cast<const char*>(chunk_data->data()), chunk_data->size()};
                 } else if (chunk_type == 0x004E4942u) { // "BIN\0"
                     embedded_bin.assign(chunk_data->begin(), chunk_data->end());
                 }
@@ -495,26 +832,71 @@ Result<MeshData> load_gltf_mesh(const io::VirtualFileSystem& vfs, std::string_vi
     }
 
     if (!is_glb) {
-        json_text.assign(reinterpret_cast<const char*>(file_bytes.data()), file_bytes.size());
+        json_slice = std::string_view{
+            reinterpret_cast<const char*>(file_bytes.data()), file_bytes.size()};
     }
 
-    auto doc_res = io::parse_json(json_text);
-    if (!doc_res) {
-        return std::unexpected(doc_res.error());
+    // 选择性切分顶层键：直接跳过动辄数十 MB 的 animations/skins 等段
+    auto slices_res = extract_gltf_top_level_slices(json_slice);
+    if (!slices_res) {
+        return std::unexpected(slices_res.error());
     }
-    const auto& doc = *doc_res;
+    const auto& slices = *slices_res;
 
-    // 加载 buffers 数组
+    auto parse_slice = [&](std::string_view key) -> Result<std::optional<io::JsonValue>> {
+        const auto it = slices.find(std::string{key});
+        if (it == slices.end()) {
+            return std::optional<io::JsonValue>{std::nullopt};
+        }
+        auto doc = io::parse_json(it->second);
+        if (!doc) {
+            return std::unexpected(doc.error());
+        }
+        return std::optional<io::JsonValue>{std::move(*doc)};
+    };
+
+    std::vector<RawGltfBufferView> raw_views;
+    if (const auto it = slices.find("bufferViews"); it != slices.end()) {
+        auto vr = parse_gltf_buffer_views(it->second);
+        if (!vr) {
+            return std::unexpected(vr.error());
+        }
+        raw_views = std::move(*vr);
+    }
+
+    std::vector<RawGltfAccessor> raw_accessors;
+    if (const auto it = slices.find("accessors"); it != slices.end()) {
+        auto ar = parse_gltf_accessors(it->second);
+        if (!ar) {
+            return std::unexpected(ar.error());
+        }
+        raw_accessors = std::move(*ar);
+    }
+
+    auto buffers_opt = parse_slice("buffers");
+    auto meshes_opt = parse_slice("meshes");
+    auto scenes_opt = parse_slice("scenes");
+    auto scene_idx_opt = parse_slice("scene");
+    auto nodes_opt = parse_slice("nodes");
+    auto materials_opt = parse_slice("materials");
+    auto textures_opt = parse_slice("textures");
+    auto images_opt = parse_slice("images");
+    if (!buffers_opt || !meshes_opt || !scenes_opt || !scene_idx_opt ||
+        !nodes_opt || !materials_opt || !textures_opt || !images_opt) {
+        return err(ErrorCode::InvalidArgument, "glTF 核心段 JSON 解析失败");
+    }
+
+    // 1. 加载 buffers
     std::vector<std::vector<byte>> buffers;
     const std::string base_dir = parent_virtual_dir(virtual_path);
-    if (const auto* bufs_val = doc.find("buffers"); bufs_val && bufs_val->is_array()) {
-        const auto& bufs_arr = *bufs_val->as_array();
+    if (*buffers_opt && (*buffers_opt)->is_array()) {
+        const auto& bufs_arr = *(*buffers_opt)->as_array();
         buffers.reserve(bufs_arr.size());
         for (usize i = 0; i < bufs_arr.size(); ++i) {
             const auto* uri_val = bufs_arr[i].find("uri");
             if (!uri_val) {
                 if (i == 0 && !embedded_bin.empty()) {
-                    buffers.push_back(embedded_bin);
+                    buffers.push_back(std::move(embedded_bin));
                 } else {
                     return err(ErrorCode::InvalidArgument, "glTF buffer 缺少 uri 且无内嵌 BIN 块");
                 }
@@ -543,148 +925,428 @@ Result<MeshData> load_gltf_mesh(const io::VirtualFileSystem& vfs, std::string_vi
         }
     }
 
-    const auto* meshes_val = doc.find("meshes");
-    if (!meshes_val || !meshes_val->is_array() || meshes_val->as_array()->empty()) {
+    if (!*meshes_opt || !(*meshes_opt)->is_array() || (*meshes_opt)->as_array()->empty()) {
         return err(ErrorCode::NotFound, "glTF 文件中未找到 meshes");
     }
-    const auto& first_mesh = (*meshes_val->as_array())[0];
-    const auto* prims_val = first_mesh.find("primitives");
-    if (!prims_val || !prims_val->is_array() || prims_val->as_array()->empty()) {
-        return err(ErrorCode::NotFound, "glTF mesh 中未找到 primitives");
+    const auto& meshes_arr = *(*meshes_opt)->as_array();
+
+    GltfSceneData scene_out{};
+
+    // 2. 解析材质元数据
+    const io::JsonValue* textures_ptr = (*textures_opt && (*textures_opt)->is_array()) ? &(**textures_opt) : nullptr;
+    if (*materials_opt && (*materials_opt)->is_array()) {
+        const auto& mats_arr = *(*materials_opt)->as_array();
+        scene_out.materials.reserve(mats_arr.size());
+        for (const auto& mat_val : mats_arr) {
+            GltfMaterialData m{};
+            if (const auto* n = mat_val.find("name")) {
+                if (auto s = n->as_string()) m.name = std::string{*s};
+            }
+            if (const auto* pbr = mat_val.find("pbrMetallicRoughness"); pbr && pbr->is_object()) {
+                if (const auto* bc = pbr->find("baseColorFactor"); bc && bc->is_array() && bc->as_array()->size() == 4) {
+                    const auto& a = *bc->as_array();
+                    m.base_color_factor = {
+                        static_cast<f32>(a[0].as_f64().value_or(1.0)),
+                        static_cast<f32>(a[1].as_f64().value_or(1.0)),
+                        static_cast<f32>(a[2].as_f64().value_or(1.0)),
+                        static_cast<f32>(a[3].as_f64().value_or(1.0)),
+                    };
+                }
+                if (const auto* mf = pbr->find("metallicFactor")) {
+                    m.metallic_factor = static_cast<f32>(mf->as_f64().value_or(0.0));
+                }
+                if (const auto* rf = pbr->find("roughnessFactor")) {
+                    m.roughness_factor = static_cast<f32>(rf->as_f64().value_or(0.65));
+                }
+                m.base_color_image = texture_info_to_image_index(pbr->find("baseColorTexture"), textures_ptr);
+                m.metallic_roughness_image = texture_info_to_image_index(pbr->find("metallicRoughnessTexture"), textures_ptr);
+            }
+            if (const auto* ef = mat_val.find("emissiveFactor"); ef && ef->is_array() && ef->as_array()->size() == 3) {
+                const auto& a = *ef->as_array();
+                m.emissive_factor = {
+                    static_cast<f32>(a[0].as_f64().value_or(0.0)),
+                    static_cast<f32>(a[1].as_f64().value_or(0.0)),
+                    static_cast<f32>(a[2].as_f64().value_or(0.0)),
+                };
+            }
+            m.normal_image = texture_info_to_image_index(mat_val.find("normalTexture"), textures_ptr);
+            m.emissive_image = texture_info_to_image_index(mat_val.find("emissiveTexture"), textures_ptr);
+            if (const auto* am = mat_val.find("alphaMode")) {
+                if (auto s = am->as_string()) m.alpha_mode = std::string{*s};
+            }
+            if (const auto* ac = mat_val.find("alphaCutoff")) {
+                m.alpha_cutoff = static_cast<f32>(ac->as_f64().value_or(0.5));
+            }
+            if (const auto* ds = mat_val.find("doubleSided")) {
+                m.double_sided = ds->as_bool().value_or(false);
+            }
+            scene_out.materials.push_back(std::move(m));
+        }
     }
 
-    MeshData out{};
-    for (const auto& prim : *prims_val->as_array()) {
-        const auto* attrs = prim.find("attributes");
-        if (!attrs || !attrs->is_object()) {
-            return err(ErrorCode::InvalidArgument, "glTF primitive 缺少 attributes");
-        }
+    // 3. 收集活动场景中所有需要渲染的 (mesh_idx, world_mat, node_name)
+    struct MeshDrawRef {
+        usize mesh_index{0};
+        math::Mat4 world_matrix{math::Mat4::identity()};
+        std::string node_name{};
+    };
+    std::vector<MeshDrawRef> draw_refs;
 
-        const auto* pos_idx_val = attrs->find("POSITION");
-        if (!pos_idx_val) {
-            return err(ErrorCode::InvalidArgument, "glTF primitive 缺少必需的 POSITION 属性");
-        }
-        auto pos_idx = pos_idx_val->as_i64();
-        if (!pos_idx || *pos_idx < 0) {
-            return err(ErrorCode::InvalidArgument, "glTF POSITION 索引无效");
-        }
-        auto pos_view = resolve_accessor(doc, buffers, static_cast<usize>(*pos_idx));
-        if (!pos_view) {
-            return std::unexpected(pos_view.error());
-        }
-        if (pos_view->type != "VEC3" || pos_view->component_type != 5126) {
-            return err(ErrorCode::Unsupported, "glTF POSITION 必须是 float VEC3");
-        }
-
-        std::optional<AccessorView> norm_view;
-        if (const auto* norm_idx_val = attrs->find("NORMAL")) {
-            if (auto idx = norm_idx_val->as_i64(); idx && *idx >= 0) {
-                if (auto r = resolve_accessor(doc, buffers, static_cast<usize>(*idx))) {
-                    if (r->type == "VEC3" && r->component_type == 5126) norm_view = *r;
+    if (*nodes_opt && (*nodes_opt)->is_array()) {
+        const auto& nodes_arr = *(*nodes_opt)->as_array();
+        auto visit = [&](auto&& self, usize node_idx, const math::Mat4& parent_world, u32 depth) -> void {
+            if (node_idx >= nodes_arr.size() || depth > 256u) {
+                return;
+            }
+            const auto& node = nodes_arr[node_idx];
+            const math::Mat4 world = parent_world * compute_node_local_matrix(node);
+            if (const auto* mesh_val = node.find("mesh")) {
+                if (auto mi = mesh_val->as_i64(); mi && *mi >= 0 && static_cast<usize>(*mi) < meshes_arr.size()) {
+                    std::string nname;
+                    if (const auto* nv = node.find("name")) {
+                        if (auto s = nv->as_string()) nname = std::string{*s};
+                    }
+                    draw_refs.push_back(MeshDrawRef{
+                        .mesh_index = static_cast<usize>(*mi),
+                        .world_matrix = world,
+                        .node_name = std::move(nname),
+                    });
                 }
             }
-        }
-
-        std::optional<AccessorView> uv_view;
-        if (const auto* uv_idx_val = attrs->find("TEXCOORD_0")) {
-            if (auto idx = uv_idx_val->as_i64(); idx && *idx >= 0) {
-                if (auto r = resolve_accessor(doc, buffers, static_cast<usize>(*idx))) {
-                    if (r->type == "VEC2" && r->component_type == 5126) uv_view = *r;
+            if (const auto* ch_val = node.find("children"); ch_val && ch_val->is_array()) {
+                for (const auto& c : *ch_val->as_array()) {
+                    if (auto ci = c.as_i64(); ci && *ci >= 0) {
+                        self(self, static_cast<usize>(*ci), world, depth + 1u);
+                    }
                 }
             }
-        }
+        };
 
-        std::optional<AccessorView> col_view;
-        if (const auto* col_idx_val = attrs->find("COLOR_0")) {
-            if (auto idx = col_idx_val->as_i64(); idx && *idx >= 0) {
-                if (auto r = resolve_accessor(doc, buffers, static_cast<usize>(*idx))) {
-                    if (r->component_type == 5126 && (r->type == "VEC3" || r->type == "VEC4")) {
-                        col_view = *r;
+        if (*scenes_opt && (*scenes_opt)->is_array() && !(*scenes_opt)->as_array()->empty()) {
+            usize active_scene = 0;
+            if (*scene_idx_opt) {
+                if (auto si = (*scene_idx_opt)->as_i64(); si && *si >= 0 &&
+                    static_cast<usize>(*si) < (*scenes_opt)->as_array()->size()) {
+                    active_scene = static_cast<usize>(*si);
+                }
+            }
+            const auto& sc = (*(*scenes_opt)->as_array())[active_scene];
+            if (const auto* root_nodes = sc.find("nodes"); root_nodes && root_nodes->is_array()) {
+                for (const auto& rn : *root_nodes->as_array()) {
+                    if (auto ni = rn.as_i64(); ni && *ni >= 0) {
+                        visit(visit, static_cast<usize>(*ni), math::Mat4::identity(), 0u);
                     }
                 }
             }
         }
+    }
 
-        const auto base_vertex = static_cast<u32>(out.vertices.size());
-        out.vertices.reserve(out.vertices.size() + pos_view->count);
-        for (usize i = 0; i < pos_view->count; ++i) {
-            Vertex3D v{};
-            const byte* p = pos_view->base_ptr + i * pos_view->stride;
-            v.position = {read_f32_le(p), read_f32_le(p + 4), read_f32_le(p + 8)};
-            if (norm_view && i < norm_view->count) {
-                const byte* n = norm_view->base_ptr + i * norm_view->stride;
-                v.normal = {read_f32_le(n), read_f32_le(n + 4), read_f32_le(n + 8)};
+    if (draw_refs.empty()) {
+        for (usize mi = 0; mi < meshes_arr.size(); ++mi) {
+            std::string mname;
+            if (const auto* nv = meshes_arr[mi].find("name")) {
+                if (auto s = nv->as_string()) mname = std::string{*s};
             }
-            if (uv_view && i < uv_view->count) {
-                const byte* t = uv_view->base_ptr + i * uv_view->stride;
-                v.uv = {read_f32_le(t), read_f32_le(t + 4)};
+            draw_refs.push_back(MeshDrawRef{
+                .mesh_index = mi,
+                .world_matrix = math::Mat4::identity(),
+                .node_name = std::move(mname),
+            });
+        }
+    }
+
+    // 4. 解析并按索引压缩每个子网格（消除共享巨型顶点缓冲的未引用顶点）
+    std::unordered_set<i32> used_images;
+    scene_out.bounds = math::Aabb::empty();
+
+    for (const auto& ref : draw_refs) {
+        const auto& mesh_obj = meshes_arr[ref.mesh_index];
+        const auto* prims_val = mesh_obj.find("primitives");
+        if (!prims_val || !prims_val->is_array() || prims_val->as_array()->empty()) {
+            continue;
+        }
+        const auto& prims_arr = *prims_val->as_array();
+        const math::Mat4& world = ref.world_matrix;
+        const bool is_identity = (world == math::Mat4::identity());
+        math::Mat4 normal_mat = math::Mat4::identity();
+        if (!is_identity) {
+            if (auto inv = world.inverse()) {
+                normal_mat = inv->transpose();
+            } else {
+                normal_mat = world;
             }
-            if (col_view && i < col_view->count) {
-                const byte* c = col_view->base_ptr + i * col_view->stride;
-                v.color = {
-                    read_f32_le(c),
-                    read_f32_le(c + 4),
-                    read_f32_le(c + 8),
-                    col_view->type == "VEC4" ? read_f32_le(c + 12) : 1.0f,
-                };
-            }
-            out.vertices.push_back(v);
         }
 
-        const usize base_index = out.indices.size();
-        if (const auto* indices_idx_val = prim.find("indices")) {
-            auto idx = indices_idx_val->as_i64();
-            if (!idx || *idx < 0) {
-                return err(ErrorCode::InvalidArgument, "glTF indices 索引无效");
-            }
-            auto idx_view = resolve_accessor(doc, buffers, static_cast<usize>(*idx));
-            if (!idx_view) {
-                return std::unexpected(idx_view.error());
-            }
-            out.indices.reserve(out.indices.size() + idx_view->count);
-            for (usize i = 0; i < idx_view->count; ++i) {
-                const byte* ptr = idx_view->base_ptr + i * idx_view->stride;
-                u32 v_idx = 0;
-                if (idx_view->component_type == 5121) { // UNSIGNED_BYTE
-                    v_idx = static_cast<u32>(*ptr);
-                } else if (idx_view->component_type == 5123) { // UNSIGNED_SHORT
-                    v_idx = static_cast<u32>(read_u16_le(ptr));
-                } else if (idx_view->component_type == 5125) { // UNSIGNED_INT
-                    v_idx = read_u32_le(ptr);
-                } else {
-                    return err(ErrorCode::Unsupported, "不支持的 glTF 索引类型");
+        for (usize pi = 0; pi < prims_arr.size(); ++pi) {
+            const auto& prim = prims_arr[pi];
+            if (const auto* mode_val = prim.find("mode")) {
+                if (auto mode = mode_val->as_i64(); mode && *mode != 4) {
+                    continue; // 仅处理 TRIANGLES
                 }
-                out.indices.push_back(base_vertex + v_idx);
             }
-        } else {
-            out.indices.reserve(out.indices.size() + pos_view->count);
-            for (u32 i = 0; i < static_cast<u32>(pos_view->count); ++i) {
-                out.indices.push_back(base_vertex + i);
+            const auto* attrs = prim.find("attributes");
+            if (!attrs || !attrs->is_object()) {
+                continue;
             }
-        }
+            const auto* pos_idx_val = attrs->find("POSITION");
+            if (!pos_idx_val) {
+                continue;
+            }
+            auto pos_idx = pos_idx_val->as_i64();
+            if (!pos_idx || *pos_idx < 0) {
+                continue;
+            }
+            auto pos_view = resolve_raw_accessor(raw_accessors, raw_views, buffers, static_cast<usize>(*pos_idx));
+            if (!pos_view || pos_view->component_count != 3 || pos_view->component_type != 5126) {
+                continue;
+            }
 
-        // 若原始 glTF 缺少法线，则自动按三角形面法线累加平滑计算
-        if (!norm_view) {
-            for (usize i = base_vertex; i < out.vertices.size(); ++i) {
-                out.vertices[i].normal = math::Vec3::zero();
+            std::optional<AccessorView> norm_view;
+            if (const auto* nv = attrs->find("NORMAL")) {
+                if (auto idx = nv->as_i64(); idx && *idx >= 0) {
+                    if (auto r = resolve_raw_accessor(raw_accessors, raw_views, buffers, static_cast<usize>(*idx))) {
+                        if (r->component_count == 3 && r->component_type == 5126) norm_view = *r;
+                    }
+                }
             }
-            for (usize i = base_index; i + 2 < out.indices.size(); i += 3) {
-                auto& v0 = out.vertices[out.indices[i + 0]];
-                auto& v1 = out.vertices[out.indices[i + 1]];
-                auto& v2 = out.vertices[out.indices[i + 2]];
-                const math::Vec3 fn = math::cross(v1.position - v0.position, v2.position - v0.position);
-                v0.normal += fn;
-                v1.normal += fn;
-                v2.normal += fn;
+            std::optional<AccessorView> uv_view;
+            if (const auto* uvv = attrs->find("TEXCOORD_0")) {
+                if (auto idx = uvv->as_i64(); idx && *idx >= 0) {
+                    if (auto r = resolve_raw_accessor(raw_accessors, raw_views, buffers, static_cast<usize>(*idx))) {
+                        if (r->component_count == 2) uv_view = *r;
+                    }
+                }
             }
-            for (usize i = base_vertex; i < out.vertices.size(); ++i) {
-                out.vertices[i].normal = math::normalize_safe(out.vertices[i].normal, math::Vec3::up());
+            std::optional<AccessorView> col_view;
+            if (const auto* cv = attrs->find("COLOR_0")) {
+                if (auto idx = cv->as_i64(); idx && *idx >= 0) {
+                    if (auto r = resolve_raw_accessor(raw_accessors, raw_views, buffers, static_cast<usize>(*idx))) {
+                        if (r->component_count == 3 || r->component_count == 4) col_view = *r;
+                    }
+                }
+            }
+
+            auto read_vertex = [&](usize vi) -> Vertex3D {
+                Vertex3D v{};
+                const byte* p = pos_view->base_ptr + vi * pos_view->stride;
+                const math::Vec3 raw_pos{read_f32_le(p), read_f32_le(p + 4), read_f32_le(p + 8)};
+                v.position = is_identity ? raw_pos : world.transform_point(raw_pos);
+                if (norm_view && vi < norm_view->count) {
+                    const byte* n = norm_view->base_ptr + vi * norm_view->stride;
+                    const math::Vec3 raw_n{read_f32_le(n), read_f32_le(n + 4), read_f32_le(n + 8)};
+                    v.normal = math::normalize_safe(
+                        is_identity ? raw_n : normal_mat.transform_vector(raw_n),
+                        math::Vec3::up());
+                }
+                if (uv_view && vi < uv_view->count) {
+                    const byte* t = uv_view->base_ptr + vi * uv_view->stride;
+                    const usize csz = component_byte_size(uv_view->component_type);
+                    v.uv = {
+                        read_attr_scalar(t, uv_view->component_type, uv_view->normalized),
+                        read_attr_scalar(t + csz, uv_view->component_type, uv_view->normalized),
+                    };
+                }
+                if (col_view && vi < col_view->count) {
+                    const byte* c = col_view->base_ptr + vi * col_view->stride;
+                    const usize csz = component_byte_size(col_view->component_type);
+                    v.color = {
+                        read_attr_scalar(c, col_view->component_type, col_view->normalized),
+                        read_attr_scalar(c + csz, col_view->component_type, col_view->normalized),
+                        read_attr_scalar(c + csz * 2u, col_view->component_type, col_view->normalized),
+                        col_view->component_count == 4
+                            ? read_attr_scalar(c + csz * 3u, col_view->component_type, col_view->normalized)
+                            : 1.0f,
+                    };
+                }
+                return v;
+            };
+
+            GltfSubMeshData sub{};
+            if (!ref.node_name.empty()) {
+                sub.name = prims_arr.size() > 1
+                               ? std::format("{}_prim{}", ref.node_name, pi)
+                               : ref.node_name;
+            } else {
+                sub.name = std::format("mesh{}_prim{}", ref.mesh_index, pi);
+            }
+            if (const auto* mat_idx_val = prim.find("material")) {
+                if (auto mi = mat_idx_val->as_i64(); mi && *mi >= 0 &&
+                    static_cast<usize>(*mi) < scene_out.materials.size()) {
+                    sub.material_index = static_cast<i32>(*mi);
+                    const auto& md = scene_out.materials[static_cast<usize>(*mi)];
+                    if (md.base_color_image >= 0) used_images.insert(md.base_color_image);
+                    if (md.normal_image >= 0) used_images.insert(md.normal_image);
+                    if (md.metallic_roughness_image >= 0) used_images.insert(md.metallic_roughness_image);
+                    if (md.emissive_image >= 0) used_images.insert(md.emissive_image);
+                }
+            }
+
+            if (const auto* indices_idx_val = prim.find("indices")) {
+                auto idx = indices_idx_val->as_i64();
+                if (!idx || *idx < 0) {
+                    return err(ErrorCode::InvalidArgument, "glTF indices 索引无效");
+                }
+                auto idx_view = resolve_raw_accessor(raw_accessors, raw_views, buffers, static_cast<usize>(*idx));
+                if (!idx_view) {
+                    return std::unexpected(idx_view.error());
+                }
+                sub.mesh.indices.reserve(idx_view->count);
+                constexpr u32 kUnmapped = std::numeric_limits<u32>::max();
+                std::vector<u32> dense_remap;
+                std::unordered_map<u32, u32> sparse_remap;
+                const bool use_dense = (pos_view->count <= 500'000u);
+                if (use_dense) {
+                    dense_remap.assign(pos_view->count, kUnmapped);
+                }
+
+                for (usize i = 0; i < idx_view->count; ++i) {
+                    const byte* ptr = idx_view->base_ptr + i * idx_view->stride;
+                    u32 src_vi = 0;
+                    if (idx_view->component_type == 5121) {
+                        src_vi = static_cast<u32>(*ptr);
+                    } else if (idx_view->component_type == 5123) {
+                        src_vi = static_cast<u32>(read_u16_le(ptr));
+                    } else if (idx_view->component_type == 5125) {
+                        src_vi = read_u32_le(ptr);
+                    } else {
+                        return err(ErrorCode::Unsupported, "不支持的 glTF 索引类型");
+                    }
+                    if (src_vi >= pos_view->count) {
+                        return err(ErrorCode::OutOfRange, "glTF 顶点索引越界");
+                    }
+
+                    u32 dst_vi = 0;
+                    if (use_dense) {
+                        if (dense_remap[src_vi] == kUnmapped) {
+                            dst_vi = static_cast<u32>(sub.mesh.vertices.size());
+                            dense_remap[src_vi] = dst_vi;
+                            sub.mesh.vertices.push_back(read_vertex(src_vi));
+                        } else {
+                            dst_vi = dense_remap[src_vi];
+                        }
+                    } else {
+                        auto [it, inserted] = sparse_remap.emplace(src_vi, static_cast<u32>(sub.mesh.vertices.size()));
+                        if (inserted) {
+                            sub.mesh.vertices.push_back(read_vertex(src_vi));
+                        }
+                        dst_vi = it->second;
+                    }
+                    sub.mesh.indices.push_back(dst_vi);
+                }
+            } else {
+                sub.mesh.vertices.reserve(pos_view->count);
+                sub.mesh.indices.reserve(pos_view->count);
+                for (usize i = 0; i < pos_view->count; ++i) {
+                    sub.mesh.vertices.push_back(read_vertex(i));
+                    sub.mesh.indices.push_back(static_cast<u32>(i));
+                }
+            }
+
+            if (sub.mesh.vertices.empty() || sub.mesh.indices.empty()) {
+                continue;
+            }
+
+            if (!norm_view) {
+                for (auto& v : sub.mesh.vertices) {
+                    v.normal = math::Vec3::zero();
+                }
+                for (usize i = 0; i + 2 < sub.mesh.indices.size(); i += 3) {
+                    auto& v0 = sub.mesh.vertices[sub.mesh.indices[i + 0]];
+                    auto& v1 = sub.mesh.vertices[sub.mesh.indices[i + 1]];
+                    auto& v2 = sub.mesh.vertices[sub.mesh.indices[i + 2]];
+                    const math::Vec3 fn = math::cross(v1.position - v0.position, v2.position - v0.position);
+                    v0.normal += fn;
+                    v1.normal += fn;
+                    v2.normal += fn;
+                }
+                for (auto& v : sub.mesh.vertices) {
+                    v.normal = math::normalize_safe(v.normal, math::Vec3::up());
+                }
+            }
+
+            sub.mesh.recompute_bounds();
+            if (sub.mesh.bounds.is_valid()) {
+                scene_out.bounds.expand(sub.mesh.bounds.min);
+                scene_out.bounds.expand(sub.mesh.bounds.max);
+            }
+            scene_out.submeshes.push_back(std::move(sub));
+        }
+    }
+
+    if (scene_out.submeshes.empty()) {
+        return err(ErrorCode::NotFound, "glTF 文件中未解析到任何有效三角形子网格");
+    }
+
+    // 5. 按需解码被引用的内嵌/外链贴图（PNG/BMP/TGA）
+    if (*images_opt && (*images_opt)->is_array()) {
+        const auto& imgs_arr = *(*images_opt)->as_array();
+        scene_out.images.resize(imgs_arr.size());
+        for (i32 img_idx : used_images) {
+            if (img_idx < 0 || static_cast<usize>(img_idx) >= imgs_arr.size()) {
+                continue;
+            }
+            const auto& img_obj = imgs_arr[static_cast<usize>(img_idx)];
+            std::string mime;
+            if (const auto* mv = img_obj.find("mimeType")) {
+                if (auto s = mv->as_string()) mime = std::string{*s};
+            }
+            if (const auto* bv_val = img_obj.find("bufferView")) {
+                if (auto bvi = bv_val->as_i64(); bvi && *bvi >= 0 && static_cast<usize>(*bvi) < raw_views.size()) {
+                    const auto& bv = raw_views[static_cast<usize>(*bvi)];
+                    if (bv.buffer >= 0 && static_cast<usize>(bv.buffer) < buffers.size()) {
+                        const auto& buf = buffers[static_cast<usize>(bv.buffer)];
+                        if (bv.byte_offset <= buf.size() && bv.byte_length <= (buf.size() - bv.byte_offset)) {
+                            const std::span<const byte> img_span{buf.data() + bv.byte_offset, bv.byte_length};
+                            if (auto dec = decode_image_auto(img_span, mime)) {
+                                scene_out.images[static_cast<usize>(img_idx)] = std::move(*dec);
+                            } else {
+                                log::warn("[glTF] 解码内嵌贴图 #{} 失败: {}", img_idx, dec.error().format());
+                            }
+                        }
+                    }
+                }
+            } else if (const auto* uri_val = img_obj.find("uri")) {
+                if (auto uri_res = uri_val->as_string()) {
+                    const std::string_view uri = *uri_res;
+                    if (uri.starts_with("data:")) {
+                        if (const usize comma = uri.find(','); comma != std::string_view::npos) {
+                            if (auto decoded = decode_base64(uri.substr(comma + 1))) {
+                                if (auto dec = decode_image_auto(*decoded, mime)) {
+                                    scene_out.images[static_cast<usize>(img_idx)] = std::move(*dec);
+                                }
+                            }
+                        }
+                    } else {
+                        if (auto bytes = vfs.read_bytes(join_virtual_path(base_dir, uri))) {
+                            if (auto dec = decode_image_auto(*bytes, uri)) {
+                                scene_out.images[static_cast<usize>(img_idx)] = std::move(*dec);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    out.recompute_bounds();
-    return out;
+    return scene_out;
+}
+
+Result<MeshData> load_gltf_mesh(const io::VirtualFileSystem& vfs, std::string_view virtual_path) {
+    auto scene_res = load_gltf_scene(vfs, virtual_path);
+    if (!scene_res) {
+        return std::unexpected(scene_res.error());
+    }
+    MeshData merged{};
+    for (const auto& sub : scene_res->submeshes) {
+        const auto base = static_cast<u32>(merged.vertices.size());
+        merged.vertices.insert(merged.vertices.end(), sub.mesh.vertices.begin(), sub.mesh.vertices.end());
+        merged.indices.reserve(merged.indices.size() + sub.mesh.indices.size());
+        for (u32 idx : sub.mesh.indices) {
+            merged.indices.push_back(base + idx);
+        }
+    }
+    merged.recompute_bounds();
+    return merged;
 }
 
 // ============================================================================
@@ -818,7 +1480,7 @@ struct HuffTable {
     }
 };
 
-Result<std::vector<u8>> inflate_zlib(std::span<const u8> zlib) {
+Result<std::vector<u8>> inflate_zlib(std::span<const u8> zlib, usize expected_size = 0) {
     if (zlib.size() < 6) {
         return err(ErrorCode::InvalidArgument, "zlib 数据长度过短");
     }
@@ -853,6 +1515,9 @@ Result<std::vector<u8>> inflate_zlib(std::span<const u8> zlib) {
 
     BitReader br{zlib.data() + 2, zlib.size() - 6};
     std::vector<u8> out;
+    if (expected_size > 0) {
+        out.reserve(expected_size);
+    }
     bool bfinal = false;
     while (!bfinal) {
         auto bf = br.read_bits(1);
@@ -1100,12 +1765,12 @@ Result<ImageData> decode_png(std::span<const byte> bytes) {
     default: return err(ErrorCode::Unsupported, "不支持的 PNG 颜色类型");
     }
 
-    auto inflated = inflate_zlib(idat);
+    const usize stride = static_cast<usize>(w) * bpp;
+    const usize expected = static_cast<usize>(h) * (stride + 1u);
+    auto inflated = inflate_zlib(idat, expected);
     if (!inflated) {
         return std::unexpected(inflated.error());
     }
-    const usize stride = static_cast<usize>(w) * bpp;
-    const usize expected = static_cast<usize>(h) * (stride + 1u);
     if (inflated->size() < expected) {
         return err(ErrorCode::InvalidArgument, "PNG 解压后像素数据不足");
     }

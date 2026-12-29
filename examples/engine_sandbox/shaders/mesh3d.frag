@@ -186,6 +186,9 @@ void main() {
     vec4 tex = texture(u_albedo, in_uv);
     vec3 albedo = tex.rgb * in_color.rgb;
     float alpha = tex.a * in_color.a;
+    if (alpha < 0.25) {
+        discard;
+    }
 
     vec4 mr_sample = texture(u_mr_map, in_uv);
     float metallic = clamp(in_pbr_params.x * mr_sample.b, 0.0, 1.0);

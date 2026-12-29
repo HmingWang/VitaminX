@@ -1,16 +1,16 @@
 // ============================================================================
 // 模块分区：vx.engine:animation（骨骼蒙皮动画、交叉融合、状态机与事件）
-// 功能：定义 80 字节蒙皮顶点布局、最多 64 骨骼的 Skeleton / AnimationClip
+// 功能：定义 80 字节蒙皮顶点布局、最多 256 骨骼的 Skeleton / AnimationClip
 //       数据结构、关键帧事件、双剪辑交叉淡入淡出混合（Crossfade）、轻量动画
 //       状态机（AnimationStateMachine）、全局骨骼姿态导出（供骨骼挂点 Socket），
-//       以及程序化双动作演示骨骼灯塔与 glTF 蒙皮加载接口。
+//       多材质子网格蒙皮资产与完整 glTF 2.0 骨骼动画加载接口。
 // 核心接口：
-//   kMaxSkinJoints (64), SkinnedVertex3D（80B）, Joint, Skeleton
-//   AnimationEvent, AnimationChannel, AnimationClip, SkeletonAsset, GpuSkinnedMesh
-//   AnimationState, AnimationTransition, AnimationStateMachine
-//   AnimatorComponent（crossfade_to/find_bone_pose）
+//   kMaxSkinJoints (256), SkinnedVertex3D（80B）, Joint, Skeleton
+//   SkinnedSubMesh, GpuSkinnedSubMesh, AnimationEvent, AnimationChannel, AnimationClip
+//   SkeletonAsset, GpuSkinnedMesh, AnimationStateMachine, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation(), advance_animator()
-//   make_demo_skinned_beacon(), create_gpu_skinned_mesh(), destroy_gpu_skinned_mesh()
+//   has_gltf_skin(), load_gltf_skinned_asset(), make_demo_skinned_beacon()
+//   create_gpu_skinned_mesh(), destroy_gpu_skinned_mesh()
 // 依赖：vx.core, vx.math, vx.io, vx.rhi
 // 用法：
 //   import vx.engine;
@@ -27,10 +27,13 @@ import vx.core;
 import vx.math;
 import vx.io;
 import vx.rhi;
+import :components;
+import :assets;
+import :loaders;
 
 export namespace vx::engine {
 
-inline constexpr usize kMaxSkinJoints = 64;
+inline constexpr usize kMaxSkinJoints = 256;
 
 // GPU 骨骼蒙皮顶点布局：12 + 12 + 16 + 8 + 16 + 16 = 80 字节
 struct SkinnedVertex3D {
@@ -44,10 +47,11 @@ struct SkinnedVertex3D {
 
 static_assert(std::is_trivially_copyable_v<SkinnedVertex3D> && sizeof(SkinnedVertex3D) == 80);
 
-// 骨骼节点定义
+// 骨骼节点定义（pre_transform 保存非骨骼中间 Pivot 父节点的累积变换）
 struct Joint {
     std::string name{};
     i32 parent_index{-1};
+    math::Mat4 pre_transform{math::Mat4::identity()};
     math::Transform rest_local{math::Transform::identity()};
     math::Mat4 inverse_bind_matrix{math::Mat4::identity()};
 };
@@ -82,13 +86,40 @@ struct AnimationClip {
     std::vector<AnimationEvent> events{};
 };
 
-// 完整 CPU 蒙皮资产（网格 + 骨架 + 动画片段）
+// 按材质分组的 CPU 蒙皮子网格
+struct SkinnedSubMesh {
+    u32 index_offset{0};
+    u32 index_count{0};
+    math::Color base_color{math::Color::white()};
+    f32 metallic{0.0f};
+    f32 roughness{0.65f};
+    f32 emissive_strength{0.0f};
+    i32 albedo_image{-1};
+    i32 normal_image{-1};
+};
+
+// 按材质分组的 GPU 蒙皮子网格
+struct GpuSkinnedSubMesh {
+    u32 index_offset{0};
+    u32 index_count{0};
+    TextureAssetHandle albedo_texture{TextureAssetHandle::invalid()};
+    TextureAssetHandle normal_texture{TextureAssetHandle::invalid()};
+    math::Color base_color{math::Color::white()};
+    f32 metallic{0.0f};
+    f32 roughness{0.65f};
+    f32 emissive_strength{0.0f};
+};
+
+// 完整 CPU 蒙皮资产（网格 + 骨架 + 动画片段 + 可选多材质子网格与贴图）
 struct SkeletonAsset {
     std::vector<SkinnedVertex3D> vertices{};
     std::vector<u32> indices{};
     math::Aabb bounds{math::Aabb::empty()};
     Skeleton skeleton{};
     std::vector<AnimationClip> clips{};
+    std::vector<SkinnedSubMesh> submeshes{};
+    std::vector<ImageData> images{};
+    usize default_clip_index{0};
 };
 
 // GPU 蒙皮网格缓冲资源
@@ -97,6 +128,7 @@ struct GpuSkinnedMesh {
     rhi::BufferHandle index_buffer{rhi::BufferHandle::invalid()};
     u32 index_count{0};
     math::Aabb bounds{math::Aabb::empty()};
+    std::vector<GpuSkinnedSubMesh> submeshes{};
 };
 
 // 轻量动画状态机状态与转移规则
@@ -201,14 +233,21 @@ void evaluate_blended_animation(
 // 推进单个 AnimatorComponent（处理状态机转移、混合计时、事件触发与骨骼求解）
 void advance_animator(AnimatorComponent& anim, f32 dt);
 
-// 上传 / 释放 GPU 蒙皮网格
-Result<GpuSkinnedMesh> create_gpu_skinned_mesh(rhi::IDevice& device, const SkeletonAsset& asset);
+// 上传 / 释放 GPU 蒙皮网格（可选传入 AssetManager 自动上传子网格材质贴图）
+Result<GpuSkinnedMesh> create_gpu_skinned_mesh(
+    rhi::IDevice& device,
+    const SkeletonAsset& asset,
+    AssetManager* assets = nullptr,
+    std::string_view asset_key = {});
 void destroy_gpu_skinned_mesh(rhi::IDevice& device, GpuSkinnedMesh& mesh);
 
 // 程序化三节骨骼灯塔（含 "Sway" 与 "AlertWave" 两个动作片段及关键帧事件）
 SkeletonAsset make_demo_skinned_beacon();
 
-// 轻量 glTF 2.0 骨骼动画加载器（支持 skins / animations / JOINTS_0 / WEIGHTS_0）
+// 快速检测 glTF/GLB 文件是否包含 skins 骨骼蒙皮定义
+bool has_gltf_skin(const io::VirtualFileSystem& vfs, std::string_view virtual_path);
+
+// 完整 glTF 2.0 骨骼动画加载器（支持最多 256 骨骼、中间 Pivot 父节点、多材质贴图与流式动画解析）
 Result<SkeletonAsset> load_gltf_skinned_asset(
     const io::VirtualFileSystem& vfs,
     std::string_view virtual_path);
