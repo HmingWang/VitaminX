@@ -145,6 +145,33 @@ if (WIN32 AND VX_HAS_SDL3)
     )
 endif ()
 
+# Phase 17: 可视化引擎编辑器工作台（ImGui Docking 四联工作台 + 离屏 3D 视口 + Gizmo）
+add_executable(vx_editor editor/main.cpp)
+target_link_libraries(vx_editor
+    PRIVATE
+        VitaminX::Engine
+        VitaminX::ProjectOptions
+)
+target_compile_definitions(vx_editor
+    PRIVATE
+        VX_PROJECT_ROOT="${CMAKE_SOURCE_DIR}"
+)
+if (TARGET vx_engine_shaders)
+    add_dependencies(vx_editor vx_engine_shaders)
+    target_compile_definitions(vx_editor
+        PRIVATE
+            VX_ENGINE_SHADER_DIR="${_eng_shader_dir}"
+    )
+endif ()
+if (WIN32 AND VX_HAS_SDL3)
+    add_custom_command(TARGET vx_editor POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:vx_editor>
+            $<TARGET_FILE_DIR:vx_editor>
+        COMMAND_EXPAND_LISTS
+    )
+endif ()
+
 # Phase 13: 核心子系统性能基准测试套件
 add_executable(vx_benchmarks benchmarks/main.cpp)
 target_link_libraries(vx_benchmarks
@@ -155,5 +182,6 @@ target_link_libraries(vx_benchmarks
 
 if (VX_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME vx_arena_game_smoke COMMAND vx_arena_game --null --autoplay --frames=180)
+    add_test(NAME vx_editor_smoke COMMAND vx_editor --null --frames=10)
     add_test(NAME vx_benchmarks_smoke COMMAND vx_benchmarks --quick)
 endif ()

@@ -22,6 +22,7 @@ import vx.reflect;
 import vx.ecs;
 import vx.ui;
 import :components;
+import :assets;
 import :scene;
 
 export namespace vx::engine {
@@ -84,6 +85,14 @@ public:
         ecs::Entity& selected_entity,
         std::span<const ecs::Entity> candidates,
         bool* open = nullptr,
+        const reflect::TypeRegistry& registry = reflect::TypeRegistry::global());
+
+    // 在已有面板内直接绘制选中实体的完整编辑器检查器（含欧拉角旋转与增删组件）
+    static void draw_entity_inspector(
+        ui::UiContext& ui,
+        Scene& scene,
+        ecs::Entity selected_entity,
+        AssetManager* assets = nullptr,
         const reflect::TypeRegistry& registry = reflect::TypeRegistry::global());
 };
 

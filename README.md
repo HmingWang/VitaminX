@@ -56,10 +56,11 @@
   - `:hot_reload` — `AssetHotReloader`（基于 FNV-1a 内容哈希的跨平台 VFS 热重载监听，支持纹理/glTF 原位重载、自动刷新 `BindGroup` 缓存及自定义回调）。
   - `:inspector` — `ReflectInspector`（基于 `vx.reflect` 的组件/实体属性快照、字符串实时编辑及 JSON 导出）。
   - `:overlay` — `DebugOverlay`（内置 `160×60` 防渗色 ASCII `8×8` 位图字体图集，复用 `Renderer2D` 绘制实时性能/Profiler HUD 与反射属性检查器面板）。
-  - `:application` — `Application` 主循环与子系统生命周期框架（统一整合 `JobSystem` / VFS / 窗口 / RHI / `Scene` / `Schedule` / `SceneRenderer` / `FrameTimer`，Vulkan 后端按构建选项自动桥接或回退 Null）。
-  - 示例：`examples/engine_sandbox/`（带 PBR 金属/粗糙度材质、动态公转点光源、阴影贴图、棋盘格纹理、地面调试网格/坐标轴与 2D HUD 徽标精灵的 3D 沙盒场景，支持 `--headless`、`--null`、`--frames=<N>` 与 WASD/方向键移动相机）。
+  - `:editor` — `EditorCamera`、`pick_entity_by_ray`、`TransformGizmo`（平移/旋转/缩放）与 `EditorLogBuffer`。
+  - `:application` — `Application` 主循环与子系统生命周期框架（支持 `set_simulation_paused` 与 `on_pre_render` 钩子；统一整合 `JobSystem` / VFS / 窗口 / RHI / `Scene` / `Schedule` / `SceneRenderer` / `FrameTimer`，Vulkan 后端按构建选项自动桥接或回退 Null）。
+  - 示例：`examples/engine_sandbox/`（3D 沙盒）、`examples/editor/`（**`vx_editor` 可视化编辑器四联 Docking 工作台**：离屏 3D 视口、层级树、射线拾取、3D Gizmo、检查器增删组件、实时控制台、VFS 资产浏览器及 Play/Pause/Stop 快照还原）。
 - **`vx.test`**（零宏单元测试框架）：
-  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **19 项** CTest：17 套单元测试 + `vx_arena_game_smoke` + `vx_benchmarks_smoke`）。
+  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **20 项** CTest：17 套单元测试 + `vx_arena_game_smoke` + `vx_editor_smoke` + `vx_benchmarks_smoke`）。
 - **实战 Demo 游戏与基准套件（Phase 13）**：
   - `examples/arena_game/`（`vx_arena_game`，*Crystal Arena*）：串联 PBR/阴影/多点光源、`vx.physics` 刚体/触发器/射线接地检测、`vx.audio` 3D 空间音效、`DebugDraw`、`Renderer2D` 游戏 HUD 与 `DebugOverlay` 实时调试面板；支持 `WASD`/方向键移动、`Space` 跳跃、`R` 重开、`F1`/`F2`/`Tab` 调试面板，以及 `--null`/`--headless`/`--autoplay`/`--frames=<N>` 无头自动验证。
   - `examples/benchmarks/`（`vx_benchmarks`）：零外部依赖测量内存分配器、`SlotMap`、视锥剔除、`JobSystem`、ECS 遍历、物理步进与 3D 软混音器实时倍率（支持 `--quick`）。

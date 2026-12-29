@@ -5,10 +5,100 @@ import vx.core;
 import vx.math;
 import vx.io;
 import vx.ecs;
+import vx.physics;
 
 namespace vx::engine {
 
 namespace {
+
+io::JsonValue color_to_json(math::Color c) {
+    io::JsonValue arr = io::JsonValue::array();
+    arr.push(static_cast<f64>(c.r));
+    arr.push(static_cast<f64>(c.g));
+    arr.push(static_cast<f64>(c.b));
+    arr.push(static_cast<f64>(c.a));
+    return arr;
+}
+
+Result<math::Color> json_to_color(const io::JsonValue& val) {
+    const auto* arr = val.as_array();
+    if (!arr || arr->size() != 4) {
+        return err(ErrorCode::InvalidArgument, "JSON Color 字段必须是长度为 4 的数组");
+    }
+    auto r = (*arr)[0].as_f64();
+    auto g = (*arr)[1].as_f64();
+    auto b = (*arr)[2].as_f64();
+    auto a = (*arr)[3].as_f64();
+    if (!r || !g || !b || !a) {
+        return err(ErrorCode::InvalidArgument, "JSON Color 元素必须是数值");
+    }
+    return math::Color{
+        static_cast<f32>(*r),
+        static_cast<f32>(*g),
+        static_cast<f32>(*b),
+        static_cast<f32>(*a),
+    };
+}
+
+MeshHandle resolve_mesh_asset(AssetManager& assets, std::string_view key, math::Aabb& out_bounds) {
+    if (key.empty()) {
+        return MeshHandle::invalid();
+    }
+    Result<MeshHandle> res = err(ErrorCode::NotFound, "未知网格资产标识");
+    if (key == "primitive:cube") {
+        auto data = make_cube(1.0f);
+        out_bounds = data.bounds;
+        res = assets.get_or_create_mesh("primitive:cube", data);
+    } else if (key == "primitive:sphere") {
+        auto data = make_uv_sphere(0.5f, 24, 16);
+        out_bounds = data.bounds;
+        res = assets.get_or_create_mesh("primitive:sphere", data);
+    } else if (key == "primitive:pyramid") {
+        auto data = make_pyramid(1.0f, 1.2f);
+        out_bounds = data.bounds;
+        res = assets.get_or_create_mesh("primitive:pyramid", data);
+    } else if (key == "primitive:quad") {
+        auto data = make_quad(1.0f, 1.0f);
+        out_bounds = data.bounds;
+        res = assets.get_or_create_mesh("primitive:quad", data);
+    } else if (key.starts_with('/')) {
+        res = assets.load_gltf_mesh(key);
+        if (res) {
+            if (const auto* gm = assets.get_mesh(*res)) {
+                out_bounds = gm->bounds;
+            }
+        }
+    }
+    if (!res) {
+        return MeshHandle::invalid();
+    }
+    if (const auto* gm = assets.get_mesh(*res); gm && gm->bounds.is_valid()) {
+        out_bounds = gm->bounds;
+    }
+    return *res;
+}
+
+TextureAssetHandle resolve_texture_asset(AssetManager& assets, std::string_view key) {
+    if (key.empty()) {
+        return TextureAssetHandle::invalid();
+    }
+    if (key == "procedural:checker") {
+        const auto img = make_checkerboard_image(
+            128, 128, 16,
+            {0.26f, 0.30f, 0.36f, 1.0f},
+            {0.16f, 0.19f, 0.24f, 1.0f});
+        if (auto res = assets.get_or_create_texture("procedural:checker", img.width, img.height, img.as_bytes())) {
+            return *res;
+        }
+        return TextureAssetHandle::invalid();
+    }
+    if (key.starts_with('/')) {
+        if (auto res = assets.load_texture(key)) {
+            return *res;
+        }
+    }
+    return TextureAssetHandle::invalid();
+}
 
 io::JsonValue vec3_to_json(math::Vec3 v) {
     io::JsonValue arr = io::JsonValue::array();
@@ -388,6 +478,48 @@ io::JsonValue Scene::to_json() const {
             item.set("velocity", std::move(vel_obj));
         }
 
+        if (const auto* mr = world_.try_get<MeshRendererComponent>(e)) {
+            io::JsonValue mr_obj = io::JsonValue::object();
+            mr_obj.set("mesh_asset", mr->mesh_asset);
+            mr_obj.set("texture_asset", mr->texture_asset);
+            mr_obj.set("tint", color_to_json(mr->tint));
+            mr_obj.set("visible", mr->visible);
+            io::JsonValue mat_obj = io::JsonValue::object();
+            mat_obj.set("base_color", color_to_json(mr->material.base_color));
+            mat_obj.set("metallic", static_cast<f64>(mr->material.metallic));
+            mat_obj.set("roughness", static_cast<f64>(mr->material.roughness));
+            mat_obj.set("ao", static_cast<f64>(mr->material.ao));
+            mat_obj.set("emissive_strength", static_cast<f64>(mr->material.emissive_strength));
+            mr_obj.set("material", std::move(mat_obj));
+            item.set("mesh_renderer", std::move(mr_obj));
+        }
+
+        if (const auto* pl = world_.try_get<PointLightComponent>(e)) {
+            io::JsonValue pl_obj = io::JsonValue::object();
+            pl_obj.set("color", color_to_json(pl->color));
+            pl_obj.set("intensity", static_cast<f64>(pl->intensity));
+            pl_obj.set("range", static_cast<f64>(pl->range));
+            pl_obj.set("enabled", pl->enabled);
+            item.set("point_light", std::move(pl_obj));
+        }
+
+        if (const auto* rb = world_.try_get<RigidBodyComponent>(e)) {
+            io::JsonValue rb_obj = io::JsonValue::object();
+            rb_obj.set("body_type", static_cast<i64>(rb->body_type));
+            rb_obj.set("shape_type", static_cast<i64>(rb->shape.type));
+            rb_obj.set("center_offset", vec3_to_json(rb->shape.center_offset));
+            rb_obj.set("half_extents", vec3_to_json(rb->shape.half_extents));
+            rb_obj.set("radius", static_cast<f64>(rb->shape.radius));
+            rb_obj.set("half_height", static_cast<f64>(rb->shape.half_height));
+            rb_obj.set("mass", static_cast<f64>(rb->mass));
+            rb_obj.set("linear_damping", static_cast<f64>(rb->linear_damping));
+            rb_obj.set("gravity_scale", static_cast<f64>(rb->gravity_scale));
+            rb_obj.set("is_trigger", rb->is_trigger);
+            rb_obj.set("friction", static_cast<f64>(rb->material.friction));
+            rb_obj.set("restitution", static_cast<f64>(rb->material.restitution));
+            item.set("rigid_body", std::move(rb_obj));
+        }
+
         entities_arr.push(std::move(item));
     }
 
@@ -396,7 +528,7 @@ io::JsonValue Scene::to_json() const {
     return root;
 }
 
-Status Scene::from_json(const io::JsonValue& root) {
+Status Scene::from_json(const io::JsonValue& root, AssetManager* assets) {
     const auto* entities_val = root.find("entities");
     if (!entities_val || !entities_val->is_array()) {
         return err(ErrorCode::InvalidArgument, "场景 JSON 缺少 entities 数组");
@@ -481,6 +613,116 @@ Status Scene::from_json(const io::JsonValue& root) {
                 vel.angular_euler = *v;
             }
             world_.emplace<VelocityComponent>(e, vel);
+        }
+
+        if (const auto* mr_val = item.find("mesh_renderer"); mr_val && mr_val->is_object()) {
+            MeshRendererComponent mr{};
+            if (const auto* ma = mr_val->find("mesh_asset")) {
+                if (auto s = ma->as_string()) mr.mesh_asset = std::string{*s};
+            }
+            if (const auto* ta = mr_val->find("texture_asset")) {
+                if (auto s = ta->as_string()) mr.texture_asset = std::string{*s};
+            }
+            if (const auto* tint = mr_val->find("tint")) {
+                auto c = json_to_color(*tint);
+                if (!c) return std::unexpected(c.error());
+                mr.tint = *c;
+            }
+            if (const auto* vis = mr_val->find("visible")) {
+                if (auto b = vis->as_bool()) mr.visible = *b;
+            }
+            if (const auto* mat = mr_val->find("material"); mat && mat->is_object()) {
+                if (const auto* bc = mat->find("base_color")) {
+                    auto c = json_to_color(*bc);
+                    if (!c) return std::unexpected(c.error());
+                    mr.material.base_color = *c;
+                }
+                if (const auto* m = mat->find("metallic")) {
+                    if (auto v = m->as_f64()) mr.material.metallic = static_cast<f32>(*v);
+                }
+                if (const auto* r = mat->find("roughness")) {
+                    if (auto v = r->as_f64()) mr.material.roughness = static_cast<f32>(*v);
+                }
+                if (const auto* ao = mat->find("ao")) {
+                    if (auto v = ao->as_f64()) mr.material.ao = static_cast<f32>(*v);
+                }
+                if (const auto* em = mat->find("emissive_strength")) {
+                    if (auto v = em->as_f64()) mr.material.emissive_strength = static_cast<f32>(*v);
+                }
+            }
+            if (assets != nullptr) {
+                math::Aabb bounds = math::Aabb::empty();
+                mr.mesh = resolve_mesh_asset(*assets, mr.mesh_asset, bounds);
+                mr.texture = resolve_texture_asset(*assets, mr.texture_asset);
+                if (bounds.is_valid()) {
+                    world_.emplace<BoundsComponent>(e, BoundsComponent{.local_bounds = bounds});
+                }
+            }
+            world_.emplace<MeshRendererComponent>(e, std::move(mr));
+        }
+
+        if (const auto* pl_val = item.find("point_light"); pl_val && pl_val->is_object()) {
+            PointLightComponent pl{};
+            if (const auto* c = pl_val->find("color")) {
+                auto col = json_to_color(*c);
+                if (!col) return std::unexpected(col.error());
+                pl.color = *col;
+            }
+            if (const auto* in = pl_val->find("intensity")) {
+                if (auto v = in->as_f64()) pl.intensity = static_cast<f32>(*v);
+            }
+            if (const auto* rg = pl_val->find("range")) {
+                if (auto v = rg->as_f64()) pl.range = static_cast<f32>(*v);
+            }
+            if (const auto* en = pl_val->find("enabled")) {
+                if (auto b = en->as_bool()) pl.enabled = *b;
+            }
+            world_.emplace<PointLightComponent>(e, pl);
+        }
+
+        if (const auto* rb_val = item.find("rigid_body"); rb_val && rb_val->is_object()) {
+            RigidBodyComponent rb{};
+            if (const auto* bt = rb_val->find("body_type")) {
+                if (auto v = bt->as_i64()) rb.body_type = static_cast<physics::BodyType>(*v);
+            }
+            if (const auto* st = rb_val->find("shape_type")) {
+                if (auto v = st->as_i64()) rb.shape.type = static_cast<physics::ShapeType>(*v);
+            }
+            if (const auto* co = rb_val->find("center_offset")) {
+                auto v = json_to_vec3(*co);
+                if (!v) return std::unexpected(v.error());
+                rb.shape.center_offset = *v;
+            }
+            if (const auto* he = rb_val->find("half_extents")) {
+                auto v = json_to_vec3(*he);
+                if (!v) return std::unexpected(v.error());
+                rb.shape.half_extents = *v;
+            }
+            if (const auto* r = rb_val->find("radius")) {
+                if (auto v = r->as_f64()) rb.shape.radius = static_cast<f32>(*v);
+            }
+            if (const auto* hh = rb_val->find("half_height")) {
+                if (auto v = hh->as_f64()) rb.shape.half_height = static_cast<f32>(*v);
+            }
+            if (const auto* m = rb_val->find("mass")) {
+                if (auto v = m->as_f64()) rb.mass = static_cast<f32>(*v);
+            }
+            if (const auto* ld = rb_val->find("linear_damping")) {
+                if (auto v = ld->as_f64()) rb.linear_damping = static_cast<f32>(*v);
+            }
+            if (const auto* gs = rb_val->find("gravity_scale")) {
+                if (auto v = gs->as_f64()) rb.gravity_scale = static_cast<f32>(*v);
+            }
+            if (const auto* tr = rb_val->find("is_trigger")) {
+                if (auto b = tr->as_bool()) rb.is_trigger = *b;
+            }
+            if (const auto* fr = rb_val->find("friction")) {
+                if (auto v = fr->as_f64()) rb.material.friction = static_cast<f32>(*v);
+            }
+            if (const auto* rs = rb_val->find("restitution")) {
+                if (auto v = rs->as_f64()) rb.material.restitution = static_cast<f32>(*v);
+            }
+            world_.emplace<RigidBodyComponent>(e, rb);
         }
 
         i64 parent_idx = -1;

@@ -21,6 +21,7 @@ import vx.math;
 import vx.io;
 import vx.ecs;
 import :components;
+import :assets;
 
 export namespace vx::engine {
 
@@ -93,11 +94,11 @@ public:
     // 自顶向下计算全部实体（含无 HierarchyComponent 的独立实体）的 world_matrix
     void update_transforms();
 
-    // 序列化当前场景（实体名、局部 TRS、父子索引、相机、速度）为 JSON DOM
+    // 序列化当前场景（实体名、局部 TRS、父子索引、相机、速度、网格渲染器、点光源、刚体）为 JSON DOM
     io::JsonValue to_json() const;
 
-    // 清空当前场景并从 JSON DOM 重建实体与层级，完成后自动更新变换
-    Status from_json(const io::JsonValue& root);
+    // 清空当前场景并从 JSON DOM 重建实体与层级；传入 assets 时自动按资产标识重建网格与纹理
+    Status from_json(const io::JsonValue& root, AssetManager* assets = nullptr);
 
     void clear();
 

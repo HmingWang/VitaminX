@@ -24,6 +24,10 @@ import :assets;
 
 export namespace vx::engine {
 
+// 外部（如离屏 3D 视口）纹理 ID 保留段，避免与 ImGui 动态图集 ID 冲突
+inline constexpr u64 kExternalTextureIdBase = 0x8000'0000'0000'0000ull;
+inline constexpr u64 kViewportTextureId = kExternalTextureIdBase + 1ull;
+
 // UI 推送常量布局：64B + 16B = 80B
 struct ImGuiPushConstants {
     math::Mat4 view_proj{math::Mat4::identity()};
@@ -57,6 +61,14 @@ public:
         AssetManager& assets,
         std::span<const ui::UiTextureOp> ops);
 
+    // 注册/更新外部 RHI 纹理（仅创建 BindGroup，释放时不销毁外部 TextureHandle）
+    Status register_external_texture(
+        rhi::IDevice& device,
+        AssetManager& assets,
+        u64 ext_id,
+        rhi::TextureHandle rhi_tex);
+    void unregister_external_texture(rhi::IDevice& device, u64 ext_id);
+
     // 提交本帧 UI 绘制列表并计算物理像素裁剪矩形
     void submit(const ui::UiDrawList& draw_list, math::Vec2u framebuffer_size);
 
@@ -80,6 +92,7 @@ private:
         u32 height{0};
         rhi::TextureHandle texture{rhi::TextureHandle::invalid()};
         rhi::BindGroupHandle bind_group{rhi::BindGroupHandle::invalid()};
+        bool owns_texture{true};
     };
 
     struct SubmittedCmd {

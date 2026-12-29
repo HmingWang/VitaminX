@@ -358,12 +358,18 @@ Status Application::step_frame() {
                        : timer_.tick();
 
     while (timer_.consume_fixed_step()) {
-        on_fixed_update(timer_.fixed_step_seconds());
-        schedule_.run_fixed(scene_.world(), timer_.fixed_step_seconds(), jobs_.get());
+        if (!simulation_paused_) {
+            on_fixed_update(timer_.fixed_step_seconds());
+            schedule_.run_fixed(scene_.world(), timer_.fixed_step_seconds(), jobs_.get());
+        }
     }
 
     on_update(dt);
-    schedule_.run_frame(scene_.world(), dt, jobs_.get());
+    if (!simulation_paused_) {
+        schedule_.run_frame(scene_.world(), dt, jobs_.get());
+    } else {
+        scene_.update_transforms();
+    }
 
     // 资产热重载节流轮询（通过 VFS 内容哈希检测）
     if (config_.enable_hot_reload) {
@@ -391,7 +397,12 @@ Status Application::step_frame() {
             dpi_scale);
         on_ui(*ui_);
         ui_->end_frame();
+        if (simulation_paused_) {
+            scene_.update_transforms();
+        }
     }
+
+    on_pre_render();
 
     // 记录帧耗时并按需绘制内置调试覆盖层（性能/Profiler/反射检查器）
     overlay_.record_frame_time_ms(static_cast<f32>(dt * 1000.0));

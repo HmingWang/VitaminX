@@ -108,6 +108,8 @@ struct MaterialParams {
 struct MeshRendererComponent {
     MeshHandle mesh{MeshHandle::invalid()};
     TextureAssetHandle texture{TextureAssetHandle::invalid()};
+    std::string mesh_asset{};    // 可选资产标识（如 "primitive:cube" 或 VFS 路径）
+    std::string texture_asset{}; // 可选纹理标识（如 "procedural:checker" 或 VFS 路径）
     math::Color tint{math::Color::white()};
     bool visible{true};
     MaterialParams material{};

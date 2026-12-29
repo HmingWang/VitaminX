@@ -105,6 +105,50 @@ public:
     // 内置 ImGui Demo 演示窗口（便于验证 Docking、表格、绘图等高级能力）
     void show_demo_window(bool* open = nullptr);
 
+    // Docking 布局与持久化
+    void set_ini_filename(std::string_view path);
+    u32 dockspace_over_viewport();
+    void setup_default_editor_docking(
+        u32 dockspace_id,
+        std::string_view left_win,
+        std::string_view center_win,
+        std::string_view right_win,
+        std::string_view bottom_a,
+        std::string_view bottom_b);
+
+    // 视口图像与交互状态查询
+    bool begin_window_no_padding(std::string_view title, bool* open = nullptr);
+    math::Vec2 content_region_avail() const;
+    math::Vec2 cursor_screen_pos() const;
+    void image(u64 texture_id, math::Vec2 size);
+    bool is_window_hovered() const;
+    bool is_window_focused() const;
+    bool is_item_hovered() const;
+    bool is_item_clicked(i32 mouse_button = 0) const;
+    bool is_mouse_clicked(i32 mouse_button = 0) const;
+    bool is_mouse_down(i32 mouse_button = 0) const;
+    bool is_mouse_dragging(i32 mouse_button = 0) const;
+    math::Vec2 mouse_pos() const;
+    math::Vec2 mouse_delta() const;
+
+    // 树形、子窗口、右键菜单、宽度与按钮配色
+    bool tree_node_ex(std::string_view label, bool is_leaf, bool is_selected, bool default_open = true);
+    void tree_pop();
+    bool begin_child(std::string_view id, math::Vec2 size = {0.0f, 0.0f}, bool border = false);
+    void end_child();
+    bool begin_popup_context_window(std::string_view id = {});
+    void end_popup();
+    void set_next_item_width(f32 width);
+    void push_button_colors(math::Color normal, math::Color hovered, math::Color active);
+    void pop_button_colors();
+
+    // 视口叠加层 2D 矢量绘制（供 3D Gizmo 使用）
+    void draw_line(math::Vec2 a, math::Vec2 b, math::Color col, f32 thickness = 2.0f);
+    void draw_circle(math::Vec2 center, f32 radius, math::Color col, f32 thickness = 2.0f, i32 segments = 32);
+    void draw_circle_filled(math::Vec2 center, f32 radius, math::Color col, i32 segments = 16);
+    void draw_triangle_filled(math::Vec2 a, math::Vec2 b, math::Vec2 c, math::Color col);
+    void draw_text_at(math::Vec2 pos, std::string_view text, math::Color col);
+
     // 供高级用户或扩展插件访问底层 ImGuiContext*
     void* raw_imgui_context() noexcept;
 

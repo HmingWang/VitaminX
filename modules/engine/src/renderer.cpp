@@ -190,6 +190,7 @@ Status SceneRenderer::initialize(
 }
 
 void SceneRenderer::shutdown(rhi::IDevice& device) {
+    disable_viewport_target(device);
     debug_draw_.shutdown(device);
     renderer2d_.shutdown(device);
     ui_renderer_.shutdown(device);
@@ -287,6 +288,71 @@ Result<rhi::BindGroupHandle> SceneRenderer::get_or_create_bind_group(
     return *bg_res;
 }
 
+Status SceneRenderer::ensure_viewport_target(
+    rhi::IDevice& device,
+    AssetManager& assets,
+    u32 width,
+    u32 height) {
+    const u32 w = std::max<u32>(width, 64u);
+    const u32 h = std::max<u32>(height, 64u);
+    if (has_viewport_target() && offscreen_size_.x == w && offscreen_size_.y == h) {
+        return ok();
+    }
+
+    device.wait_idle();
+    disable_viewport_target(device);
+
+    auto color_res = device.create_texture({
+        .width = w,
+        .height = h,
+        .mip_levels = 1,
+        .format = device.swapchain_format(),
+        .usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::ColorAttachment} |
+                 rhi::TextureUsage::Sampled,
+        .debug_name = "editor_viewport_color",
+    });
+    if (!color_res) {
+        return std::unexpected(color_res.error());
+    }
+
+    auto depth_res = device.create_texture({
+        .width = w,
+        .height = h,
+        .mip_levels = 1,
+        .format = device.swapchain_depth_format(),
+        .usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::DepthStencilAttachment},
+        .debug_name = "editor_viewport_depth",
+    });
+    if (!depth_res) {
+        device.destroy_texture(*color_res);
+        return std::unexpected(depth_res.error());
+    }
+
+    if (auto st = ui_renderer_.register_external_texture(device, assets, kViewportTextureId, *color_res); !st) {
+        device.destroy_texture(*depth_res);
+        device.destroy_texture(*color_res);
+        return st;
+    }
+
+    offscreen_color_ = *color_res;
+    offscreen_depth_ = *depth_res;
+    offscreen_size_ = {w, h};
+    return ok();
+}
+
+void SceneRenderer::disable_viewport_target(rhi::IDevice& device) {
+    ui_renderer_.unregister_external_texture(device, kViewportTextureId);
+    if (offscreen_depth_.is_valid()) {
+        device.destroy_texture(offscreen_depth_);
+        offscreen_depth_ = rhi::TextureHandle::invalid();
+    }
+    if (offscreen_color_.is_valid()) {
+        device.destroy_texture(offscreen_color_);
+        offscreen_color_ = rhi::TextureHandle::invalid();
+    }
+    offscreen_size_ = {0, 0};
+}
+
 Result<RenderStats> SceneRenderer::render_scene(
     rhi::IDevice& device,
     AssetManager& assets,
@@ -295,26 +361,40 @@ Result<RenderStats> SceneRenderer::render_scene(
     math::Vec2u viewport_size) {
     RenderStats stats{};
 
-    const f32 aspect = viewport_size.y > 0
-                           ? static_cast<f32>(viewport_size.x) / static_cast<f32>(viewport_size.y)
+    const bool use_offscreen = has_viewport_target();
+    const math::Vec2u scene_size = use_offscreen ? offscreen_size_ : viewport_size;
+    const f32 aspect = scene_size.y > 0
+                           ? static_cast<f32>(scene_size.x) / static_cast<f32>(scene_size.y)
                            : 16.0f / 9.0f;
 
-    // 1. 解析主相机观察矩阵、投影矩阵与方向光阴影矩阵
+    // 1. 解析相机观察矩阵、投影矩阵（优先使用外部编辑相机覆盖）与方向光阴影矩阵
     math::Vec3 camera_pos{0.0f, 1.8f, 5.5f};
     math::Mat4 view = math::Mat4::look_at_rh(camera_pos, math::Vec3::zero(), math::Vec3::up());
-    CameraComponent active_cam{};
-    if (const auto cam_entity = scene.find_primary_camera()) {
-        if (const auto* cam = scene.world().try_get<CameraComponent>(*cam_entity)) {
-            active_cam = *cam;
+    math::Mat4 proj_cull = math::Mat4::identity();
+    math::Mat4 proj_draw = math::Mat4::identity();
+    bool flip_y_for_vulkan = true;
+
+    if (camera_override_.active) {
+        camera_pos = camera_override_.position;
+        view = camera_override_.view;
+        proj_cull = camera_override_.proj_cull;
+        proj_draw = camera_override_.proj_draw;
+    } else {
+        CameraComponent active_cam{};
+        if (const auto cam_entity = scene.find_primary_camera()) {
+            if (const auto* cam = scene.world().try_get<CameraComponent>(*cam_entity)) {
+                active_cam = *cam;
+            }
+            if (const auto* tf = scene.world().try_get<TransformComponent>(*cam_entity)) {
+                camera_pos = tf->world_matrix.cols[3].xyz();
+                view = CameraComponent::view_matrix(tf->world_matrix);
+            }
         }
-        if (const auto* tf = scene.world().try_get<TransformComponent>(*cam_entity)) {
-            camera_pos = tf->world_matrix.cols[3].xyz();
-            view = CameraComponent::view_matrix(tf->world_matrix);
-        }
+        flip_y_for_vulkan = active_cam.flip_y_for_vulkan;
+        proj_cull = active_cam.projection_matrix(aspect, false);
+        proj_draw = active_cam.projection_matrix(aspect, true);
     }
 
-    const math::Mat4 proj_cull = active_cam.projection_matrix(aspect, false);
-    const math::Mat4 proj_draw = active_cam.projection_matrix(aspect, true);
     const math::Mat4 vp_draw = proj_draw * view;
     const math::Frustum frustum = math::Frustum::from_view_projection_zo(proj_cull * view);
 
@@ -324,7 +404,7 @@ Result<RenderStats> SceneRenderer::render_scene(
         light_world * 12.0f, math::Vec3::zero(), math::Vec3::up());
     math::Mat4 light_proj = math::Mat4::ortho_rh_zo(
         -ortho_ext, ortho_ext, -ortho_ext, ortho_ext, 0.5f, 32.0f);
-    if (active_cam.flip_y_for_vulkan) {
+    if (flip_y_for_vulkan) {
         light_proj[1].y = -light_proj[1].y;
     }
     const math::Mat4 light_vp = light_proj * light_view;
@@ -479,10 +559,13 @@ Result<RenderStats> SceneRenderer::render_scene(
     });
 
     graph.add_pass("scene_main", {rg_shadow}, {rg_color}, [&](const rhi::RenderPassContext& ctx) {
-        if (!ctx.cmd || !pipeline_.is_valid() || is_vulkan_headless) {
+        if (!ctx.cmd || !pipeline_.is_valid()) {
             return;
         }
-        if (viewport_size.x == 0 || viewport_size.y == 0) {
+        if (!use_offscreen && is_vulkan_headless) {
+            return;
+        }
+        if (scene_size.x == 0 || scene_size.y == 0) {
             return;
         }
 
@@ -497,14 +580,21 @@ Result<RenderStats> SceneRenderer::render_scene(
             groups.push_back(*bg);
         }
 
+        if (use_offscreen) {
+            ctx.cmd->transition_texture(offscreen_color_, rhi::TextureLayout::ColorAttachment);
+            ctx.cmd->transition_texture(offscreen_depth_, rhi::TextureLayout::DepthStencilAttachment);
+        }
+
         rhi::RenderingDesc pass{};
-        pass.render_area = {0, 0, viewport_size.x, viewport_size.y};
+        pass.render_area = {0, 0, scene_size.x, scene_size.y};
         pass.color_attachments.push_back({
+            .texture = use_offscreen ? offscreen_color_ : rhi::TextureHandle::invalid(),
             .load_op = rhi::LoadOp::Clear,
             .store_op = rhi::StoreOp::Store,
             .clear_color = config_.clear_color,
         });
         pass.depth_attachment = rhi::DepthAttachment{
+            .texture = use_offscreen ? offscreen_depth_ : rhi::TextureHandle::invalid(),
             .load_op = rhi::LoadOp::Clear,
             .store_op = rhi::StoreOp::Store,
             .clear_depth = 1.0f,
@@ -514,11 +604,11 @@ Result<RenderStats> SceneRenderer::render_scene(
         ctx.cmd->begin_rendering(pass);
         ctx.cmd->set_viewport({
             0.0f, 0.0f,
-            static_cast<f32>(viewport_size.x),
-            static_cast<f32>(viewport_size.y),
+            static_cast<f32>(scene_size.x),
+            static_cast<f32>(scene_size.y),
             0.0f, 1.0f,
         });
-        ctx.cmd->set_scissor({0, 0, viewport_size.x, viewport_size.y});
+        ctx.cmd->set_scissor({0, 0, scene_size.x, scene_size.y});
         ctx.cmd->bind_pipeline(pipeline_);
 
         for (usize i = 0; i < draw_list.size(); ++i) {
@@ -541,28 +631,37 @@ Result<RenderStats> SceneRenderer::render_scene(
             ctx.cmd->draw_indexed(item.mesh->index_count);
         }
 
+        // 离屏模式下将 3D 调试线框（网格、选中 AABB、射线）直接绘制到视口纹理中
+        if (use_offscreen && debug_draw_.has_pipeline() && debug_draw_.line_count() > 0) {
+            debug_draw_.flush(device, ctx.cmd, vp_draw);
+        }
+
         ctx.cmd->end_rendering();
+        if (use_offscreen) {
+            ctx.cmd->transition_texture(offscreen_color_, rhi::TextureLayout::ShaderReadOnly);
+        }
     });
 
     graph.add_pass("overlay", {rg_color}, {rg_backbuffer}, [&](const rhi::RenderPassContext& ctx) {
-        const bool has_debug = debug_draw_.has_pipeline() && debug_draw_.line_count() > 0;
+        const bool has_debug = !use_offscreen && debug_draw_.has_pipeline() && debug_draw_.line_count() > 0;
         const bool has_sprites = renderer2d_.has_pipeline() && renderer2d_.stats().sprite_count > 0;
         const bool has_ui = ui_renderer_.has_pipeline() && ui_renderer_.stats().draw_cmd_count > 0;
         if (!ctx.cmd || is_vulkan_headless || viewport_size.x == 0 || viewport_size.y == 0) {
             return;
         }
-        if (!has_debug && !has_sprites && !has_ui) {
+        if (!use_offscreen && !has_debug && !has_sprites && !has_ui) {
             return;
         }
 
         rhi::RenderingDesc pass{};
         pass.render_area = {0, 0, viewport_size.x, viewport_size.y};
         pass.color_attachments.push_back({
-            .load_op = rhi::LoadOp::Load,
+            .load_op = use_offscreen ? rhi::LoadOp::Clear : rhi::LoadOp::Load,
             .store_op = rhi::StoreOp::Store,
+            .clear_color = {0.05f, 0.06f, 0.09f, 1.0f},
         });
         pass.depth_attachment = rhi::DepthAttachment{
-            .load_op = rhi::LoadOp::Load,
+            .load_op = use_offscreen ? rhi::LoadOp::Clear : rhi::LoadOp::Load,
             .store_op = rhi::StoreOp::DontCare,
         };
 

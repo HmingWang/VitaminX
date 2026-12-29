@@ -263,6 +263,7 @@ add_executable(vx_tools_tests
     tools/main.cpp
     tools/test_inspector_and_hot_reload.cpp
     tools/test_overlay.cpp
+    tools/test_editor.cpp
 )
 
 target_link_libraries(vx_tools_tests

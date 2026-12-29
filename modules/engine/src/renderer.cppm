@@ -109,7 +109,16 @@ struct SceneRendererConfig {
     std::string ui_fragment_shader_path{};
 };
 
-// 前向 PBR 场景渲染器：阴影贴图 + 多点光源 + DebugDraw + Renderer2D + 3-Pass RenderGraph
+// 外部相机覆盖（供编辑器自由漫游相机使用）
+struct CameraOverride {
+    bool active{false};
+    math::Mat4 view{math::Mat4::identity()};
+    math::Mat4 proj_cull{math::Mat4::identity()};
+    math::Mat4 proj_draw{math::Mat4::identity()};
+    math::Vec3 position{math::Vec3::zero()};
+};
+
+// 前向 PBR 场景渲染器：阴影贴图 + 多点光源 + 离屏视口 + DebugDraw + Renderer2D + 3-Pass RenderGraph
 class SceneRenderer : public NonMovable {
 public:
     SceneRenderer() = default;
@@ -124,6 +133,25 @@ public:
     bool has_pipeline() const noexcept { return pipeline_.is_valid(); }
     bool has_shadow_pipeline() const noexcept { return shadow_pipeline_.is_valid(); }
     const SceneRendererConfig& config() const noexcept { return config_; }
+
+    // 外部相机覆盖（开启后优先替代场景主相机）
+    void set_camera_override(const CameraOverride& cam) noexcept { camera_override_ = cam; }
+    void clear_camera_override() noexcept { camera_override_.active = false; }
+    const CameraOverride& camera_override() const noexcept { return camera_override_; }
+
+    // 离屏 3D 视口渲染目标（供编辑器嵌入 ImGui Viewport 窗口）
+    Status ensure_viewport_target(
+        rhi::IDevice& device,
+        AssetManager& assets,
+        u32 width,
+        u32 height);
+    void disable_viewport_target(rhi::IDevice& device);
+    bool has_viewport_target() const noexcept {
+        return offscreen_color_.is_valid() && offscreen_depth_.is_valid() &&
+               offscreen_size_.x > 0 && offscreen_size_.y > 0;
+    }
+    u64 viewport_texture_id() const noexcept { return kViewportTextureId; }
+    math::Vec2u viewport_target_size() const noexcept { return offscreen_size_; }
 
     DebugDraw& debug_draw() noexcept { return debug_draw_; }
     const DebugDraw& debug_draw() const noexcept { return debug_draw_; }
@@ -151,6 +179,10 @@ private:
         TextureAssetHandle tex_handle);
 
     SceneRendererConfig config_{};
+    CameraOverride camera_override_{};
+    rhi::TextureHandle offscreen_color_{rhi::TextureHandle::invalid()};
+    rhi::TextureHandle offscreen_depth_{rhi::TextureHandle::invalid()};
+    math::Vec2u offscreen_size_{0, 0};
     rhi::BufferHandle scene_ubo_{rhi::BufferHandle::invalid()};
     rhi::TextureHandle shadow_texture_{rhi::TextureHandle::invalid()};
     rhi::SamplerHandle shadow_sampler_{rhi::SamplerHandle::invalid()};

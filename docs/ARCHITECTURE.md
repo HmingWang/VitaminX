@@ -111,7 +111,8 @@ flowchart TD
 | **Phase 13** | 实战 Demo / 基准 | **收官阶段**：完整可玩 3D/2D 实战 Demo 游戏 `vx_arena_game`（*Crystal Arena*，支持 `--null`/`--headless`/`--autoplay`）、核心子系统性能基准套件 `vx_benchmarks`、共享 `vx_engine_shaders` 目标与三平台 CI 冒烟集成 | 已完成 |
 | **Phase 14** | `vx.ui` / `vx.platform` / `vx.engine` | **交互式 UI 与纯 C++23 TrueType 中文字体系统**：SDL3 UTF-8 输入法支持、零第三方依赖 `.ttf`/`.ttc` 解析（`cmap` 4/12、简单/复合字形、4× 垂直超采样抗锯齿、`1024×1024` 动态图集与系统 CJK 字体自动探测）、栈式行列布局、即时模式交互控件、交互式中文反射检查器 `ReflectInspector::draw_ui()` 及升级版 `vx_engine_sandbox` / `vx_arena_game` | 已完成 |
 | **Phase 15** | `vx.ui` / `vx.engine` | **现代 SDF UI 升级**：单 Quad 硬件抗锯齿圆角/垂直渐变/阴影/图标与 HiDPI 字体光栅化（历史演进，已于 Phase 16 替换为 Dear ImGui） | 已完成 |
-| **Phase 16** | `third_party/imgui` / `vx.ui` / `vx.engine` | **Dear ImGui (`v1.93.1-docking`) 模块化集成**：在 `.cpp` 实现单元严格隔离 `imgui.h`，对外保持纯 C++23 模块接口（`:draw_data` / `:context`）；支持 Docking、键盘导航、`RendererHasTextures` 动态中文字体图集、`imgui.{vert,frag}` sRGB 颜色准确转换、双缓冲 RHI 原生 `UiRenderer` 与编辑器级反射检查器（共 **19 项** CTest） | 已完成（当前） |
+| **Phase 16** | `third_party/imgui` / `vx.ui` / `vx.engine` | **Dear ImGui (`v1.93.1-docking`) 模块化集成**：在 `.cpp` 实现单元严格隔离 `imgui.h`，对外保持纯 C++23 模块接口（`:draw_data` / `:context`）；支持 Docking、键盘导航、`RendererHasTextures` 动态中文字体图集、`imgui.{vert,frag}` sRGB 颜色准确转换、双缓冲 RHI 原生 `UiRenderer` 与编辑器级反射检查器 | 已完成 |
+| **Phase 17** | `vx.ui` / `vx.engine` / `vx_editor` | **可视化引擎编辑器工作台**：离屏 `SceneRenderer` 3D 视口纹理自适应缩放与外部纹理注册、自由漫游 `EditorCamera`、世界 AABB 射线拾取、3D `TransformGizmo`（平移/旋转/缩放 + 层级局部空间换算）、增强场景 JSON 序列化（网格/光源/刚体）、可增删组件检查器、实时日志控制台、VFS 资产浏览器、四联 ImGui Docking 布局及 Play/Pause/Stop 场景快照还原（共 **20 项** CTest） | 已完成（当前） |
 
 ## 跨平台策略（Windows / macOS / Linux）
 

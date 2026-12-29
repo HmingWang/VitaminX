@@ -1,0 +1,141 @@
+// ============================================================================
+// 模块分区：vx.engine:editor（可视化编辑器核心组件）
+// 功能：提供与具体示例解耦的编辑器基础能力：自由漫游编辑相机（含屏幕射线生成）、
+//       场景实体世界 AABB 射线拾取、3D 变换 Gizmo（平移/旋转/缩放投影与拖拽，
+//       自动兼容父子层级局部空间换算），以及线程安全的内存日志缓冲。
+// 核心接口：
+//   EditorCamera（forward/right/up/view_matrix/projection_matrix/screen_point_to_ray/orbit_pan/focus_on）
+//   PickResult, pick_entity_by_ray(scene, ray)
+//   GizmoMode（Translate/Rotate/Scale）, GizmoAxis（None/X/Y/Z）
+//   project_world_to_viewport(), TransformGizmo（draw_and_interact/is_using/is_hovered）
+//   EditorLogBuffer（attach_to_default_logger/records/clear）
+// 依赖：vx.core, vx.math, vx.ecs, vx.ui, :components, :scene
+// 用法：
+//   import vx.engine;
+//   vx::engine::EditorCamera cam;
+//   auto ray = cam.screen_point_to_ray({0.5f, 0.5f}, 16.0f / 9.0f);
+//   auto hit = vx::engine::pick_entity_by_ray(scene, ray);
+// ============================================================================
+export module vx.engine:editor;
+
+import std;
+import vx.core;
+import vx.math;
+import vx.ecs;
+import vx.ui;
+import :components;
+import :scene;
+
+export namespace vx::engine {
+
+// 编辑器自由漫游相机（右手 Y-up，yaw=0/pitch=0 朝向 -Z）
+struct EditorCamera {
+    math::Vec3 position{0.0f, 3.6f, 8.2f};
+    f32 yaw_deg{0.0f};
+    f32 pitch_deg{-18.0f};
+    f32 fov_y_deg{55.0f};
+    f32 near_plane{0.1f};
+    f32 far_plane{250.0f};
+    f32 move_speed{6.0f};
+    f32 look_sensitivity{0.18f};
+    f32 pan_sensitivity{0.012f};
+
+    math::Vec3 forward() const noexcept;
+    math::Vec3 right() const noexcept;
+    math::Vec3 up() const noexcept;
+
+    math::Mat4 view_matrix() const noexcept;
+    math::Mat4 projection_matrix(f32 aspect, bool flip_y_for_vulkan) const noexcept;
+
+    // uv=(0,0) 为视口左上角，uv=(1,1) 为视口右下角
+    math::Ray screen_point_to_ray(math::Vec2 uv, f32 aspect) const noexcept;
+
+    void rotate(f32 delta_x_px, f32 delta_y_px) noexcept;
+    void pan(f32 delta_x_px, f32 delta_y_px) noexcept;
+    void zoom(f32 scroll_y) noexcept;
+    void move_local(f32 forward_input, f32 right_input, f32 up_input, f32 dt, bool boost = false) noexcept;
+    void focus_on(math::Vec3 target, f32 distance = 5.5f) noexcept;
+};
+
+// 射线拾取结果
+struct PickResult {
+    ecs::Entity entity{ecs::Entity::invalid()};
+    f32 distance{0.0f};
+    math::Vec3 hit_point{math::Vec3::zero()};
+};
+
+// 对场景内所有带 Transform 且可见的实体（网格或点光源）执行世界 AABB 射线拾取
+std::optional<PickResult> pick_entity_by_ray(const Scene& scene, const math::Ray& ray);
+
+// Gizmo 变换操作模式与轴向
+enum class GizmoMode : u8 {
+    Translate = 0,
+    Rotate,
+    Scale,
+};
+
+enum class GizmoAxis : u8 {
+    None = 0,
+    X,
+    Y,
+    Z,
+};
+
+// 世界坐标点投影到视口屏幕坐标（vp_mat 需包含 Vulkan Y 翻转；在相机后方时返回 nullopt）
+std::optional<math::Vec2> project_world_to_viewport(
+    math::Vec3 world_pos,
+    const math::Mat4& vp_mat,
+    math::Vec2 viewport_origin,
+    math::Vec2 viewport_size) noexcept;
+
+// 轻量 3D 变换 Gizmo（渲染与交互均通过 vx.ui 视口叠加层矢量接口完成）
+class TransformGizmo {
+public:
+    TransformGizmo() = default;
+
+    void set_mode(GizmoMode mode) noexcept { mode_ = mode; }
+    GizmoMode mode() const noexcept { return mode_; }
+    GizmoAxis hovered_axis() const noexcept { return hovered_axis_; }
+    GizmoAxis active_axis() const noexcept { return active_axis_; }
+    bool is_using() const noexcept { return active_axis_ != GizmoAxis::None; }
+    bool is_hovered() const noexcept { return hovered_axis_ != GizmoAxis::None; }
+
+    // 在视口窗口内绘制 Gizmo 并处理左键拖拽；当本帧修改了实体变换时返回 true
+    bool draw_and_interact(
+        ui::UiContext& ui,
+        Scene& scene,
+        ecs::Entity selected,
+        const math::Vec3& camera_pos,
+        const math::Mat4& view,
+        const math::Mat4& proj_vulkan,
+        math::Vec2 viewport_origin,
+        math::Vec2 viewport_size);
+
+    // 供单元测试或外部控制直接计算沿世界轴平移的局部增量
+    static math::Vec3 world_delta_to_local_delta(
+        const Scene& scene,
+        ecs::Entity entity,
+        math::Vec3 world_delta);
+
+private:
+    GizmoMode mode_{GizmoMode::Translate};
+    GizmoAxis hovered_axis_{GizmoAxis::None};
+    GizmoAxis active_axis_{GizmoAxis::None};
+};
+
+// 编辑器控制台内存日志缓冲（挂载到全局或指定 Logger）
+class EditorLogBuffer : public NonMovable {
+public:
+    explicit EditorLogBuffer(usize max_records = 512);
+
+    void attach_to_default_logger();
+    std::vector<log::Record> records() const;
+    usize count() const;
+    void clear();
+
+private:
+    std::shared_ptr<log::MemorySink> sink_{};
+    bool attached_{false};
+};
+
+} // namespace vx::engine

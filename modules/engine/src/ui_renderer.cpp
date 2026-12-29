@@ -33,15 +33,23 @@ rhi::Rect2D to_physical_scissor(
     return {x0, y0, static_cast<u32>(x1 - x0), static_cast<u32>(y1 - y0)};
 }
 
-void destroy_cached_texture(rhi::IDevice& device, rhi::TextureHandle& tex, rhi::BindGroupHandle& bg) {
+void release_entry(
+    rhi::IDevice& device,
+    rhi::TextureHandle& tex,
+    rhi::BindGroupHandle& bg,
+    bool owns_texture) {
     if (bg.is_valid()) {
         device.destroy_bind_group(bg);
         bg = rhi::BindGroupHandle::invalid();
     }
-    if (tex.is_valid()) {
+    if (owns_texture && tex.is_valid()) {
         device.destroy_texture(tex);
-        tex = rhi::TextureHandle::invalid();
     }
+    tex = rhi::TextureHandle::invalid();
+}
+
+void destroy_cached_texture(rhi::IDevice& device, rhi::TextureHandle& tex, rhi::BindGroupHandle& bg) {
+    release_entry(device, tex, bg, true);
 }
 
 } // namespace
@@ -184,7 +192,7 @@ void UiRenderer::sync_textures(
         }
         case ui::UiTextureOpKind::Destroy: {
             if (auto it = textures_.find(op.texture_id); it != textures_.end()) {
-                destroy_cached_texture(device, it->second.texture, it->second.bind_group);
+                release_entry(device, it->second.texture, it->second.bind_group, it->second.owns_texture);
                 textures_.erase(it);
             }
             break;
@@ -193,6 +201,49 @@ void UiRenderer::sync_textures(
     }
 
     stats_.texture_count = static_cast<u32>(textures_.size());
+}
+
+Status UiRenderer::register_external_texture(
+    rhi::IDevice& device,
+    AssetManager& assets,
+    u64 ext_id,
+    rhi::TextureHandle rhi_tex) {
+    if (!rhi_tex.is_valid()) {
+        unregister_external_texture(device, ext_id);
+        return ok();
+    }
+    const auto smp_res = assets.default_sampler();
+    if (!smp_res || !smp_res->is_valid()) {
+        return err(ErrorCode::InternalError, "无法获取默认采样器以注册外部 UI 纹理");
+    }
+    unregister_external_texture(device, ext_id);
+
+    auto bg_res = device.create_bind_group({
+        .bindings = {
+            {0, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, rhi_tex, *smp_res},
+        },
+        .debug_name = "imgui_external_texture_bg",
+    });
+    if (!bg_res) {
+        return std::unexpected(bg_res.error());
+    }
+    textures_[ext_id] = CachedTexture{
+        .width = 0,
+        .height = 0,
+        .texture = rhi_tex,
+        .bind_group = *bg_res,
+        .owns_texture = false,
+    };
+    stats_.texture_count = static_cast<u32>(textures_.size());
+    return ok();
+}
+
+void UiRenderer::unregister_external_texture(rhi::IDevice& device, u64 ext_id) {
+    if (auto it = textures_.find(ext_id); it != textures_.end()) {
+        release_entry(device, it->second.texture, it->second.bind_group, it->second.owns_texture);
+        textures_.erase(it);
+        stats_.texture_count = static_cast<u32>(textures_.size());
+    }
 }
 
 void UiRenderer::clear() noexcept {
@@ -332,7 +383,7 @@ void UiRenderer::flush(
 void UiRenderer::shutdown(rhi::IDevice& device) {
     for (auto& [id, cached] : textures_) {
         (void)id;
-        destroy_cached_texture(device, cached.texture, cached.bind_group);
+        release_entry(device, cached.texture, cached.bind_group, cached.owns_texture);
     }
     textures_.clear();
 

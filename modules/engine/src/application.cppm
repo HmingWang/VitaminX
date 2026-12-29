@@ -130,6 +130,8 @@ public:
     const ui::UiContext& ui() const noexcept { return *ui_; }
     void set_inspected_entity(ecs::Entity entity) noexcept { inspected_entity_ = entity; }
     ecs::Entity inspected_entity() const noexcept { return inspected_entity_; }
+    void set_simulation_paused(bool paused) noexcept { simulation_paused_ = paused; }
+    bool is_simulation_paused() const noexcept { return simulation_paused_; }
     const OverlayStats& last_overlay_stats() const noexcept { return last_overlay_stats_; }
     time::FrameTimer& timer() noexcept { return timer_; }
     const RenderStats& last_render_stats() const noexcept { return last_stats_; }
@@ -141,6 +143,7 @@ protected:
     virtual void on_fixed_update(f64 fixed_dt) { (void)fixed_dt; }
     virtual void on_update(f64 dt) { (void)dt; }
     virtual void on_ui(ui::UiContext& ui) { (void)ui; }
+    virtual void on_pre_render() {}
     virtual void on_shutdown() {}
 
     // 挂载资产或准备着色器前调用，便于派生类在初始化 SceneRenderer 前挂载 VFS 目录
@@ -174,6 +177,7 @@ private:
     u64 frame_index_{0};
     bool initialized_{false};
     bool quit_requested_{false};
+    bool simulation_paused_{false};
 };
 
 } // namespace vx::engine

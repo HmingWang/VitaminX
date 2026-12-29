@@ -2,6 +2,7 @@ module;
 
 // 严格将 Dear ImGui 头文件隔离在模块实现单元的全局模块片段中
 #include <imgui.h>
+#include <imgui_internal.h>
 
 module vx.ui;
 
@@ -236,6 +237,7 @@ std::string to_null_terminated(std::string_view sv) {
 
 struct UiContext::Impl {
     ImGuiContext* ctx{nullptr};
+    std::string ini_filename{};
     u64 next_tex_id{1};
     u32 window_count_this_frame{0};
     f32 font_size{15.0f};
@@ -817,6 +819,235 @@ void UiContext::plot_lines(
 void UiContext::show_demo_window(bool* open) {
     ImGui::SetCurrentContext(impl_->ctx);
     ImGui::ShowDemoWindow(open);
+}
+
+void UiContext::set_ini_filename(std::string_view path) {
+    if (!impl_->ctx) {
+        return;
+    }
+    ImGui::SetCurrentContext(impl_->ctx);
+    impl_->ini_filename.assign(path);
+    ImGui::GetIO().IniFilename = impl_->ini_filename.empty() ? nullptr : impl_->ini_filename.c_str();
+}
+
+u32 UiContext::dockspace_over_viewport() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    return static_cast<u32>(ImGui::DockSpaceOverViewport(
+        0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode));
+}
+
+void UiContext::setup_default_editor_docking(
+    u32 dockspace_id,
+    std::string_view left_win,
+    std::string_view center_win,
+    std::string_view right_win,
+    std::string_view bottom_a,
+    std::string_view bottom_b) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImGuiID id = static_cast<ImGuiID>(dockspace_id);
+    if (ImGuiDockNode* existing = ImGui::DockBuilderGetNode(id);
+        existing && existing->IsSplitNode()) {
+        return;
+    }
+
+    ImGui::DockBuilderRemoveNode(id);
+    ImGui::DockBuilderAddNode(id, ImGuiDockNodeFlags_DockSpace);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::DockBuilderSetNodeSize(id, vp->WorkSize);
+
+    ImGuiID dock_main = id;
+    ImGuiID dock_left = 0;
+    ImGuiID dock_right = 0;
+    ImGuiID dock_bottom = 0;
+
+    ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Left, 0.20f, &dock_left, &dock_main);
+    ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Right, 0.28f, &dock_right, &dock_main);
+    ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Down, 0.24f, &dock_bottom, &dock_main);
+
+    const std::string lw = to_null_terminated(left_win);
+    const std::string cw = to_null_terminated(center_win);
+    const std::string rw = to_null_terminated(right_win);
+    const std::string ba = to_null_terminated(bottom_a);
+    const std::string bb = to_null_terminated(bottom_b);
+
+    ImGui::DockBuilderDockWindow(lw.c_str(), dock_left);
+    ImGui::DockBuilderDockWindow(cw.c_str(), dock_main);
+    ImGui::DockBuilderDockWindow(rw.c_str(), dock_right);
+    ImGui::DockBuilderDockWindow(ba.c_str(), dock_bottom);
+    ImGui::DockBuilderDockWindow(bb.c_str(), dock_bottom);
+    ImGui::DockBuilderFinish(id);
+}
+
+bool UiContext::begin_window_no_padding(std::string_view title, bool* open) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0.0f, 0.0f});
+    const std::string t = to_null_terminated(title);
+    const bool visible = ImGui::Begin(t.c_str(), open);
+    ImGui::PopStyleVar();
+    if (visible) {
+        ++impl_->window_count_this_frame;
+    } else {
+        ImGui::End();
+    }
+    return visible;
+}
+
+math::Vec2 UiContext::content_region_avail() const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImVec2 sz = ImGui::GetContentRegionAvail();
+    return {sz.x, sz.y};
+}
+
+math::Vec2 UiContext::cursor_screen_pos() const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    return {p.x, p.y};
+}
+
+void UiContext::image(u64 texture_id, math::Vec2 size) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::Image(
+        ImTextureRef(static_cast<ImTextureID>(texture_id)),
+        ImVec2{std::max(1.0f, size.x), std::max(1.0f, size.y)});
+}
+
+bool UiContext::is_window_hovered() const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    return ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+}
+
+bool UiContext::is_window_focused() const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    return ImGui::IsWindowFocused();
+}
+
+bool UiContext::is_item_hovered() const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    return ImGui::IsItemHovered();
+}
+
+bool UiContext::is_item_clicked(i32 mouse_button) const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    return ImGui::IsItemClicked(mouse_button);
+}
+
+bool UiContext::is_mouse_clicked(i32 mouse_button) const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    return ImGui::IsMouseClicked(mouse_button);
+}
+
+bool UiContext::is_mouse_down(i32 mouse_button) const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    return ImGui::IsMouseDown(mouse_button);
+}
+
+bool UiContext::is_mouse_dragging(i32 mouse_button) const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    return ImGui::IsMouseDragging(mouse_button);
+}
+
+math::Vec2 UiContext::mouse_pos() const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImVec2 p = ImGui::GetIO().MousePos;
+    return {p.x, p.y};
+}
+
+math::Vec2 UiContext::mouse_delta() const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImVec2 d = ImGui::GetIO().MouseDelta;
+    return {d.x, d.y};
+}
+
+bool UiContext::tree_node_ex(std::string_view label, bool is_leaf, bool is_selected, bool default_open) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick |
+                               ImGuiTreeNodeFlags_SpanAvailWidth;
+    if (is_leaf) {
+        flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    }
+    if (is_selected) {
+        flags |= ImGuiTreeNodeFlags_Selected;
+    }
+    if (default_open) {
+        flags |= ImGuiTreeNodeFlags_DefaultOpen;
+    }
+    const std::string l = to_null_terminated(label);
+    const bool opened = ImGui::TreeNodeEx(l.c_str(), flags);
+    return is_leaf ? false : opened;
+}
+
+void UiContext::tree_pop() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::TreePop();
+}
+
+bool UiContext::begin_child(std::string_view id, math::Vec2 size, bool border) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const std::string s = to_null_terminated(id);
+    return ImGui::BeginChild(s.c_str(), ImVec2{size.x, size.y}, border ? ImGuiChildFlags_Borders : ImGuiChildFlags_None);
+}
+
+void UiContext::end_child() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::EndChild();
+}
+
+bool UiContext::begin_popup_context_window(std::string_view id) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const std::string s = to_null_terminated(id);
+    return ImGui::BeginPopupContextWindow(id.empty() ? nullptr : s.c_str(), ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems);
+}
+
+void UiContext::end_popup() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::EndPopup();
+}
+
+void UiContext::set_next_item_width(f32 width) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::SetNextItemWidth(width);
+}
+
+void UiContext::push_button_colors(math::Color normal, math::Color hovered, math::Color active) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{normal.r, normal.g, normal.b, normal.a});
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{hovered.r, hovered.g, hovered.b, hovered.a});
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{active.r, active.g, active.b, active.a});
+}
+
+void UiContext::pop_button_colors() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::PopStyleColor(3);
+}
+
+void UiContext::draw_line(math::Vec2 a, math::Vec2 b, math::Color col, f32 thickness) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImU32 c = ImGui::ColorConvertFloat4ToU32(ImVec4{col.r, col.g, col.b, col.a});
+    ImGui::GetWindowDrawList()->AddLine(ImVec2{a.x, a.y}, ImVec2{b.x, b.y}, c, thickness);
+}
+
+void UiContext::draw_circle(math::Vec2 center, f32 radius, math::Color col, f32 thickness, i32 segments) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImU32 c = ImGui::ColorConvertFloat4ToU32(ImVec4{col.r, col.g, col.b, col.a});
+    ImGui::GetWindowDrawList()->AddCircle(ImVec2{center.x, center.y}, radius, c, segments, thickness);
+}
+
+void UiContext::draw_circle_filled(math::Vec2 center, f32 radius, math::Color col, i32 segments) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImU32 c = ImGui::ColorConvertFloat4ToU32(ImVec4{col.r, col.g, col.b, col.a});
+    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2{center.x, center.y}, radius, c, segments);
+}
+
+void UiContext::draw_triangle_filled(math::Vec2 a, math::Vec2 b, math::Vec2 c, math::Color col) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImU32 packed = ImGui::ColorConvertFloat4ToU32(ImVec4{col.r, col.g, col.b, col.a});
+    ImGui::GetWindowDrawList()->AddTriangleFilled(ImVec2{a.x, a.y}, ImVec2{b.x, b.y}, ImVec2{c.x, c.y}, packed);
+}
+
+void UiContext::draw_text_at(math::Vec2 pos, std::string_view text, math::Color col) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImU32 c = ImGui::ColorConvertFloat4ToU32(ImVec4{col.r, col.g, col.b, col.a});
+    ImGui::GetWindowDrawList()->AddText(ImVec2{pos.x, pos.y}, c, text.data(), text.data() + text.size());
 }
 
 void* UiContext::raw_imgui_context() noexcept {

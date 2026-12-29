@@ -45,6 +45,7 @@ target_sources(vx_engine
                 src/hot_reload.cppm
                 src/inspector.cppm
                 src/overlay.cppm
+                src/editor.cppm
                 src/application.cppm
     PRIVATE
         src/components.cpp
@@ -58,6 +59,7 @@ target_sources(vx_engine
         src/hot_reload.cpp
         src/inspector.cpp
         src/overlay.cpp
+        src/editor.cpp
         src/application.cpp
         ${_vx_engine_backend_src}
 )

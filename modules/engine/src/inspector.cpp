@@ -474,6 +474,133 @@ void draw_component_ui_if_present(
 
 } // namespace
 
+void ReflectInspector::draw_entity_inspector(
+    ui::UiContext& ui,
+    Scene& scene,
+    ecs::Entity selected_entity,
+    AssetManager* assets,
+    const reflect::TypeRegistry& registry) {
+    auto& world = scene.world();
+    if (!selected_entity.is_valid() || !world.alive(selected_entity)) {
+        ui.label("请在左侧层级树或 3D 视口中选择实体", {0.62f, 0.70f, 0.80f, 1.0f});
+        return;
+    }
+
+    // 实体名称与句柄摘要
+    if (auto* nc = world.try_get<NameComponent>(selected_entity)) {
+        std::string name_buf = nc->name;
+        ui.push_id("entity_name");
+        if (ui.text_input("名称", name_buf)) {
+            nc->name = std::move(name_buf);
+        }
+        ui.pop_id();
+    }
+    ui.label(std::format("句柄: #{} (gen {})", selected_entity.index(), selected_entity.generation()),
+             {0.56f, 0.64f, 0.74f, 1.0f});
+    ui.separator();
+
+    // Transform（额外支持直观的欧拉角旋转编辑）
+    if (auto* tf = world.try_get<TransformComponent>(selected_entity)) {
+        if (ui.collapsing_header("TransformComponent", true)) {
+            math::Vec3 pos = tf->local.position;
+            if (ui.drag_float3("位置 (Position)", pos, 0.05f, -200.0f, 200.0f)) {
+                tf->set_position(pos);
+            }
+            math::Vec3 euler_rad = tf->local.rotation.to_euler_xyz();
+            math::Vec3 euler_deg{
+                math::to_degrees(euler_rad.x),
+                math::to_degrees(euler_rad.y),
+                math::to_degrees(euler_rad.z),
+            };
+            if (ui.drag_float3("旋转 (Euler °)", euler_deg, 0.5f, -360.0f, 360.0f)) {
+                tf->set_rotation(math::Quat::from_euler_xyz({
+                    math::to_radians(euler_deg.x),
+                    math::to_radians(euler_deg.y),
+                    math::to_radians(euler_deg.z),
+                }));
+            }
+            math::Vec3 scl = tf->local.scale;
+            if (ui.drag_float3("缩放 (Scale)", scl, 0.02f, 0.05f, 20.0f)) {
+                tf->set_scale(scl);
+            }
+        }
+    }
+
+    draw_component_ui_if_present<MeshRendererComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<PointLightComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<CameraComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<AudioSourceComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<RigidBodyComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<VelocityComponent>(ui, world, selected_entity, registry);
+
+    // 添加 / 移除常用组件工具区
+    ui.separator();
+    if (ui.collapsing_header("组件管理", false)) {
+        if (!world.has<MeshRendererComponent>(selected_entity) && assets != nullptr) {
+            if (ui.button("+ 添加立方体网格 (MeshRenderer)", {-1.0f, 0.0f})) {
+                auto data = make_cube(1.0f);
+                if (auto mh = assets->get_or_create_mesh("primitive:cube", data)) {
+                    world.emplace<MeshRendererComponent>(selected_entity, MeshRendererComponent{
+                        .mesh = *mh,
+                        .mesh_asset = "primitive:cube",
+                        .tint = math::Color::white(),
+                        .visible = true,
+                        .material = {.metallic = 0.2f, .roughness = 0.45f, .ao = 1.0f},
+                    });
+                    if (!world.has<BoundsComponent>(selected_entity)) {
+                        world.emplace<BoundsComponent>(selected_entity, BoundsComponent{.local_bounds = data.bounds});
+                    }
+                }
+            }
+        } else if (world.has<MeshRendererComponent>(selected_entity)) {
+            if (ui.button("- 移除 MeshRenderer", {-1.0f, 0.0f})) {
+                world.remove<MeshRendererComponent>(selected_entity);
+            }
+        }
+
+        if (!world.has<PointLightComponent>(selected_entity)) {
+            if (ui.button("+ 添加点光源 (PointLight)", {-1.0f, 0.0f})) {
+                world.emplace<PointLightComponent>(selected_entity, PointLightComponent{
+                    .color = {1.0f, 0.90f, 0.72f, 1.0f},
+                    .intensity = 4.0f,
+                    .range = 10.0f,
+                    .enabled = true,
+                });
+            }
+        } else if (ui.button("- 移除 PointLight", {-1.0f, 0.0f})) {
+            world.remove<PointLightComponent>(selected_entity);
+        }
+
+        if (!world.has<RigidBodyComponent>(selected_entity)) {
+            if (ui.button("+ 添加刚体 (RigidBody)", {-1.0f, 0.0f})) {
+                world.emplace<RigidBodyComponent>(selected_entity, RigidBodyComponent{
+                    .body_type = physics::BodyType::Dynamic,
+                    .shape = physics::ColliderShape::make_box({0.5f, 0.5f, 0.5f}),
+                    .mass = 1.0f,
+                });
+            }
+        } else if (ui.button("- 移除 RigidBody", {-1.0f, 0.0f})) {
+            world.remove<RigidBodyComponent>(selected_entity);
+        }
+
+        if (!world.has<VelocityComponent>(selected_entity)) {
+            if (ui.button("+ 添加速度 (Velocity)", {-1.0f, 0.0f})) {
+                world.emplace<VelocityComponent>(selected_entity, VelocityComponent{});
+            }
+        } else if (ui.button("- 移除 Velocity", {-1.0f, 0.0f})) {
+            world.remove<VelocityComponent>(selected_entity);
+        }
+
+        if (!world.has<CameraComponent>(selected_entity)) {
+            if (ui.button("+ 添加相机 (Camera)", {-1.0f, 0.0f})) {
+                world.emplace<CameraComponent>(selected_entity, CameraComponent{.primary = false});
+            }
+        } else if (ui.button("- 移除 Camera", {-1.0f, 0.0f})) {
+            world.remove<CameraComponent>(selected_entity);
+        }
+    }
+}
+
 void ReflectInspector::draw_ui(
     ui::UiContext& ui,
     Scene& scene,
