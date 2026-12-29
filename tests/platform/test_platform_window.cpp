@@ -1,5 +1,6 @@
 import std;
 import vx.core;
+import vx.math;
 import vx.platform;
 import vx.test;
 
