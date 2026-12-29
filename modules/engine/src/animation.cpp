@@ -357,6 +357,10 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             anim.time_sec = dur;
         }
         collect_crossed_events(clip, prev_t, anim.time_sec, wrapped, anim.fired_events);
+        if (!anim.fired_events.empty()) {
+            anim.last_event_name = anim.fired_events.back();
+            anim.event_count += static_cast<u64>(anim.fired_events.size());
+        }
     }
 
     // 2. 更新交叉淡入淡出混合

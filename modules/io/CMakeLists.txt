@@ -18,8 +18,10 @@ target_sources(vx_io
                 src/binary.cppm
                 src/json.cppm
                 src/vfs.cppm
+                src/pak.cppm
     PRIVATE
         src/binary.cpp
         src/json.cpp
         src/vfs.cpp
+        src/pak.cpp
 )

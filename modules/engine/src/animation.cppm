@@ -153,6 +153,8 @@ struct AnimatorComponent {
 
     AnimationStateMachine state_machine{};
     std::vector<std::string> fired_events{};
+    std::string last_event_name{};
+    u64 event_count{0};
 
     math::Color tint{math::Color::white()};
     f32 metallic{0.45f};

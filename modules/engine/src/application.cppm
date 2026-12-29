@@ -36,6 +36,7 @@ import :hot_reload;
 import :inspector;
 import :overlay;
 import :async_loader;
+import :script_api;
 
 namespace vx::engine::detail {
 
@@ -132,6 +133,8 @@ public:
     const ui::UiContext& ui() const noexcept { return *ui_; }
     script::ScriptEngine& scripts() noexcept { return *scripts_; }
     const script::ScriptEngine& scripts() const noexcept { return *scripts_; }
+    ScriptEventBus& script_events() noexcept { return script_events_; }
+    const ScriptEventBus& script_events() const noexcept { return script_events_; }
     AsyncAssetLoader& async_loader() noexcept { return *async_loader_; }
     void set_inspected_entity(ecs::Entity entity) noexcept { inspected_entity_ = entity; }
     ecs::Entity inspected_entity() const noexcept { return inspected_entity_; }
@@ -175,6 +178,7 @@ private:
     DebugOverlay overlay_{};
     std::unique_ptr<ui::UiContext> ui_{};
     std::unique_ptr<script::ScriptEngine> scripts_{};
+    ScriptEventBus script_events_{};
     std::unique_ptr<AsyncAssetLoader> async_loader_{};
     ecs::Entity inspected_entity_{ecs::Entity::invalid()};
     OverlayStats last_overlay_stats_{};

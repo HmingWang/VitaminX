@@ -192,8 +192,17 @@ target_link_libraries(vx_benchmarks
         VitaminX::ProjectOptions
 )
 
+# Phase 25: 独立资产打包与校验 CLI 工具（.vxpak）
+add_executable(vx_cook cook_tool/main.cpp)
+target_link_libraries(vx_cook
+    PRIVATE
+        VitaminX::Engine
+        VitaminX::ProjectOptions
+)
+
 if (VX_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME vx_arena_game_smoke COMMAND vx_arena_game --null --autoplay --frames=180)
     add_test(NAME vx_editor_smoke COMMAND vx_editor --null --frames=10)
     add_test(NAME vx_benchmarks_smoke COMMAND vx_benchmarks --quick)
+    add_test(NAME vx_cook_smoke COMMAND vx_cook --self-test)
 endif ()

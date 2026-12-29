@@ -303,6 +303,10 @@ Result<EntityInspection> ReflectInspector::inspect_entity(
     inspect_if_present<AudioListenerComponent>(world, entity, registry, out.components);
     inspect_if_present<AudioSourceComponent>(world, entity, registry, out.components);
     inspect_if_present<VelocityComponent>(world, entity, registry, out.components);
+    inspect_if_present<ParticleEmitterComponent>(world, entity, registry, out.components);
+    inspect_if_present<ScriptComponent>(world, entity, registry, out.components);
+    inspect_if_present<BoneSocketComponent>(world, entity, registry, out.components);
+    inspect_if_present<NavAgentComponent>(world, entity, registry, out.components);
 
     return out;
 }
@@ -328,7 +332,11 @@ Status ReflectInspector::edit_entity_property(
         try_edit_if_match<RigidBodyComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
         try_edit_if_match<AudioListenerComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
         try_edit_if_match<AudioSourceComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
-        try_edit_if_match<VelocityComponent>(world, entity, component_type, prop_name, value_text, registry, status)) {
+        try_edit_if_match<VelocityComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
+        try_edit_if_match<ParticleEmitterComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
+        try_edit_if_match<ScriptComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
+        try_edit_if_match<BoneSocketComponent>(world, entity, component_type, prop_name, value_text, registry, status) ||
+        try_edit_if_match<NavAgentComponent>(world, entity, component_type, prop_name, value_text, registry, status)) {
         return status;
     }
 
@@ -680,10 +688,17 @@ void ReflectInspector::draw_entity_inspector(
                 }
             }
             if (anim->blending) {
-                ui.label(std::format("混合中: {:.0f}%", math::saturate(anim->blend_elapsed / std::max(anim->blend_duration, 1e-4f)) * 100.0f));
+                ui.label(std::format("混合进度: {:.0f}%",
+                                     math::saturate(anim->blend_elapsed / std::max(anim->blend_duration, 1e-4f)) * 100.0f));
+            } else {
+                ui.label(anim->playing ? "播放状态: 播放中" : "播放状态: 已暂停",
+                         {0.62f, 0.72f, 0.84f, 1.0f});
             }
-            if (!anim->fired_events.empty()) {
-                ui.label(std::format("触发事件: {}", anim->fired_events.back()), {1.0f, 0.84f, 0.36f, 1.0f});
+            if (!anim->last_event_name.empty()) {
+                ui.label(std::format("最近事件: {} (第 {} 次)", anim->last_event_name, anim->event_count),
+                         {1.0f, 0.84f, 0.36f, 1.0f});
+            } else {
+                ui.label("最近事件: (无)", {0.56f, 0.64f, 0.74f, 1.0f});
             }
         }
     }
@@ -924,10 +939,17 @@ void ReflectInspector::draw_ui(
                 }
             }
             if (anim->blending) {
-                ui.label(std::format("混合中: {:.0f}%", math::saturate(anim->blend_elapsed / std::max(anim->blend_duration, 1e-4f)) * 100.0f));
+                ui.label(std::format("混合进度: {:.0f}%",
+                                     math::saturate(anim->blend_elapsed / std::max(anim->blend_duration, 1e-4f)) * 100.0f));
+            } else {
+                ui.label(anim->playing ? "播放状态: 播放中" : "播放状态: 已暂停",
+                         {0.62f, 0.72f, 0.84f, 1.0f});
             }
-            if (!anim->fired_events.empty()) {
-                ui.label(std::format("触发事件: {}", anim->fired_events.back()), {1.0f, 0.84f, 0.36f, 1.0f});
+            if (!anim->last_event_name.empty()) {
+                ui.label(std::format("最近事件: {} (第 {} 次)", anim->last_event_name, anim->event_count),
+                         {1.0f, 0.84f, 0.36f, 1.0f});
+            } else {
+                ui.label("最近事件: (无)", {0.56f, 0.64f, 0.74f, 1.0f});
             }
         }
     }

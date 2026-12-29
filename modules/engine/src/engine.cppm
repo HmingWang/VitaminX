@@ -19,6 +19,8 @@
 //   :inspector   — 基于 vx.reflect 的实时实体属性检查、字符串编辑与 JSON 导出器
 //   :overlay     — 纯 C++23 内置 8x8 位图字体图集与实时 Profiler/RenderStats/检查器 HUD
 //   :editor      — 可视化编辑器核心（自由相机、射线拾取、3D Gizmo 与内存日志缓冲）
+//   :script_api  — 完整引擎脚本 API 绑定、自定义事件队列与 LuaLS（vx_api.lua）生成器
+//   :packager    — 项目资产打包、manifest.json 生成、.vxpak 完整性校验与解包工具
 //   :application — EngineConfig、RendererBackend 与 Application 主循环生命周期框架
 // 依赖：vx.core, vx.containers, vx.text, vx.io, vx.math, vx.async, vx.event,
 //       vx.reflect, vx.ecs, vx.physics, vx.audio, vx.platform, vx.ui, vx.rhi（Vulkan 后端通过实现单元按需桥接）
@@ -45,6 +47,8 @@ export import :async_loader;
 export import :renderer;
 export import :hot_reload;
 export import :editor;
+export import :script_api;
+export import :packager;
 export import :inspector;
 export import :overlay;
 export import :application;

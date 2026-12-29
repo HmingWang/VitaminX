@@ -872,6 +872,7 @@ private:
                 preview_voice_ = vx::audio::VoiceHandle::invalid();
             }
             (void)play_snapshot_.capture(scene(), selected_, &renderer().post_process());
+            script_events().clear();
             physics().clear();
             scene().world().view<vx::engine::RigidBodyComponent>().each(
                 [](vx::engine::RigidBodyComponent& rb) { rb.handle = vx::physics::BodyHandle::invalid(); });
@@ -904,6 +905,7 @@ private:
         editor_state_ = EditorState::Edit;
         set_simulation_paused(true);
         audio().stop_all();
+        script_events().clear();
         preview_voice_ = vx::audio::VoiceHandle::invalid();
         cleanup_animator_gpu_meshes();
         physics().clear();
@@ -927,6 +929,69 @@ private:
         }
     }
 
+    void pack_editor_project_pak() {
+        constexpr std::string_view kStageMount = "/__vx_pack_stage";
+        constexpr std::string_view kOutPak = "/workspace/build/dist/editor_game.vxpak";
+
+        auto stage_mem = std::make_shared<vx::io::MemoryMount>();
+        if (auto st = vfs().mount(kStageMount, stage_mem, 100); !st) {
+            vx::log::error("[Editor] 创建临时打包挂载点失败: {}", st.error().format());
+            return;
+        }
+        vx::ScopeExit unmount_guard{[this, kStageMount] {
+            (void)vfs().unmount(kStageMount);
+        }};
+
+        const std::string scene_json = vx::io::dump_json(scene().to_json(), 2);
+        (void)vfs().write_text("/__vx_pack_stage/main.json", scene_json);
+
+        vx::engine::ProjectPackageConfig cfg{
+            .project_name = "VitaminXEditorGame",
+            .version = "0.1.0",
+            .entry_scene = "scenes/main.json",
+            .compress = true,
+            .include_manifest = true,
+            .directory_mappings = {},
+            .file_mappings = {
+                {"/__vx_pack_stage/main.json", "scenes/main.json"},
+                {"/workspace/examples/editor/demo_pulse.lua", "scripts/demo_pulse.lua"},
+                {"/workspace/examples/editor/vx_api.lua", "scripts/vx_api.lua"},
+            },
+        };
+        if (vfs().stat(kEditorAssetsDir).is_directory) {
+            cfg.directory_mappings.push_back({std::string{kEditorAssetsDir}, "assets"});
+        }
+        if (vfs().stat("/shaders").is_directory) {
+            cfg.directory_mappings.push_back({"/shaders", "shaders"});
+        }
+
+        auto report_res = vx::engine::package_project_to_vfs(vfs(), vfs(), kOutPak, cfg);
+        if (!report_res) {
+            vx::log::error("[Editor] 打包资产归档失败: {}", report_res.error().format());
+            return;
+        }
+
+        auto raw_pak = vfs().read_bytes(kOutPak);
+        if (raw_pak) {
+            auto mount_res = vx::io::PakMount::open_bytes(std::move(*raw_pak));
+            if (!mount_res || !(*mount_res)->verify_all()) {
+                vx::log::error("[Editor] 打包后的 .vxpak 完整性校验失败");
+                return;
+            }
+        }
+
+        const auto& st = report_res->pak_stats;
+        vx::log::info("[Editor] 打包成功: {} | 条目={} | 原始={} B | 压缩后={} B | 体积比={:.1f}%",
+                      kOutPak,
+                      st.entry_count,
+                      st.total_uncompressed_bytes,
+                      st.total_compressed_bytes,
+                      st.compression_ratio() * 100.0);
+        for (const auto& w : report_res->warnings) {
+            vx::log::warn("[Editor] 打包提示: {}", w);
+        }
+    }
+
     void draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
         if (!ui_ctx.begin_main_menu_bar()) return;
 
@@ -943,6 +1008,19 @@ private:
             ui_ctx.separator();
             if (ui_ctx.menu_item("保存选中为预制体 (.vxprefab.json)", {}, false, is_selected_valid())) {
                 save_selected_as_prefab(selected_);
+            }
+            if (ui_ctx.menu_item("导出 LuaLS 智能补全 (vx_api.lua)")) {
+                constexpr std::string_view kApiPath = "/workspace/examples/editor/vx_api.lua";
+                if (auto st = vx::engine::export_luals_definitions(scripts(), vfs(), kApiPath); st) {
+                    vx::log::info("[Editor] 已导出 LuaLS 智能补全定义: {} (共 {} 个 API)",
+                                  kApiPath, scripts().documented_functions().size());
+                    refresh_asset_entries();
+                } else {
+                    vx::log::error("[Editor] 导出 LuaLS 定义失败: {}", st.error().format());
+                }
+            }
+            if (ui_ctx.menu_item("打包发布资产包 (.vxpak)")) {
+                pack_editor_project_pak();
             }
             ui_ctx.separator();
             if (ui_ctx.menu_item("退出")) request_quit();

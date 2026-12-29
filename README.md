@@ -2,7 +2,7 @@
 
 一个从零打造的模块化 **C++23（`import std;`）** 瑞士军刀工具库。基础层保持零第三方依赖，面向 **Windows / macOS / Linux** 跨平台设计，最终目标是一个现代通用 3D/2D 游戏引擎（Vulkan 优先的 RHI 抽象、ECS 与工作窃取 `JobSystem` 驱动）。
 
-## 模块特性（Phase 1 – Phase 23）
+## 模块特性（Phase 1 – Phase 25）
 
 - **`vx.core`**（纯 C++23 模块，零导出宏）：
   - `:types` — 定宽标量别名、字节单位辅助函数、`NonCopyable` / `NonMovable`、带代际校验的强类型 `Handle<Tag>`、类型安全位标志 `Flags<Enum>`、`ScopeExit`、`Overloaded`、编译期 FNV-1a 与 `StringHash` / `_h32` / `_h64` 字面量。
@@ -16,7 +16,7 @@
 - **`vx.text`**（文本与编码）：
   - `:string_utils`（`trim` / `split` / `join` / ASCII 大小写与忽略大小写比较 / `replace_all` / 基于 `std::from_chars` 的数值与布尔解析）、`:utf8`（严格 RFC 3629 UTF-8 编解码与校验）、`:intern`（线程安全字符串驻留池 `StringInterner` 与 `StringId`）。
 - **`vx.io`**（流、序列化与虚拟文件系统）：
-  - `:binary`（支持小端/大端的边界安全 `ByteReader` / `ByteWriter`）、`:json`（RFC 8259 DOM 解析与序列化，支持 UTF-16 代理对）、`:vfs`（`VirtualFileSystem`、`MemoryMount`、`PhysicalMount`）。
+  - `:binary`（支持小端/大端的边界安全 `ByteReader` / `ByteWriter`）、`:json`（RFC 8259 DOM 解析与序列化，支持 UTF-16 代理对）、`:vfs`（`VirtualFileSystem`、`MemoryMount`、`PhysicalMount`）、`:pak`（纯 C++23 快速 LZ77 编解码、FNV-1a 64 位校验、`.vxpak` 构建器 `PakBuilder` 与支持按需读取和子目录列举的只读 `PakMount`）。
 - **`vx.math`**（右手 Y-up、列主序、Vulkan `[0, 1]` 深度范围）：
   - `:scalar`（数学常量、角度转换、`approx_eq`、`clamp`/`lerp`/`smoothstep`/缓动函数）、`:vec`（`Vec2/3/4/2i/2u`）、`:mat`（`Mat3/4`、`look_at_rh`、`perspective_rh_zo`、Reversed-Z、`ortho_rh_zo`）、`:quat`（Shepperd、欧拉、`slerp`/`nlerp`）、`:transform`、`:geometry`（`Ray`/`Plane`/`Aabb`/`Sphere`/`Frustum` 与射线求交）、`:color`（RGBA8/Hex、sRGB ↔ 线性空间）、`:random`（确定性 PCG32 `Rng`）。
 - **`vx.async`**（并发与任务调度）：
@@ -61,7 +61,9 @@
   - `:particles` — 3D 广告牌粒子发射器（`ParticleEmitterComponent` + `ParticleRenderer`，HDR 叠加发光自动触发 Bloom）。
   - `:async_loader` — 基于 `vx.async` 的多线程异步纹理/网格加载器（后台解码、主线程 GPU 上传）。
   - `:renderer` — `SceneRenderer`（592 B 场景 UBO、多贴图 PBR + 真实 **Split-Sum IBL**、`.hdr`/程序化天空盒、**3 级联 PSSM CSM** `D32_Float` 阴影图集 + 3×3 PCF、**SSAO + 5×5 双边滤波**、HDR `R16G16B16A16_Float` + 半分辨率 Bloom + ACES Filmic 色调映射 + **FXAA 3.11 抗锯齿**多 Pass `RenderGraph`）。
-  - **`vx.script`**（基于 **Lua 5.4.8** 的 C++23 模块化热重载脚本系统）：PIMPL 零 `lua.h` 泄漏，支持 FNV-1a VFS 自动热重载与原生 ECS/反射属性绑定（`vx_log`/`vx_get_pos`/`vx_set_pos`/`vx_set_prop`）。
+  - **`vx.script`**（可插拔后端的热重载脚本系统，默认内置 **Lua 5.4.8**）：定义纯 C++23 `IScriptBackend` 抽象与 `ScriptFunctionDoc` 元数据，严格零 `lua.h` 泄漏，支持自定义 VM 后端注入与 FNV-1a VFS 自动热重载。
+  - `:script_api` — 完整引擎脚本 API 绑定（实体/变换/反射属性/输入/物理射线/音频/骨骼动画/粒子/AI 寻路/`ScriptEventBus` 自定义事件队列），并基于 `TypeRegistry` + 函数文档元数据一键生成 VS Code **LuaLS（`---@meta` `vx_api.lua`）** 智能补全定义文件。
+  - `:packager` — 项目资产打包、清单（`manifest.json`）生成、`.vxpak` 完整性校验与解包还原；配套独立 CLI 工具 **`vx_cook`**（`pack` / `list` / `verify` / `unpack` / `--self-test`）及编辑器菜单一键导出。
   - `:hot_reload` — `AssetHotReloader`（基于 FNV-1a 内容哈希的跨平台 VFS 热重载监听，支持纹理/glTF 原位重载、自动刷新 `BindGroup` 缓存及自定义回调）。
   - `:inspector` — `ReflectInspector`（基于 `vx.reflect` 的组件/实体属性快照、字符串实时编辑及 JSON 导出）。
   - `:overlay` — `DebugOverlay`（内置 `160×60` 防渗色 ASCII `8×8` 位图字体图集，复用 `Renderer2D` 绘制实时性能/Profiler HUD 与反射属性检查器面板）。
@@ -69,7 +71,7 @@
   - `:application` — `Application` 主循环与子系统生命周期框架（支持 `set_simulation_paused` 与 `on_pre_render` 钩子；统一整合 `JobSystem` / VFS / 窗口 / RHI / `Scene` / `Schedule` / `SceneRenderer` / `FrameTimer`，Vulkan 后端按构建选项自动桥接或回退 Null）。
   - 示例：`examples/engine_sandbox/`（3D 沙盒）、`examples/editor/`（**`vx_editor` 可视化编辑器四联 Docking 工作台**：离屏 3D 视口、层级树、射线拾取、3D Gizmo、检查器增删组件与音效试听、实时控制台、带筛选/搜索/拖放的资产浏览器、Prefab 导出/实例化及完整 PIE 快照回滚）。
 - **`vx.test`**（零宏单元测试框架）：
-  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **21 项** CTest：18 套单元测试 + `vx_arena_game_smoke` + `vx_editor_smoke` + `vx_benchmarks_smoke`）。
+  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **23 项** CTest：19 套单元测试 + `vx_arena_game_smoke` + `vx_editor_smoke` + `vx_benchmarks_smoke` + `vx_cook_smoke`）。
 - **实战 Demo 游戏与基准套件（Phase 13）**：
   - `examples/arena_game/`（`vx_arena_game`，*Crystal Arena*）：串联 PBR/阴影/多点光源、`vx.physics` 刚体/触发器/射线接地检测、`vx.audio` 3D 空间音效、`DebugDraw`、`Renderer2D` 游戏 HUD 与 `DebugOverlay` 实时调试面板；支持 `WASD`/方向键移动、`Space` 跳跃、`R` 重开、`F1`/`F2`/`Tab` 调试面板，以及 `--null`/`--headless`/`--autoplay`/`--frames=<N>` 无头自动验证。
   - `examples/benchmarks/`（`vx_benchmarks`）：零外部依赖测量内存分配器、`SlotMap`、视锥剔除、`JobSystem`、ECS 遍历、物理步进与 3D 软混音器实时倍率（支持 `--quick`）。

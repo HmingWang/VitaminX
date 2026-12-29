@@ -72,4 +72,115 @@ const test::TestRegistrar kLuaExecAndBinding{"script", "lua_exec_callbacks_and_h
     test::expect_true(!vm.is_initialized());
 }};
 
+class MockScriptBackend final : public IScriptBackend {
+public:
+    std::string_view backend_name() const noexcept override { return "mock-vm"; }
+    Status initialize() override {
+        initialized_ = true;
+        return ok();
+    }
+    void shutdown() noexcept override {
+        initialized_ = false;
+        registered_.clear();
+        executed_count_ = 0;
+    }
+    bool is_initialized() const noexcept override { return initialized_; }
+
+    Status execute(std::string_view source, std::string_view chunk_name) override {
+        last_source_ = std::string{source};
+        last_chunk_ = std::string{chunk_name};
+        ++executed_count_;
+        return ok();
+    }
+
+    void register_function(std::string name, NativeScriptFn fn) override {
+        registered_[std::move(name)] = std::move(fn);
+    }
+
+    bool has_global(std::string_view name) const override {
+        return name == "mock_ping" || registered_.contains(std::string{name});
+    }
+
+    Result<ScriptValue> call_global(std::string_view name, std::span<const ScriptValue> args) override {
+        if (auto it = registered_.find(std::string{name}); it != registered_.end()) {
+            return it->second(args);
+        }
+        if (name == "mock_ping") {
+            return ScriptValue{std::string{"pong"}};
+        }
+        return err(ErrorCode::NotFound, "mock global not found");
+    }
+
+    std::optional<f64> get_global_number(std::string_view name) const override {
+        return name == "mock_ver" ? std::optional<f64>{24.0} : std::nullopt;
+    }
+    std::optional<std::string> get_global_string(std::string_view name) const override {
+        return name == "mock_src" ? std::optional<std::string>{last_source_} : std::nullopt;
+    }
+    std::optional<bool> get_global_bool(std::string_view name) const override {
+        return name == "mock_ok" ? std::optional<bool>{executed_count_ > 0} : std::nullopt;
+    }
+
+private:
+    bool initialized_{false};
+    usize executed_count_{0};
+    std::string last_source_{};
+    std::string last_chunk_{};
+    std::unordered_map<std::string, NativeScriptFn> registered_{};
+};
+
+const test::TestRegistrar kPluggableBackendAndDocs{"script", "pluggable_backend_and_function_docs", [] {
+    ScriptEngine lua_vm;
+    test::expect_ok(lua_vm.initialize());
+    test::expect_eq(lua_vm.backend_name(), std::string_view{"lua-5.4"});
+
+    ScriptEngine mock_vm;
+    test::expect_eq(mock_vm.backend_name(), std::string_view{"none"});
+    test::expect_ok(mock_vm.initialize(std::make_unique<MockScriptBackend>()));
+    test::expect_true(mock_vm.is_initialized());
+    test::expect_eq(mock_vm.backend_name(), std::string_view{"mock-vm"});
+
+    test::expect_ok(mock_vm.execute("hello()", "mock.script"));
+    test::expect_eq(*mock_vm.get_global_string("mock_src"), std::string{"hello()"});
+    test::expect_near(*mock_vm.get_global_number("mock_ver"), 24.0, 1e-6);
+    test::expect_true(*mock_vm.get_global_bool("mock_ok"));
+
+    auto ping = mock_vm.call_global("mock_ping");
+    test::expect_ok(ping);
+    test::expect_eq(std::get<std::string>(*ping), std::string{"pong"});
+
+    test::expect_ok(mock_vm.register_documented_function(
+        ScriptFunctionDoc{
+            .name = "vx_mock_double",
+            .summary = "将输入数值乘以 2",
+            .params = {{"x", "number", false}},
+            .return_type = "number",
+        },
+        [](std::span<const ScriptValue> args) -> ScriptValue {
+            return std::get<f64>(args[0]) * 2.0;
+        }));
+    // 同名覆盖更新文档不应产生重复条目
+    test::expect_ok(mock_vm.register_documented_function(
+        ScriptFunctionDoc{
+            .name = "vx_mock_double",
+            .summary = "将输入数值翻倍",
+            .params = {{"x", "number", false}},
+            .return_type = "number",
+        },
+        [](std::span<const ScriptValue> args) -> ScriptValue {
+            return std::get<f64>(args[0]) * 2.0;
+        }));
+    test::expect_eq(mock_vm.documented_functions().size(), usize{1});
+    test::expect_eq(mock_vm.documented_functions()[0].summary, std::string{"将输入数值翻倍"});
+
+    const std::array<ScriptValue, 1> args = {ScriptValue{21.0}};
+    auto dbl = mock_vm.call_global("vx_mock_double", args);
+    test::expect_ok(dbl);
+    test::expect_near(std::get<f64>(*dbl), 42.0, 1e-6);
+
+    mock_vm.shutdown();
+    test::expect_eq(mock_vm.backend_name(), std::string_view{"none"});
+    test::expect_eq(mock_vm.documented_functions().size(), usize{0});
+}};
+
 } // namespace

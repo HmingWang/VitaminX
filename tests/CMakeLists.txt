@@ -55,6 +55,7 @@ add_executable(vx_io_tests
     io/test_binary.cpp
     io/test_json.cpp
     io/test_vfs.cpp
+    io/test_pak.cpp
 )
 
 target_link_libraries(vx_io_tests
@@ -296,6 +297,8 @@ add_executable(vx_tools_tests
     tools/test_phase21.cpp
     tools/test_phase22.cpp
     tools/test_phase23.cpp
+    tools/test_phase24.cpp
+    tools/test_phase25.cpp
 )
 
 target_link_libraries(vx_tools_tests

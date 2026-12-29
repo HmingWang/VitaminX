@@ -6,6 +6,7 @@
 //   :binary — ByteWriter/ByteReader（Little/Big Endian 二进制读写）
 //   :json   — JsonValue、parse_json()、dump_json()
 //   :vfs    — IMountPoint、PhysicalMount、MemoryMount、VirtualFileSystem
+//   :pak    — 纯 C++23 LZ77 编解码、FNV-1a 校验、.vxpak 构建器（PakBuilder）与只读 PakMount
 // 依赖：vx.core
 // 用法：
 //   import vx.io;
@@ -18,3 +19,4 @@ export module vx.io;
 export import :binary;
 export import :json;
 export import :vfs;
+export import :pak;

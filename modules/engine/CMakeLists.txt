@@ -52,6 +52,8 @@ target_sources(vx_engine
                 src/inspector.cppm
                 src/overlay.cppm
                 src/editor.cppm
+                src/script_api.cppm
+                src/packager.cppm
                 src/application.cppm
     PRIVATE
         src/components.cpp
@@ -70,6 +72,8 @@ target_sources(vx_engine
         src/inspector.cpp
         src/overlay.cpp
         src/editor.cpp
+        src/script_api.cpp
+        src/packager.cpp
         src/application.cpp
         ${_vx_engine_backend_src}
 )

@@ -96,69 +96,195 @@ int lua_trampoline(lua_State* L) {
 
 } // namespace
 
-struct ScriptEngine::Impl {
-    lua_State* L{nullptr};
-    std::unordered_map<std::string, std::unique_ptr<NativeScriptFn>> bindings{};
-    std::unordered_map<std::string, u64> script_hashes{};
+class LuaScriptBackend final : public IScriptBackend {
+public:
+    LuaScriptBackend() = default;
+    ~LuaScriptBackend() override { shutdown(); }
+
+    std::string_view backend_name() const noexcept override { return "lua-5.4"; }
+
+    Status initialize() override {
+        if (L_) {
+            return ok();
+        }
+        L_ = luaL_newstate();
+        if (!L_) {
+            return err(ErrorCode::InternalError, "创建 Lua 5.4 状态机失败");
+        }
+        luaL_openlibs(L_);
+        return ok();
+    }
+
+    void shutdown() noexcept override {
+        if (L_) {
+            lua_close(L_);
+            L_ = nullptr;
+        }
+        bindings_.clear();
+    }
+
+    bool is_initialized() const noexcept override { return L_ != nullptr; }
+
+    Status execute(std::string_view source, std::string_view chunk_name) override {
+        if (!L_) {
+            if (auto st = initialize(); !st) {
+                return st;
+            }
+        }
+        const std::string name_copy{chunk_name};
+        const int load_rc = luaL_loadbufferx(L_, source.data(), source.size(), name_copy.c_str(), "t");
+        if (load_rc != LUA_OK) {
+            const char* msg = lua_tostring(L_, -1);
+            std::string err_str = msg ? msg : "Lua 语法错误";
+            lua_pop(L_, 1);
+            return err(ErrorCode::InvalidArgument, err_str);
+        }
+        const int call_rc = lua_pcall(L_, 0, LUA_MULTRET, 0);
+        if (call_rc != LUA_OK) {
+            const char* msg = lua_tostring(L_, -1);
+            std::string err_str = msg ? msg : "Lua 运行时错误";
+            lua_pop(L_, 1);
+            return err(ErrorCode::InternalError, err_str);
+        }
+        lua_settop(L_, 0);
+        return ok();
+    }
+
+    void register_function(std::string name, NativeScriptFn fn) override {
+        if (!L_) {
+            (void)initialize();
+        }
+        auto holder = std::make_unique<NativeScriptFn>(std::move(fn));
+        NativeScriptFn* raw = holder.get();
+        bindings_[name] = std::move(holder);
+        lua_pushlightuserdata(L_, raw);
+        lua_pushcclosure(L_, lua_trampoline, 1);
+        lua_setglobal(L_, name.c_str());
+    }
+
+    bool has_global(std::string_view name) const override {
+        if (!L_) {
+            return false;
+        }
+        const std::string copy{name};
+        const int t = lua_getglobal(L_, copy.c_str());
+        lua_pop(L_, 1);
+        return t != LUA_TNIL;
+    }
+
+    Result<ScriptValue> call_global(std::string_view name, std::span<const ScriptValue> args) override {
+        if (!L_) {
+            return err(ErrorCode::InternalError, "Lua VM 尚未初始化");
+        }
+        const std::string copy{name};
+        const int t = lua_getglobal(L_, copy.c_str());
+        if (t != LUA_TFUNCTION) {
+            lua_pop(L_, 1);
+            return err(ErrorCode::NotFound, std::format("Lua 全局函数 '{}' 不存在", name));
+        }
+        for (const auto& a : args) {
+            push_script_value(L_, a);
+        }
+        if (lua_pcall(L_, static_cast<int>(args.size()), 1, 0) != LUA_OK) {
+            const char* msg = lua_tostring(L_, -1);
+            std::string err_str = msg ? msg : "Lua 函数调用错误";
+            lua_pop(L_, 1);
+            return err(ErrorCode::InternalError, err_str);
+        }
+        ScriptValue ret = pop_script_value(L_, -1);
+        lua_pop(L_, 1);
+        return ret;
+    }
+
+    std::optional<f64> get_global_number(std::string_view name) const override {
+        if (!L_) return std::nullopt;
+        const std::string copy{name};
+        lua_getglobal(L_, copy.c_str());
+        std::optional<f64> out;
+        if (lua_isnumber(L_, -1)) {
+            out = static_cast<f64>(lua_tonumber(L_, -1));
+        }
+        lua_pop(L_, 1);
+        return out;
+    }
+
+    std::optional<std::string> get_global_string(std::string_view name) const override {
+        if (!L_) return std::nullopt;
+        const std::string copy{name};
+        lua_getglobal(L_, copy.c_str());
+        std::optional<std::string> out;
+        if (lua_isstring(L_, -1)) {
+            std::size_t len = 0;
+            if (const char* s = lua_tolstring(L_, -1, &len)) {
+                out = std::string{s, len};
+            }
+        }
+        lua_pop(L_, 1);
+        return out;
+    }
+
+    std::optional<bool> get_global_bool(std::string_view name) const override {
+        if (!L_) return std::nullopt;
+        const std::string copy{name};
+        lua_getglobal(L_, copy.c_str());
+        std::optional<bool> out;
+        if (lua_isboolean(L_, -1)) {
+            out = (lua_toboolean(L_, -1) != 0);
+        }
+        lua_pop(L_, 1);
+        return out;
+    }
+
+private:
+    lua_State* L_{nullptr};
+    std::unordered_map<std::string, std::unique_ptr<NativeScriptFn>> bindings_{};
 };
 
-ScriptEngine::ScriptEngine() : impl_(std::make_unique<Impl>()) {}
+std::unique_ptr<IScriptBackend> create_default_script_backend() {
+    return std::make_unique<LuaScriptBackend>();
+}
 
 ScriptEngine::~ScriptEngine() {
     shutdown();
 }
 
-Status ScriptEngine::initialize() {
-    if (impl_->L) {
-        return ok();
+Status ScriptEngine::initialize(std::unique_ptr<IScriptBackend> custom_backend) {
+    if (custom_backend) {
+        shutdown();
+        backend_ = std::move(custom_backend);
+    } else if (!backend_) {
+        backend_ = create_default_script_backend();
     }
-    impl_->L = luaL_newstate();
-    if (!impl_->L) {
-        return err(ErrorCode::InternalError, "创建 Lua 5.4 状态机失败");
+    if (!backend_->is_initialized()) {
+        return backend_->initialize();
     }
-    luaL_openlibs(impl_->L);
     return ok();
 }
 
 void ScriptEngine::shutdown() {
-    if (!impl_) {
-        return;
+    if (backend_) {
+        backend_->shutdown();
+        backend_.reset();
     }
-    if (impl_->L) {
-        lua_close(impl_->L);
-        impl_->L = nullptr;
-    }
-    impl_->bindings.clear();
-    impl_->script_hashes.clear();
+    script_hashes_.clear();
+    docs_.clear();
 }
 
 bool ScriptEngine::is_initialized() const noexcept {
-    return impl_ && impl_->L != nullptr;
+    return backend_ && backend_->is_initialized();
+}
+
+std::string_view ScriptEngine::backend_name() const noexcept {
+    return backend_ ? backend_->backend_name() : std::string_view{"none"};
 }
 
 Status ScriptEngine::execute(std::string_view source, std::string_view chunk_name) {
-    if (!impl_->L) {
+    if (!is_initialized()) {
         if (auto st = initialize(); !st) {
             return st;
         }
     }
-    const std::string name_copy{chunk_name};
-    const int load_rc = luaL_loadbufferx(impl_->L, source.data(), source.size(), name_copy.c_str(), "t");
-    if (load_rc != LUA_OK) {
-        const char* msg = lua_tostring(impl_->L, -1);
-        std::string err_str = msg ? msg : "Lua 语法错误";
-        lua_pop(impl_->L, 1);
-        return err(ErrorCode::InvalidArgument, err_str);
-    }
-    const int call_rc = lua_pcall(impl_->L, 0, LUA_MULTRET, 0);
-    if (call_rc != LUA_OK) {
-        const char* msg = lua_tostring(impl_->L, -1);
-        std::string err_str = msg ? msg : "Lua 运行时错误";
-        lua_pop(impl_->L, 1);
-        return err(ErrorCode::InternalError, err_str);
-    }
-    lua_settop(impl_->L, 0);
-    return ok();
+    return backend_->execute(source, chunk_name);
 }
 
 Status ScriptEngine::load_vfs_script(const io::VirtualFileSystem& vfs, std::string_view virtual_path) {
@@ -169,7 +295,7 @@ Status ScriptEngine::load_vfs_script(const io::VirtualFileSystem& vfs, std::stri
     const u64 h = fnv1a_hash(*text_res);
     auto st = execute(*text_res, virtual_path);
     if (st) {
-        impl_->script_hashes[std::string{virtual_path}] = h;
+        script_hashes_[std::string{virtual_path}] = h;
     }
     return st;
 }
@@ -181,108 +307,79 @@ Result<bool> ScriptEngine::reload_if_changed(const io::VirtualFileSystem& vfs, s
     }
     const u64 h = fnv1a_hash(*text_res);
     const std::string key{virtual_path};
-    if (auto it = impl_->script_hashes.find(key); it != impl_->script_hashes.end() && it->second == h) {
+    if (auto it = script_hashes_.find(key); it != script_hashes_.end() && it->second == h) {
         return false;
     }
     if (auto st = execute(*text_res, virtual_path); !st) {
         return std::unexpected(st.error());
     }
-    impl_->script_hashes[key] = h;
+    script_hashes_[key] = h;
     return true;
 }
 
 void ScriptEngine::register_function(std::string name, NativeScriptFn fn) {
-    if (!impl_->L) {
+    if (!is_initialized()) {
         (void)initialize();
     }
-    auto holder = std::make_unique<NativeScriptFn>(std::move(fn));
-    NativeScriptFn* raw = holder.get();
-    impl_->bindings[name] = std::move(holder);
-    lua_pushlightuserdata(impl_->L, raw);
-    lua_pushcclosure(impl_->L, lua_trampoline, 1);
-    lua_setglobal(impl_->L, name.c_str());
+    if (backend_) {
+        backend_->register_function(std::move(name), std::move(fn));
+    }
+}
+
+Status ScriptEngine::register_documented_function(ScriptFunctionDoc doc, NativeScriptFn fn) {
+    if (doc.name.empty()) {
+        return err(ErrorCode::InvalidArgument, "脚本函数名不能为空");
+    }
+    if (!is_initialized()) {
+        if (auto st = initialize(); !st) {
+            return st;
+        }
+    }
+    backend_->register_function(doc.name, std::move(fn));
+    auto it = std::find_if(docs_.begin(), docs_.end(), [&](const ScriptFunctionDoc& existing) {
+        return existing.name == doc.name;
+    });
+    if (it != docs_.end()) {
+        *it = std::move(doc);
+    } else {
+        docs_.push_back(std::move(doc));
+    }
+    return ok();
+}
+
+std::span<const ScriptFunctionDoc> ScriptEngine::documented_functions() const noexcept {
+    return docs_;
 }
 
 bool ScriptEngine::has_global(std::string_view name) const {
-    if (!impl_->L) {
-        return false;
-    }
-    const std::string copy{name};
-    const int t = lua_getglobal(impl_->L, copy.c_str());
-    lua_pop(impl_->L, 1);
-    return t != LUA_TNIL;
+    return backend_ && backend_->has_global(name);
 }
 
 Result<ScriptValue> ScriptEngine::call_global(std::string_view name, std::span<const ScriptValue> args) {
-    if (!impl_->L) {
-        return err(ErrorCode::InternalError, "Lua VM 尚未初始化");
+    if (!backend_) {
+        return err(ErrorCode::InternalError, "脚本 VM 尚未初始化");
     }
-    const std::string copy{name};
-    const int t = lua_getglobal(impl_->L, copy.c_str());
-    if (t != LUA_TFUNCTION) {
-        lua_pop(impl_->L, 1);
-        return err(ErrorCode::NotFound, std::format("Lua 全局函数 '{}' 不存在", name));
-    }
-    for (const auto& a : args) {
-        push_script_value(impl_->L, a);
-    }
-    if (lua_pcall(impl_->L, static_cast<int>(args.size()), 1, 0) != LUA_OK) {
-        const char* msg = lua_tostring(impl_->L, -1);
-        std::string err_str = msg ? msg : "Lua 函数调用错误";
-        lua_pop(impl_->L, 1);
-        return err(ErrorCode::InternalError, err_str);
-    }
-    ScriptValue ret = pop_script_value(impl_->L, -1);
-    lua_pop(impl_->L, 1);
-    return ret;
+    return backend_->call_global(name, args);
 }
 
 std::optional<f64> ScriptEngine::get_global_number(std::string_view name) const {
-    if (!impl_->L) return std::nullopt;
-    const std::string copy{name};
-    lua_getglobal(impl_->L, copy.c_str());
-    std::optional<f64> out;
-    if (lua_isnumber(impl_->L, -1)) {
-        out = static_cast<f64>(lua_tonumber(impl_->L, -1));
-    }
-    lua_pop(impl_->L, 1);
-    return out;
+    return backend_ ? backend_->get_global_number(name) : std::nullopt;
 }
 
 std::optional<std::string> ScriptEngine::get_global_string(std::string_view name) const {
-    if (!impl_->L) return std::nullopt;
-    const std::string copy{name};
-    lua_getglobal(impl_->L, copy.c_str());
-    std::optional<std::string> out;
-    if (lua_isstring(impl_->L, -1)) {
-        std::size_t len = 0;
-        if (const char* s = lua_tolstring(impl_->L, -1, &len)) {
-            out = std::string{s, len};
-        }
-    }
-    lua_pop(impl_->L, 1);
-    return out;
+    return backend_ ? backend_->get_global_string(name) : std::nullopt;
 }
 
 std::optional<bool> ScriptEngine::get_global_bool(std::string_view name) const {
-    if (!impl_->L) return std::nullopt;
-    const std::string copy{name};
-    lua_getglobal(impl_->L, copy.c_str());
-    std::optional<bool> out;
-    if (lua_isboolean(impl_->L, -1)) {
-        out = (lua_toboolean(impl_->L, -1) != 0);
-    }
-    lua_pop(impl_->L, 1);
-    return out;
+    return backend_ ? backend_->get_global_bool(name) : std::nullopt;
 }
 
 usize ScriptEngine::loaded_script_count() const noexcept {
-    return impl_ ? impl_->script_hashes.size() : 0u;
+    return script_hashes_.size();
 }
 
 u64 ScriptEngine::script_hash(std::string_view virtual_path) const noexcept {
-    if (!impl_) return 0u;
-    if (auto it = impl_->script_hashes.find(std::string{virtual_path}); it != impl_->script_hashes.end()) {
+    if (auto it = script_hashes_.find(std::string{virtual_path}); it != script_hashes_.end()) {
         return it->second;
     }
     return 0u;

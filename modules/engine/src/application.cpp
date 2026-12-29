@@ -395,52 +395,19 @@ Status Application::initialize(const EngineConfig& config) {
     async_loader_ = std::make_unique<AsyncAssetLoader>(*jobs_, vfs_, *assets_);
     scripts_ = std::make_unique<script::ScriptEngine>();
     if (auto st = scripts_->initialize(); st) {
-        scripts_->register_function("vx_log", [](std::span<const script::ScriptValue> args) {
-            if (!args.empty()) {
-                if (const auto* msg = std::get_if<std::string>(&args[0])) {
-                    log::CategoryLogger{"lua"}.info("{}", *msg);
-                }
-            }
-            return script::ScriptValue{std::monostate{}};
-        });
-        scripts_->register_function("vx_get_pos", [this](std::span<const script::ScriptValue> args) {
-            if (args.empty()) return script::ScriptValue{std::monostate{}};
-            if (const auto* raw = std::get_if<f64>(&args[0])) {
-                const ecs::Entity e = ecs::Entity::from_raw(static_cast<u64>(*raw));
-                if (const auto* tf = scene_.world().try_get<TransformComponent>(e)) {
-                    return script::ScriptValue{tf->local.position};
-                }
-            }
-            return script::ScriptValue{std::monostate{}};
-        });
-        scripts_->register_function("vx_set_pos", [this](std::span<const script::ScriptValue> args) {
-            if (args.size() >= 4) {
-                const auto* raw = std::get_if<f64>(&args[0]);
-                const auto* x = std::get_if<f64>(&args[1]);
-                const auto* y = std::get_if<f64>(&args[2]);
-                const auto* z = std::get_if<f64>(&args[3]);
-                if (raw && x && y && z) {
-                    const ecs::Entity e = ecs::Entity::from_raw(static_cast<u64>(*raw));
-                    if (auto* tf = scene_.world().try_get<TransformComponent>(e)) {
-                        tf->set_position({static_cast<f32>(*x), static_cast<f32>(*y), static_cast<f32>(*z)});
-                    }
-                }
-            }
-            return script::ScriptValue{std::monostate{}};
-        });
-        scripts_->register_function("vx_set_prop", [this](std::span<const script::ScriptValue> args) {
-            if (args.size() >= 4) {
-                const auto* raw = std::get_if<f64>(&args[0]);
-                const auto* comp = std::get_if<std::string>(&args[1]);
-                const auto* prop = std::get_if<std::string>(&args[2]);
-                const auto* val = std::get_if<std::string>(&args[3]);
-                if (raw && comp && prop && val) {
-                    const ecs::Entity e = ecs::Entity::from_raw(static_cast<u64>(*raw));
-                    (void)ReflectInspector::edit_entity_property(scene_, e, *comp, *prop, *val);
-                }
-            }
-            return script::ScriptValue{std::monostate{}};
-        });
+        if (auto bind_st = bind_engine_script_api(*scripts_, ScriptApiContext{
+                .scene = &scene_,
+                .physics = physics_.get(),
+                .audio = audio_.get(),
+                .vfs = &vfs_,
+                .assets = assets_.get(),
+                .window = window_.get(),
+                .script_events = &script_events_,
+                .registry = &reflect::TypeRegistry::global(),
+            });
+            !bind_st) {
+            log::warn("[Script] 绑定引擎脚本 API 失败: {}", bind_st.error().format());
+        }
     }
     register_builtin_systems();
 
@@ -651,6 +618,7 @@ void Application::shutdown() {
     audio_.reset();
     ui_.reset();
     scripts_.reset();
+    script_events_.clear();
     async_loader_.reset();
     assets_.reset();
     physics_.reset();
