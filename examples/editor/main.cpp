@@ -43,6 +43,7 @@ enum class AssetFilter : vx::u8 {
 
 struct EditorOptions {
     bool headless{false};
+    std::filesystem::path exe_dir{};
 };
 
 std::string to_lower_copy(std::string_view sv) {
@@ -1014,6 +1015,64 @@ private:
         }
     }
 
+    vx::engine::ProjectPackageConfig build_editor_package_config(
+        std::string_view stage_scene_vfs_path,
+        std::string_view project_name) {
+        const std::string active_hdr{renderer().active_hdr_path()};
+        std::string pak_hdr{};
+        if (active_hdr.starts_with(kEditorAssetsDir)) {
+            pak_hdr = "/assets" + active_hdr.substr(kEditorAssetsDir.size());
+        } else if (!active_hdr.empty()) {
+            pak_hdr = active_hdr;
+        }
+
+        vx::engine::ProjectPackageConfig cfg{
+            .project_name = std::string{project_name},
+            .version = "0.1.0",
+            .entry_scene = "scenes/main.json",
+            .compress = true,
+            .include_manifest = true,
+            .launch = {
+                .window_title = std::string{project_name},
+                .window_width = config().window_width,
+                .window_height = config().window_height,
+                .fullscreen = false,
+                .vsync = config().vsync,
+                .resizable = true,
+                .enable_physics = config().enable_physics,
+                .enable_audio = config().enable_audio,
+                .fixed_time_step = config().fixed_time_step,
+                .environment_hdr = std::move(pak_hdr),
+            },
+            .directory_mappings = {},
+            .file_mappings = {
+                {std::string{stage_scene_vfs_path}, "scenes/main.json"},
+                {"/workspace/examples/editor/demo_pulse.lua", "scripts/demo_pulse.lua"},
+                {"/workspace/examples/editor/vx_api.lua", "scripts/vx_api.lua"},
+            },
+        };
+        if (vfs().stat(kEditorAssetsDir).is_directory) {
+            cfg.directory_mappings.push_back({std::string{kEditorAssetsDir}, "assets"});
+        }
+        if (vfs().stat("/shaders").is_directory) {
+            cfg.directory_mappings.push_back({"/shaders", "shaders"});
+        }
+        return cfg;
+    }
+
+    std::string build_rewritten_scene_json() {
+        vx::io::JsonValue scene_json = scene().to_json();
+        const std::array<vx::engine::PathRewriteRule, 2> rules = {{
+            {std::string{kEditorAssetsDir} + "/", "/assets/"},
+            {std::string{kEditorRootDir} + "/", "/scripts/"},
+        }};
+        const vx::usize rewritten = vx::engine::rewrite_scene_asset_paths(scene_json, rules);
+        if (rewritten > 0) {
+            vx::log::info("[Editor] 打包场景路径已重写为归档相对路径: {} 处", rewritten);
+        }
+        return vx::io::dump_json(scene_json, 2);
+    }
+
     void pack_editor_project_pak() {
         constexpr std::string_view kStageMount = "/__vx_pack_stage";
         constexpr std::string_view kOutPak = "/workspace/build/dist/editor_game.vxpak";
@@ -1027,28 +1086,8 @@ private:
             (void)vfs().unmount(kStageMount);
         }};
 
-        const std::string scene_json = vx::io::dump_json(scene().to_json(), 2);
-        (void)vfs().write_text("/__vx_pack_stage/main.json", scene_json);
-
-        vx::engine::ProjectPackageConfig cfg{
-            .project_name = "VitaminXEditorGame",
-            .version = "0.1.0",
-            .entry_scene = "scenes/main.json",
-            .compress = true,
-            .include_manifest = true,
-            .directory_mappings = {},
-            .file_mappings = {
-                {"/__vx_pack_stage/main.json", "scenes/main.json"},
-                {"/workspace/examples/editor/demo_pulse.lua", "scripts/demo_pulse.lua"},
-                {"/workspace/examples/editor/vx_api.lua", "scripts/vx_api.lua"},
-            },
-        };
-        if (vfs().stat(kEditorAssetsDir).is_directory) {
-            cfg.directory_mappings.push_back({std::string{kEditorAssetsDir}, "assets"});
-        }
-        if (vfs().stat("/shaders").is_directory) {
-            cfg.directory_mappings.push_back({"/shaders", "shaders"});
-        }
+        (void)vfs().write_text("/__vx_pack_stage/main.json", build_rewritten_scene_json());
+        auto cfg = build_editor_package_config("/__vx_pack_stage/main.json", "VitaminXEditorGame");
 
         auto report_res = vx::engine::package_project_to_vfs(vfs(), vfs(), kOutPak, cfg);
         if (!report_res) {
@@ -1075,6 +1114,60 @@ private:
         for (const auto& w : report_res->warnings) {
             vx::log::warn("[Editor] 打包提示: {}", w);
         }
+    }
+
+    void export_standalone_game() {
+        constexpr std::string_view kStageMount = "/__vx_release_stage";
+#if defined(_WIN32)
+        const std::string player_name = "vx_player.exe";
+#else
+        const std::string player_name = "vx_player";
+#endif
+        const std::filesystem::path player_exe = options_.exe_dir / player_name;
+        std::error_code ec;
+        if (!std::filesystem::exists(player_exe, ec) || ec) {
+            vx::log::error("[Editor] 未找到同级独立播放器 {}，请先构建 vx_player 目标", player_exe.string());
+            return;
+        }
+
+        auto stage_mem = std::make_shared<vx::io::MemoryMount>();
+        if (auto st = vfs().mount(kStageMount, stage_mem, 100); !st) {
+            vx::log::error("[Editor] 创建临时发布挂载点失败: {}", st.error().format());
+            return;
+        }
+        vx::ScopeExit unmount_guard{[this, kStageMount] {
+            (void)vfs().unmount(kStageMount);
+        }};
+
+        (void)vfs().write_text("/__vx_release_stage/main.json", build_rewritten_scene_json());
+        auto pkg_cfg = build_editor_package_config("/__vx_release_stage/main.json", "VitaminXGame");
+
+#if defined(VX_PROJECT_ROOT)
+        const std::filesystem::path out_dir = std::filesystem::path{VX_PROJECT_ROOT} / "build" / "dist" / "VitaminXGame";
+#else
+        const std::filesystem::path out_dir = options_.exe_dir / "dist" / "VitaminXGame";
+#endif
+
+        auto rel_res = vx::engine::export_standalone_release(vfs(), {
+            .output_dir = out_dir,
+            .executable_name = "VitaminXGame",
+            .pak_filename = "game.vxpak",
+            .player_executable = player_exe,
+            .package = std::move(pkg_cfg),
+            .verify_after_pack = true,
+        });
+        if (!rel_res) {
+            vx::log::error("[Editor] 导出独立游戏失败: {}", rel_res.error().format());
+            return;
+        }
+
+        const auto& st = rel_res->package_report.pak_stats;
+        vx::log::info("[Editor] 独立游戏导出成功: {}", rel_res->output_dir.string());
+        vx::log::info("  运行文件: {} | 资源包: {} ({} 条目, {:.1f}%)",
+                      rel_res->executable_path.filename().string(),
+                      rel_res->pak_path.filename().string(),
+                      st.entry_count,
+                      st.compression_ratio() * 100.0);
     }
 
     void draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
@@ -1106,6 +1199,9 @@ private:
             }
             if (ui_ctx.menu_item("打包发布资产包 (.vxpak)")) {
                 pack_editor_project_pak();
+            }
+            if (ui_ctx.menu_item("一键导出独立游戏 (dist/VitaminXGame)")) {
+                export_standalone_game();
             }
             ui_ctx.separator();
             if (ui_ctx.menu_item("退出")) request_quit();
@@ -1838,6 +1934,13 @@ int main(int argc, char** argv) {
     cfg.overlay.show_inspector_hud = false;
 
     EditorOptions opts{};
+    if (argc > 0 && argv[0]) {
+        std::error_code ec;
+        const auto abs_exe = std::filesystem::weakly_canonical(std::filesystem::path{argv[0]}, ec);
+        opts.exe_dir = (!ec && abs_exe.has_parent_path())
+                           ? abs_exe.parent_path()
+                           : std::filesystem::path{argv[0]}.parent_path();
+    }
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg{argv[i]};
         if (arg == "--headless") {
@@ -1856,27 +1959,7 @@ int main(int argc, char** argv) {
 
 #if defined(VX_ENGINE_SHADER_DIR)
     if (cfg.backend != vx::engine::RendererBackend::Null && vx::engine::has_vulkan_backend()) {
-        cfg.renderer.vertex_shader_path = "/shaders/mesh3d.vert.spv";
-        cfg.renderer.fragment_shader_path = "/shaders/mesh3d.frag.spv";
-        cfg.renderer.skinned_vertex_shader_path = "/shaders/skinned_mesh3d.vert.spv";
-        cfg.renderer.shadow_vertex_shader_path = "/shaders/shadow_depth.vert.spv";
-        cfg.renderer.debug_vertex_shader_path = "/shaders/debug_line.vert.spv";
-        cfg.renderer.debug_fragment_shader_path = "/shaders/debug_line.frag.spv";
-        cfg.renderer.sprite_vertex_shader_path = "/shaders/sprite2d.vert.spv";
-        cfg.renderer.sprite_fragment_shader_path = "/shaders/sprite2d.frag.spv";
-        cfg.renderer.ui_vertex_shader_path = "/shaders/imgui.vert.spv";
-        cfg.renderer.ui_fragment_shader_path = "/shaders/imgui.frag.spv";
-        cfg.renderer.skybox_vertex_shader_path = "/shaders/skybox.vert.spv";
-        cfg.renderer.skybox_fragment_shader_path = "/shaders/skybox.frag.spv";
-        cfg.renderer.fullscreen_vertex_shader_path = "/shaders/fullscreen.vert.spv";
-        cfg.renderer.post_bright_fragment_shader_path = "/shaders/post_bright.frag.spv";
-        cfg.renderer.post_blur_fragment_shader_path = "/shaders/post_blur.frag.spv";
-        cfg.renderer.post_ssao_fragment_shader_path = "/shaders/post_ssao.frag.spv";
-        cfg.renderer.post_ssao_blur_fragment_shader_path = "/shaders/post_ssao_blur.frag.spv";
-        cfg.renderer.post_tonemap_fragment_shader_path = "/shaders/post_tonemap.frag.spv";
-        cfg.renderer.post_fxaa_fragment_shader_path = "/shaders/post_fxaa.frag.spv";
-        cfg.renderer.particle_vertex_shader_path = "/shaders/particle.vert.spv";
-        cfg.renderer.particle_fragment_shader_path = "/shaders/particle.frag.spv";
+        vx::engine::apply_default_shader_paths(cfg.renderer, "/shaders");
     }
 #endif
 

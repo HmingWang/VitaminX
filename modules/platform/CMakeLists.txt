@@ -17,6 +17,7 @@ target_sources(vx_platform
             FILES
                 src/platform.cppm
                 src/input.cppm
+                src/actions.cppm
                 src/window.cppm
     PRIVATE
         src/window_headless.cpp

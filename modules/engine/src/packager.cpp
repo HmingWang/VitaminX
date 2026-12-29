@@ -141,12 +141,29 @@ Result<PackageReport> build_package(
     std::sort(recorded_files.begin(), recorded_files.end());
     recorded_files.erase(std::unique(recorded_files.begin(), recorded_files.end()), recorded_files.end());
 
-    // 3. 构建 manifest.json 清单
+    // 3. 构建 manifest.json 清单（含独立播放器启动配置）
+    io::JsonValue::Object launch_obj{};
+    launch_obj["window_title"] = config.launch.window_title.empty()
+                                     ? config.project_name
+                                     : config.launch.window_title;
+    launch_obj["window_width"] = static_cast<f64>(config.launch.window_width);
+    launch_obj["window_height"] = static_cast<f64>(config.launch.window_height);
+    launch_obj["fullscreen"] = config.launch.fullscreen;
+    launch_obj["vsync"] = config.launch.vsync;
+    launch_obj["resizable"] = config.launch.resizable;
+    launch_obj["enable_physics"] = config.launch.enable_physics;
+    launch_obj["enable_audio"] = config.launch.enable_audio;
+    launch_obj["fixed_time_step"] = config.launch.fixed_time_step;
+    if (!config.launch.environment_hdr.empty()) {
+        launch_obj["environment_hdr"] = config.launch.environment_hdr;
+    }
+
     io::JsonValue::Object manifest_obj{};
     manifest_obj["project_name"] = config.project_name;
     manifest_obj["version"] = config.version;
     manifest_obj["entry_scene"] = config.entry_scene;
     manifest_obj["file_count"] = static_cast<f64>(recorded_files.size());
+    manifest_obj["launch"] = io::JsonValue{std::move(launch_obj)};
     io::JsonValue::Array files_arr{};
     files_arr.reserve(recorded_files.size());
     for (const auto& p : recorded_files) {
@@ -253,6 +270,206 @@ Result<usize> unpack_pak_file(
         ++unpacked;
     }
     return unpacked;
+}
+
+Result<GameManifest> parse_game_manifest(const io::JsonValue& json) {
+    if (!json.is_object()) {
+        return err(ErrorCode::InvalidArgument, "manifest.json 根节点必须是 JSON 对象");
+    }
+    GameManifest out{};
+    if (const auto* pn = json.find("project_name")) {
+        if (auto s = pn->as_string()) out.project_name = std::string{*s};
+    }
+    if (const auto* ver = json.find("version")) {
+        if (auto s = ver->as_string()) out.version = std::string{*s};
+    }
+    if (const auto* es = json.find("entry_scene")) {
+        if (auto s = es->as_string()) out.entry_scene = std::string{*s};
+    }
+    if (const auto* files = json.find("files"); files && files->is_array()) {
+        if (const auto* arr = files->as_array()) {
+            out.files.reserve(arr->size());
+            for (const auto& item : *arr) {
+                if (auto s = item.as_string()) {
+                    out.files.emplace_back(*s);
+                }
+            }
+        }
+    }
+    out.launch.window_title = out.project_name;
+    if (const auto* launch = json.find("launch"); launch && launch->is_object()) {
+        if (const auto* v = launch->find("window_title")) {
+            if (auto s = v->as_string(); s && !s->empty()) out.launch.window_title = std::string{*s};
+        }
+        if (const auto* v = launch->find("window_width")) {
+            if (auto n = v->as_f64(); n && *n >= 16.0) out.launch.window_width = static_cast<u32>(*n);
+        }
+        if (const auto* v = launch->find("window_height")) {
+            if (auto n = v->as_f64(); n && *n >= 16.0) out.launch.window_height = static_cast<u32>(*n);
+        }
+        if (const auto* v = launch->find("fullscreen")) {
+            if (auto b = v->as_bool()) out.launch.fullscreen = *b;
+        }
+        if (const auto* v = launch->find("vsync")) {
+            if (auto b = v->as_bool()) out.launch.vsync = *b;
+        }
+        if (const auto* v = launch->find("resizable")) {
+            if (auto b = v->as_bool()) out.launch.resizable = *b;
+        }
+        if (const auto* v = launch->find("enable_physics")) {
+            if (auto b = v->as_bool()) out.launch.enable_physics = *b;
+        }
+        if (const auto* v = launch->find("enable_audio")) {
+            if (auto b = v->as_bool()) out.launch.enable_audio = *b;
+        }
+        if (const auto* v = launch->find("fixed_time_step")) {
+            if (auto n = v->as_f64(); n && *n > 0.0) out.launch.fixed_time_step = *n;
+        }
+        if (const auto* v = launch->find("environment_hdr")) {
+            if (auto s = v->as_string()) out.launch.environment_hdr = std::string{*s};
+        }
+    }
+    return out;
+}
+
+Result<GameManifest> load_game_manifest_from_vfs(
+    const io::VirtualFileSystem& vfs,
+    std::string_view path) {
+    auto text_res = vfs.read_text(path);
+    if (!text_res) {
+        return std::unexpected(text_res.error());
+    }
+    auto json_res = io::parse_json(*text_res);
+    if (!json_res) {
+        return std::unexpected(json_res.error());
+    }
+    return parse_game_manifest(*json_res);
+}
+
+namespace {
+
+usize rewrite_json_recursive(io::JsonValue& node, std::span<const PathRewriteRule> rules) {
+    usize count = 0;
+    if (node.is_string()) {
+        if (auto s = node.as_string()) {
+            const std::string_view sv = *s;
+            for (const auto& rule : rules) {
+                if (!rule.from_prefix.empty() && sv.starts_with(rule.from_prefix)) {
+                    std::string replaced;
+                    replaced.reserve(rule.to_prefix.size() + sv.size() - rule.from_prefix.size());
+                    replaced.append(rule.to_prefix);
+                    replaced.append(sv.substr(rule.from_prefix.size()));
+                    node = io::JsonValue{std::move(replaced)};
+                    ++count;
+                    break;
+                }
+            }
+        }
+        return count;
+    }
+    if (auto* arr = node.as_array()) {
+        for (auto& item : *arr) {
+            count += rewrite_json_recursive(item, rules);
+        }
+        return count;
+    }
+    if (auto* obj = node.as_object()) {
+        for (auto& [key, val] : *obj) {
+            (void)key;
+            count += rewrite_json_recursive(val, rules);
+        }
+    }
+    return count;
+}
+
+} // namespace
+
+usize rewrite_scene_asset_paths(
+    io::JsonValue& scene_json,
+    std::span<const PathRewriteRule> rules) {
+    if (rules.empty()) {
+        return 0;
+    }
+    return rewrite_json_recursive(scene_json, rules);
+}
+
+Result<StandaloneReleaseReport> export_standalone_release(
+    const io::VirtualFileSystem& src_vfs,
+    const StandaloneReleaseConfig& config) {
+    if (config.output_dir.empty()) {
+        return err(ErrorCode::InvalidArgument, "输出目录 output_dir 不能为空");
+    }
+    if (config.player_executable.empty()) {
+        return err(ErrorCode::InvalidArgument, "未指定独立播放器可执行文件 player_executable");
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(config.player_executable, ec) || ec) {
+        return err(ErrorCode::NotFound,
+                   std::format("找不到独立播放器可执行文件: '{}'", config.player_executable.string()));
+    }
+
+    std::filesystem::create_directories(config.output_dir, ec);
+    if (ec) {
+        return err(ErrorCode::IoError,
+                   std::format("创建发布目录失败 '{}': {}", config.output_dir.string(), ec.message()));
+    }
+
+    std::string exe_name = config.executable_name.empty()
+                               ? config.package.project_name
+                               : config.executable_name;
+    if (exe_name.empty()) {
+        exe_name = "VitaminXGame";
+    }
+#if defined(_WIN32)
+    if (!to_lower_ascii(exe_name).ends_with(".exe")) {
+        exe_name += ".exe";
+    }
+#endif
+
+    const std::string pak_name = config.pak_filename.empty() ? "game.vxpak" : config.pak_filename;
+    const std::filesystem::path pak_path = config.output_dir / pak_name;
+    const std::filesystem::path exe_path = config.output_dir / exe_name;
+
+    // 1. 打包资产归档 game.vxpak
+    auto pack_res = package_project_to_file(src_vfs, pak_path, config.package);
+    if (!pack_res) {
+        return std::unexpected(pack_res.error());
+    }
+
+    // 2. 按需校验归档完整性
+    if (config.verify_after_pack) {
+        if (auto ver_res = verify_pak_file(pak_path); !ver_res) {
+            return std::unexpected(ver_res.error());
+        }
+    }
+
+    // 3. 复制独立播放器可执行文件至发布目录
+    std::filesystem::copy_file(
+        config.player_executable,
+        exe_path,
+        std::filesystem::copy_options::overwrite_existing,
+        ec);
+    if (ec) {
+        return err(ErrorCode::IoError,
+                   std::format("复制播放器可执行文件失败 '{}' -> '{}': {}",
+                               config.player_executable.string(),
+                               exe_path.string(),
+                               ec.message()));
+    }
+
+#if !defined(_WIN32)
+    const auto src_perms = std::filesystem::status(config.player_executable, ec).permissions();
+    if (!ec) {
+        std::filesystem::permissions(exe_path, src_perms, std::filesystem::perm_options::replace, ec);
+    }
+#endif
+
+    return StandaloneReleaseReport{
+        .output_dir = config.output_dir,
+        .executable_path = exe_path,
+        .pak_path = pak_path,
+        .package_report = std::move(*pack_res),
+    };
 }
 
 } // namespace vx::engine

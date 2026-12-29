@@ -34,6 +34,7 @@ struct WindowDesc {
     u32 width{1280};
     u32 height{720};
     bool resizable{true};
+    bool fullscreen{false};
     bool vulkan_compatible{true};
     WindowBackend backend{WindowBackend::Auto};
 };
@@ -56,6 +57,10 @@ public:
 
     // 修改窗口标题
     virtual void set_title(std::string_view title) = 0;
+
+    // 切换全屏/窗口模式
+    virtual void set_fullscreen(bool fullscreen) { (void)fullscreen; }
+    virtual bool is_fullscreen() const noexcept { return false; }
 
     // 按需启停系统文本输入法（IME），避免平时游戏/编辑器快捷键被中文输入法拦截
     virtual void set_text_input_enabled(bool enabled) { (void)enabled; }

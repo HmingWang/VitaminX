@@ -331,6 +331,7 @@ Status Application::initialize(const EngineConfig& config) {
             .width = config_.window_width,
             .height = config_.window_height,
             .resizable = config_.resizable,
+            .fullscreen = config_.fullscreen,
             .vulkan_compatible = (config_.backend != RendererBackend::Null),
         });
         if (!win_res) {
@@ -393,6 +394,9 @@ Status Application::initialize(const EngineConfig& config) {
     }
     assets_ = std::make_unique<AssetManager>(*device_, vfs_);
     async_loader_ = std::make_unique<AsyncAssetLoader>(*jobs_, vfs_, *assets_);
+    if (actions_.is_empty()) {
+        actions_.register_default_bindings();
+    }
     scripts_ = std::make_unique<script::ScriptEngine>();
     if (auto st = scripts_->initialize(); st) {
         if (auto bind_st = bind_engine_script_api(*scripts_, ScriptApiContext{
@@ -403,6 +407,7 @@ Status Application::initialize(const EngineConfig& config) {
                 .assets = assets_.get(),
                 .window = window_.get(),
                 .script_events = &script_events_,
+                .actions = &actions_,
                 .registry = &reflect::TypeRegistry::global(),
             });
             !bind_st) {

@@ -419,4 +419,7 @@ private:
     ParticleRenderer particle_renderer_{};
 };
 
+// 按统一 VFS 前缀（默认 "/shaders"）填充全部 21 个内置引擎着色器 SPIR-V 路径
+void apply_default_shader_paths(SceneRendererConfig& config, std::string_view prefix = "/shaders");
+
 } // namespace vx::engine

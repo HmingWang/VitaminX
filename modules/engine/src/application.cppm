@@ -68,6 +68,7 @@ struct EngineConfig {
     u32 window_width{1280};
     u32 window_height{720};
     bool resizable{true};
+    bool fullscreen{false};
     bool headless{false};
     bool vsync{true};
     bool enable_validation{platform::kIsDebug};
@@ -135,6 +136,8 @@ public:
     const script::ScriptEngine& scripts() const noexcept { return *scripts_; }
     ScriptEventBus& script_events() noexcept { return script_events_; }
     const ScriptEventBus& script_events() const noexcept { return script_events_; }
+    platform::InputActionMap& actions() noexcept { return actions_; }
+    const platform::InputActionMap& actions() const noexcept { return actions_; }
     AsyncAssetLoader& async_loader() noexcept { return *async_loader_; }
     void set_inspected_entity(ecs::Entity entity) noexcept { inspected_entity_ = entity; }
     ecs::Entity inspected_entity() const noexcept { return inspected_entity_; }
@@ -179,6 +182,7 @@ private:
     std::unique_ptr<ui::UiContext> ui_{};
     std::unique_ptr<script::ScriptEngine> scripts_{};
     ScriptEventBus script_events_{};
+    platform::InputActionMap actions_{};
     std::unique_ptr<AsyncAssetLoader> async_loader_{};
     ecs::Entity inspected_entity_{ecs::Entity::invalid()};
     OverlayStats last_overlay_stats_{};

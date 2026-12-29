@@ -62,6 +62,7 @@ struct ScriptApiContext {
     AssetManager* assets{nullptr};
     platform::IWindow* window{nullptr};
     ScriptEventBus* script_events{nullptr};
+    const platform::InputActionMap* actions{nullptr};
     const reflect::TypeRegistry* registry{&reflect::TypeRegistry::global()};
 };
 

@@ -2,7 +2,7 @@
 
 一个从零打造的模块化 **C++23（`import std;`）** 瑞士军刀工具库。基础层保持零第三方依赖，面向 **Windows / macOS / Linux** 跨平台设计，最终目标是一个现代通用 3D/2D 游戏引擎（Vulkan 优先的 RHI 抽象、ECS 与工作窃取 `JobSystem` 驱动）。
 
-## 模块特性（Phase 1 – Phase 26）
+## 模块特性（Phase 1 – Phase 27）
 
 - **`vx.core`**（纯 C++23 模块，零导出宏）：
   - `:types` — 定宽标量别名、字节单位辅助函数、`NonCopyable` / `NonMovable`、带代际校验的强类型 `Handle<Tag>`、类型安全位标志 `Flags<Enum>`、`ScopeExit`、`Overloaded`、编译期 FNV-1a 与 `StringHash` / `_h32` / `_h64` 字面量。
@@ -41,7 +41,7 @@
   - `:mixer` — 线程安全 `SoftwareMixer`（Master/SFX/Music 三总线增益与静音、`SlotMap` 音色池、线性插值重采样、循环与暂停、基于听者右向量的等功率 3D 声像、距离平方衰减与 `tanh` 软限幅）。
   - `:engine` — `IAudioOutput` 与 `AudioEngine`（VFS `load_wav` 缓存、离线渲染 `render_offline_frames`；已内置官方 **miniaudio 0.11.26** 跨平台真实音频输出、`Null` 后端及 Windows 原生 `WinMM` 回退）。
 - **`vx.platform`**（跨平台窗口与输入）：
-  - `:input`（帧级边缘检测 `InputState`、键鼠/窗口事件及 UTF-8 `TextInputEvent`）、`:window`（抽象 `IWindow`、无头后端与内置静态 **GLFW 3.4** 后端，头文件隔离在 `.cpp` 实现单元内，零外部运行时 DLL 依赖）。
+  - `:input`（帧级边缘检测 `InputState`、键鼠/窗口事件、标准手柄 `GamepadState` 与 UTF-8 `TextInputEvent`）、`:actions`（跨设备 `InputActionMap` 动作/轴/死区归一化映射）、`:window`（抽象 `IWindow` 含全屏切换、无头后端与内置静态 **GLFW 3.4** 后端，头文件隔离在 `.cpp` 实现单元内，零外部运行时 DLL 依赖）。
 - **`vx.ui`**（基于 **Dear ImGui `v1.93.1-docking`** 的 C++23 模块化 UI 系统）：
   - `:draw_data` — 后端无关的 `UiVertex`（20 B）、`UiDrawCmd`、`UiDrawList`、ImGui 1.93 动态纹理操作指令（`UiTextureOp`：`Create` / `Update` / `Destroy`）与 `UiFrameStats`。
   - `:context` — `UiContext`（PIMPL 严格隔离 `imgui.h`），支持 Docking、键盘导航、自动探测系统 CJK 中文字体与动态图集光栅化、主菜单栏、折叠分区、胶囊开关、拖拽 `Vec3`、颜色选择器、折线图、UTF-8 输入框与 `show_demo_window()`；由 `vx.engine` 的 `UiRenderer` 配合 `imgui.{vert,frag}` 通过原生 `vx.rhi` 双缓冲与 sRGB 校正渲染。
@@ -63,7 +63,7 @@
   - `:renderer` — `SceneRenderer`（592 B 场景 UBO、多贴图 PBR + 真实 **Split-Sum IBL**、`.hdr`/程序化天空盒、**3 级联 PSSM CSM** `D32_Float` 阴影图集 + 3×3 PCF、**SSAO + 5×5 双边滤波**、HDR `R16G16B16A16_Float` + 半分辨率 Bloom + ACES Filmic 色调映射 + **FXAA 3.11 抗锯齿**多 Pass `RenderGraph`）。
   - **`vx.script`**（可插拔后端的热重载脚本系统，默认内置 **Lua 5.4.8**）：定义纯 C++23 `IScriptBackend` 抽象与 `ScriptFunctionDoc` 元数据，严格零 `lua.h` 泄漏，支持自定义 VM 后端注入与 FNV-1a VFS 自动热重载。
   - `:script_api` — 完整引擎脚本 API 绑定（实体/变换/反射属性/输入/物理射线/音频/骨骼动画/粒子/AI 寻路/`ScriptEventBus` 自定义事件队列），并基于 `TypeRegistry` + 函数文档元数据一键生成 VS Code **LuaLS（`---@meta` `vx_api.lua`）** 智能补全定义文件。
-  - `:packager` — 项目资产打包、清单（`manifest.json`）生成、`.vxpak` 完整性校验与解包还原；配套独立 CLI 工具 **`vx_cook`**（`pack` / `list` / `verify` / `unpack` / `--self-test`）及编辑器菜单一键导出。
+  - `:packager` — 项目资产打包、清单（`manifest.json` 含 `GameLaunchConfig` 启动配置）生成/解析、场景路径重写、`.vxpak` 完整性校验/解包及 `export_standalone_release` 一键独立发布；配套独立 CLI **`vx_cook`**（`pack` / `release` / `list` / `verify` / `unpack` / `--self-test`）、独立游戏播放器 **`vx_player`**（零开发路径依赖，直接挂载同目录 `game.vxpak` 并从归档 `/shaders/` 加载 SPIR-V）及编辑器一键导出。
   - `:hot_reload` — `AssetHotReloader`（基于 FNV-1a 内容哈希的跨平台 VFS 热重载监听，支持纹理/glTF 原位重载、自动刷新 `BindGroup` 缓存及自定义回调）。
   - `:inspector` — `ReflectInspector`（基于 `vx.reflect` 的组件/实体属性快照、字符串实时编辑及 JSON 导出）。
   - `:overlay` — `DebugOverlay`（内置 `160×60` 防渗色 ASCII `8×8` 位图字体图集，复用 `Renderer2D` 绘制实时性能/Profiler HUD 与反射属性检查器面板）。
@@ -71,7 +71,7 @@
   - `:application` — `Application` 主循环与子系统生命周期框架（支持 `set_simulation_paused` 与 `on_pre_render` 钩子；统一整合 `JobSystem` / VFS / 窗口 / RHI / `Scene` / `Schedule` / `SceneRenderer` / `FrameTimer`，Vulkan 后端按构建选项自动桥接或回退 Null）。
   - 示例：`examples/engine_sandbox/`（3D 沙盒）、`examples/editor/`（**`vx_editor` 可视化编辑器四联 Docking 工作台**：离屏 3D 视口、层级树、射线拾取、3D Gizmo、检查器增删组件与音效试听、实时控制台、带筛选/搜索/拖放的资产浏览器、Prefab 导出/实例化及完整 PIE 快照回滚）。
 - **`vx.test`**（零宏单元测试框架）：
-  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **23 项** CTest：19 套单元测试 + `vx_arena_game_smoke` + `vx_editor_smoke` + `vx_benchmarks_smoke` + `vx_cook_smoke`）。
+  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **24 项** CTest：19 套单元测试 + `vx_arena_game_smoke` + `vx_editor_smoke` + `vx_benchmarks_smoke` + `vx_cook_smoke` + `vx_player_smoke`）。
 - **实战 Demo 游戏与基准套件（Phase 13）**：
   - `examples/arena_game/`（`vx_arena_game`，*Crystal Arena*）：串联 PBR/阴影/多点光源、`vx.physics` 刚体/触发器/射线接地检测、`vx.audio` 3D 空间音效、`DebugDraw`、`Renderer2D` 游戏 HUD 与 `DebugOverlay` 实时调试面板；支持 `WASD`/方向键移动、`Space` 跳跃、`R` 重开、`F1`/`F2`/`Tab` 调试面板，以及 `--null`/`--headless`/`--autoplay`/`--frames=<N>` 无头自动验证。
   - `examples/benchmarks/`（`vx_benchmarks`）：零外部依赖测量内存分配器、`SlotMap`、视锥剔除、`JobSystem`、ECS 遍历、物理步进与 3D 软混音器实时倍率（支持 `--quick`）。

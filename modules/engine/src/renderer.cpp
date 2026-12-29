@@ -76,6 +76,42 @@ Result<rhi::TextureHandle> create_rgba16f_texture(
 
 } // namespace
 
+void apply_default_shader_paths(SceneRendererConfig& config, std::string_view prefix) {
+    std::string base{prefix};
+    while (!base.empty() && base.back() == '/') {
+        base.pop_back();
+    }
+    auto join = [&](std::string_view filename) {
+        std::string p;
+        p.reserve(base.size() + 1 + filename.size());
+        p.append(base);
+        p.push_back('/');
+        p.append(filename);
+        return p;
+    };
+    config.vertex_shader_path = join("mesh3d.vert.spv");
+    config.fragment_shader_path = join("mesh3d.frag.spv");
+    config.skinned_vertex_shader_path = join("skinned_mesh3d.vert.spv");
+    config.shadow_vertex_shader_path = join("shadow_depth.vert.spv");
+    config.debug_vertex_shader_path = join("debug_line.vert.spv");
+    config.debug_fragment_shader_path = join("debug_line.frag.spv");
+    config.sprite_vertex_shader_path = join("sprite2d.vert.spv");
+    config.sprite_fragment_shader_path = join("sprite2d.frag.spv");
+    config.ui_vertex_shader_path = join("imgui.vert.spv");
+    config.ui_fragment_shader_path = join("imgui.frag.spv");
+    config.skybox_vertex_shader_path = join("skybox.vert.spv");
+    config.skybox_fragment_shader_path = join("skybox.frag.spv");
+    config.fullscreen_vertex_shader_path = join("fullscreen.vert.spv");
+    config.post_bright_fragment_shader_path = join("post_bright.frag.spv");
+    config.post_blur_fragment_shader_path = join("post_blur.frag.spv");
+    config.post_ssao_fragment_shader_path = join("post_ssao.frag.spv");
+    config.post_ssao_blur_fragment_shader_path = join("post_ssao_blur.frag.spv");
+    config.post_tonemap_fragment_shader_path = join("post_tonemap.frag.spv");
+    config.post_fxaa_fragment_shader_path = join("post_fxaa.frag.spv");
+    config.particle_vertex_shader_path = join("particle.vert.spv");
+    config.particle_fragment_shader_path = join("particle.frag.spv");
+}
+
 Status SceneRenderer::initialize(
     rhi::IDevice& device,
     AssetManager& assets,

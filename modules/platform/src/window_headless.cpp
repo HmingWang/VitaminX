@@ -16,7 +16,8 @@ class HeadlessWindow final : public IWindow {
 public:
     explicit HeadlessWindow(const WindowDesc& desc)
         : title_(desc.title),
-          size_{desc.width, desc.height} {}
+          size_{desc.width, desc.height},
+          fullscreen_(desc.fullscreen) {}
 
     void poll_events() override {
         input_.begin_frame();
@@ -38,6 +39,14 @@ public:
         title_ = std::string{title};
     }
 
+    void set_fullscreen(bool fullscreen) override {
+        fullscreen_ = fullscreen;
+    }
+
+    bool is_fullscreen() const noexcept override {
+        return fullscreen_;
+    }
+
     InputState& input() noexcept override { return input_; }
     const InputState& input() const noexcept override { return input_; }
     event::EventBus& events() noexcept override { return events_; }
@@ -55,6 +64,7 @@ private:
     std::string title_;
     math::Vec2u size_{};
     bool should_close_{false};
+    bool fullscreen_{false};
     InputState input_{};
     event::EventBus events_{};
 };

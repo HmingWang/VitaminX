@@ -143,8 +143,12 @@ std::string glfw_last_error() {
 // 基于内置静态 GLFW 3.4 的跨平台窗口实现（零外部运行时 DLL 依赖）
 class GlfwWindow final : public IWindow {
 public:
-    explicit GlfwWindow(GLFWwindow* handle) noexcept : window_(handle) {
+    explicit GlfwWindow(GLFWwindow* handle, bool fullscreen, math::Vec2u windowed_size) noexcept
+        : window_(handle),
+          fullscreen_(fullscreen),
+          windowed_size_{static_cast<int>(windowed_size.x), static_cast<int>(windowed_size.y)} {
         g_glfw_window_count.fetch_add(1, std::memory_order_relaxed);
+        glfwGetWindowPos(window_, &windowed_pos_.x, &windowed_pos_.y);
         glfwSetWindowUserPointer(window_, this);
         glfwSetWindowCloseCallback(window_, on_window_close);
         glfwSetWindowSizeCallback(window_, on_window_size);
@@ -180,6 +184,7 @@ public:
     void poll_events() override {
         input_.begin_frame();
         glfwPollEvents();
+        poll_gamepads();
         if (window_ && glfwWindowShouldClose(window_)) {
             request_close();
         }
@@ -218,6 +223,38 @@ public:
         }
         const std::string copy{title};
         glfwSetWindowTitle(window_, copy.c_str());
+    }
+
+    void set_fullscreen(bool fullscreen) override {
+        if (!window_ || fullscreen_ == fullscreen) {
+            return;
+        }
+        if (fullscreen) {
+            glfwGetWindowPos(window_, &windowed_pos_.x, &windowed_pos_.y);
+            glfwGetWindowSize(window_, &windowed_size_.x, &windowed_size_.y);
+            GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+            if (!monitor) {
+                return;
+            }
+            const GLFWvidmode* mode = glfwGetVideoMode(monitor);
+            if (!mode) {
+                return;
+            }
+            glfwSetWindowMonitor(window_, monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
+            fullscreen_ = true;
+        } else {
+            const int w = std::max(1, windowed_size_.x);
+            const int h = std::max(1, windowed_size_.y);
+            glfwSetWindowMonitor(window_, nullptr, windowed_pos_.x, windowed_pos_.y, w, h, 0);
+            fullscreen_ = false;
+        }
+        const auto sz = size();
+        const auto fb = framebuffer_size();
+        events_.publish(WindowResizeEvent{sz.x, sz.y, fb.x, fb.y});
+    }
+
+    bool is_fullscreen() const noexcept override {
+        return fullscreen_;
     }
 
     void set_text_input_enabled(bool enabled) override {
@@ -351,8 +388,53 @@ private:
         }
     }
 
+    void poll_gamepads() {
+        for (usize i = 0; i < kMaxGamepads; ++i) {
+            const int jid = GLFW_JOYSTICK_1 + static_cast<int>(i);
+            std::array<bool, kGamepadButtonCount> buttons{};
+            std::array<f32, kGamepadAxisCount> axes{};
+            if (!glfwJoystickPresent(jid) || !glfwJoystickIsGamepad(jid)) {
+                input_.update_gamepad(i, false, {}, buttons, axes);
+                continue;
+            }
+            GLFWgamepadstate state{};
+            if (!glfwGetGamepadState(jid, &state)) {
+                input_.update_gamepad(i, false, {}, buttons, axes);
+                continue;
+            }
+            buttons[static_cast<usize>(GamepadButton::A)] = state.buttons[GLFW_GAMEPAD_BUTTON_A] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::B)] = state.buttons[GLFW_GAMEPAD_BUTTON_B] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::X)] = state.buttons[GLFW_GAMEPAD_BUTTON_X] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::Y)] = state.buttons[GLFW_GAMEPAD_BUTTON_Y] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::LeftBumper)] = state.buttons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::RightBumper)] = state.buttons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::Back)] = state.buttons[GLFW_GAMEPAD_BUTTON_BACK] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::Start)] = state.buttons[GLFW_GAMEPAD_BUTTON_START] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::Guide)] = state.buttons[GLFW_GAMEPAD_BUTTON_GUIDE] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::LeftThumb)] = state.buttons[GLFW_GAMEPAD_BUTTON_LEFT_THUMB] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::RightThumb)] = state.buttons[GLFW_GAMEPAD_BUTTON_RIGHT_THUMB] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::DpadUp)] = state.buttons[GLFW_GAMEPAD_BUTTON_DPAD_UP] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::DpadRight)] = state.buttons[GLFW_GAMEPAD_BUTTON_DPAD_RIGHT] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::DpadDown)] = state.buttons[GLFW_GAMEPAD_BUTTON_DPAD_DOWN] == GLFW_PRESS;
+            buttons[static_cast<usize>(GamepadButton::DpadLeft)] = state.buttons[GLFW_GAMEPAD_BUTTON_DPAD_LEFT] == GLFW_PRESS;
+
+            axes[static_cast<usize>(GamepadAxis::LeftX)] = state.axes[GLFW_GAMEPAD_AXIS_LEFT_X];
+            axes[static_cast<usize>(GamepadAxis::LeftY)] = state.axes[GLFW_GAMEPAD_AXIS_LEFT_Y];
+            axes[static_cast<usize>(GamepadAxis::RightX)] = state.axes[GLFW_GAMEPAD_AXIS_RIGHT_X];
+            axes[static_cast<usize>(GamepadAxis::RightY)] = state.axes[GLFW_GAMEPAD_AXIS_RIGHT_Y];
+            axes[static_cast<usize>(GamepadAxis::LeftTrigger)] = state.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER];
+            axes[static_cast<usize>(GamepadAxis::RightTrigger)] = state.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER];
+
+            const char* pad_name = glfwGetGamepadName(jid);
+            input_.update_gamepad(i, true, pad_name ? pad_name : "Gamepad", buttons, axes);
+        }
+    }
+
     GLFWwindow* window_{nullptr};
     bool should_close_{false};
+    bool fullscreen_{false};
+    math::Vec2i windowed_pos_{100, 100};
+    math::Vec2i windowed_size_{1280, 720};
     bool text_input_enabled_{false};
     bool has_cursor_pos_{false};
     math::Vec2 last_cursor_pos_{};
@@ -377,11 +459,24 @@ Result<std::unique_ptr<IWindow>> create_glfw_window_impl(const WindowDesc& desc)
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_RESIZABLE, desc.resizable ? GLFW_TRUE : GLFW_FALSE);
 
+    GLFWmonitor* monitor = nullptr;
+    int create_w = static_cast<int>(desc.width);
+    int create_h = static_cast<int>(desc.height);
+    if (desc.fullscreen) {
+        monitor = glfwGetPrimaryMonitor();
+        if (monitor) {
+            if (const GLFWvidmode* mode = glfwGetVideoMode(monitor)) {
+                create_w = mode->width;
+                create_h = mode->height;
+            }
+        }
+    }
+
     GLFWwindow* handle = glfwCreateWindow(
-        static_cast<int>(desc.width),
-        static_cast<int>(desc.height),
+        create_w,
+        create_h,
         desc.title.c_str(),
-        nullptr,
+        monitor,
         nullptr);
     if (!handle) {
         const std::string msg = glfw_last_error();
@@ -393,7 +488,10 @@ Result<std::unique_ptr<IWindow>> create_glfw_window_impl(const WindowDesc& desc)
                    std::format("glfwCreateWindow 失败: {}", msg));
     }
 
-    return std::unique_ptr<IWindow>(new GlfwWindow(handle));
+    return std::unique_ptr<IWindow>(new GlfwWindow(
+        handle,
+        monitor != nullptr,
+        {desc.width, desc.height}));
 }
 
 } // namespace vx::platform

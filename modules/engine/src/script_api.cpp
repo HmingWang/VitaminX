@@ -925,6 +925,48 @@ Status bind_engine_script_api(script::ScriptEngine& engine, ScriptApiContext ctx
         return st;
     }
 
+    // ------------------------------------------------------------------------
+    // 跨设备输入动作与轴查询（InputActionMap + 键鼠/手柄）
+    // ------------------------------------------------------------------------
+    if (auto st = bind(
+            {"vx_is_action_down", "查询指定逻辑输入动作当前帧是否处于按下状态（兼容键鼠与手柄）",
+             {{"action_name", "string", false}}, "boolean"},
+            [win = ctx.window, act = ctx.actions](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!win || !act) return false;
+                auto name = arg_string(args, 0);
+                if (!name) return false;
+                return act->is_action_down(win->input(), *name);
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_is_action_pressed", "查询指定逻辑输入动作是否在当前帧刚被按下（边沿脉冲）",
+             {{"action_name", "string", false}}, "boolean"},
+            [win = ctx.window, act = ctx.actions](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!win || !act) return false;
+                auto name = arg_string(args, 0);
+                if (!name) return false;
+                return act->is_action_pressed(win->input(), *name);
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_get_axis", "查询指定逻辑输入轴的当前值 [-1, 1]（如 MoveX/MoveY，含手柄死区）",
+             {{"axis_name", "string", false}}, "number"},
+            [win = ctx.window, act = ctx.actions](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!win || !act) return 0.0;
+                auto name = arg_string(args, 0);
+                if (!name) return 0.0;
+                return static_cast<f64>(act->axis_value(win->input(), *name));
+            });
+        !st) {
+        return st;
+    }
+
     return ok();
 }
 
