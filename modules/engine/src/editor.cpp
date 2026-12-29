@@ -3,7 +3,9 @@ module vx.engine;
 import std;
 import vx.core;
 import vx.math;
+import vx.io;
 import vx.ecs;
+import vx.audio;
 import vx.ui;
 
 namespace vx::engine {
@@ -143,7 +145,10 @@ std::optional<PickResult> pick_entity_by_ray(const Scene& scene, const math::Ray
         }
         const auto* mr = world.try_get<MeshRendererComponent>(e);
         const auto* pl = world.try_get<PointLightComponent>(e);
-        if (!mr && !pl) {
+        const auto* anim = world.try_get<AnimatorComponent>(e);
+        const auto* pe = world.try_get<ParticleEmitterComponent>(e);
+        const auto* as = world.try_get<AudioSourceComponent>(e);
+        if (!mr && !pl && !anim && !pe && !as) {
             continue;
         }
         if (mr && !mr->visible) {
@@ -382,6 +387,79 @@ bool TransformGizmo::draw_and_interact(
     }
 
     return modified;
+}
+
+Status PlaySessionSnapshot::capture(
+    const Scene& scene,
+    ecs::Entity selected,
+    const PostProcessConfig* post_process) {
+    scene_json_ = scene.to_json();
+    selected_index_ = -1;
+    if (selected.is_valid() && scene.world().alive(selected)) {
+        if (const auto* tf_pool = scene.world().find_pool<TransformComponent>()) {
+            const auto indices = tf_pool->dense_indices();
+            i64 order = 0;
+            for (u32 idx : indices) {
+                const ecs::Entity e = scene.world().entity_from_index(idx);
+                if (!e.is_valid()) continue;
+                if (e == selected) {
+                    selected_index_ = order;
+                    break;
+                }
+                ++order;
+            }
+        }
+    }
+    if (post_process != nullptr) {
+        post_process_ = *post_process;
+    } else {
+        post_process_.reset();
+    }
+    active_ = true;
+    return ok();
+}
+
+Result<ecs::Entity> PlaySessionSnapshot::restore(
+    Scene& scene,
+    AssetManager* assets,
+    audio::AudioEngine* audio,
+    const io::VirtualFileSystem* vfs,
+    PostProcessConfig* post_process) {
+    if (!active_) {
+        return err(ErrorCode::NotFound, "当前没有激活的 PIE 运行态快照");
+    }
+    if (auto st = scene.from_json(scene_json_, assets, audio, vfs); !st) {
+        return std::unexpected(st.error());
+    }
+    if (post_process != nullptr && post_process_.has_value()) {
+        *post_process = *post_process_;
+    }
+
+    ecs::Entity restored_selected = ecs::Entity::invalid();
+    if (selected_index_ >= 0) {
+        if (const auto* tf_pool = scene.world().find_pool<TransformComponent>()) {
+            const auto indices = tf_pool->dense_indices();
+            i64 order = 0;
+            for (u32 idx : indices) {
+                const ecs::Entity e = scene.world().entity_from_index(idx);
+                if (!e.is_valid()) continue;
+                if (order == selected_index_) {
+                    restored_selected = e;
+                    break;
+                }
+                ++order;
+            }
+        }
+    }
+    clear();
+    return restored_selected;
+}
+
+void PlaySessionSnapshot::clear() noexcept {
+    active_ = false;
+    scene_json_ = io::JsonValue::object();
+    selected_index_ = -1;
+    post_process_.reset();
 }
 
 EditorLogBuffer::EditorLogBuffer(usize max_records)

@@ -279,6 +279,7 @@ add_executable(vx_tools_tests
     tools/test_overlay.cpp
     tools/test_editor.cpp
     tools/test_phase18_19_20.cpp
+    tools/test_phase21.cpp
 )
 
 target_link_libraries(vx_tools_tests

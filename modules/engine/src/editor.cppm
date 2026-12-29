@@ -2,31 +2,42 @@
 // 模块分区：vx.engine:editor（可视化编辑器核心组件）
 // 功能：提供与具体示例解耦的编辑器基础能力：自由漫游编辑相机（含屏幕射线生成）、
 //       场景实体世界 AABB 射线拾取、3D 变换 Gizmo（平移/旋转/缩放投影与拖拽，
-//       自动兼容父子层级局部空间换算），以及线程安全的内存日志缓冲。
+//       自动兼容父子层级局部空间换算）、Play-In-Editor 状态快照回滚（PlaySessionSnapshot）、
+//       Undo/Redo 命令栈，以及线程安全的内存日志缓冲。
 // 核心接口：
+//   kAssetDragDropPayload（资产浏览器拖放协议标识）
 //   EditorCamera（forward/right/up/view_matrix/projection_matrix/screen_point_to_ray/orbit_pan/focus_on）
 //   PickResult, pick_entity_by_ray(scene, ray)
 //   GizmoMode（Translate/Rotate/Scale）, GizmoAxis（None/X/Y/Z）
 //   project_world_to_viewport(), TransformGizmo（draw_and_interact/is_using/is_hovered）
+//   PlaySessionSnapshot（capture/restore/active/clear）
 //   EditorLogBuffer（attach_to_default_logger/records/clear）
-// 依赖：vx.core, vx.math, vx.ecs, vx.ui, :components, :scene
+//   UndoAction, UndoStack
+// 依赖：vx.core, vx.math, vx.io, vx.ecs, vx.audio, vx.ui, :components, :assets, :scene, :renderer
 // 用法：
 //   import vx.engine;
-//   vx::engine::EditorCamera cam;
-//   auto ray = cam.screen_point_to_ray({0.5f, 0.5f}, 16.0f / 9.0f);
-//   auto hit = vx::engine::pick_entity_by_ray(scene, ray);
+//   vx::engine::PlaySessionSnapshot pie;
+//   pie.capture(scene, selected, &renderer.post_process());
+//   auto restored = pie.restore(scene, &assets, &audio, &vfs, &renderer.post_process());
 // ============================================================================
 export module vx.engine:editor;
 
 import std;
 import vx.core;
 import vx.math;
+import vx.io;
 import vx.ecs;
+import vx.audio;
 import vx.ui;
 import :components;
+import :assets;
 import :scene;
+import :renderer;
 
 export namespace vx::engine {
+
+// 资产浏览器与视口/检查器/层级树通用的拖放载荷类型
+inline constexpr std::string_view kAssetDragDropPayload = "VX_ASSET_PATH";
 
 // 编辑器自由漫游相机（右手 Y-up，yaw=0/pitch=0 朝向 -Z）
 struct EditorCamera {
@@ -64,7 +75,7 @@ struct PickResult {
     math::Vec3 hit_point{math::Vec3::zero()};
 };
 
-// 对场景内所有带 Transform 且可见的实体（网格或点光源）执行世界 AABB 射线拾取
+// 对场景内所有带 Transform 且可见的实体（网格、点光源、蒙皮、粒子或音源）执行世界 AABB 射线拾取
 std::optional<PickResult> pick_entity_by_ray(const Scene& scene, const math::Ray& ray);
 
 // Gizmo 变换操作模式与轴向
@@ -121,6 +132,33 @@ private:
     GizmoMode mode_{GizmoMode::Translate};
     GizmoAxis hovered_axis_{GizmoAxis::None};
     GizmoAxis active_axis_{GizmoAxis::None};
+};
+
+// Play-In-Editor 状态快照：在 Play 前保存完整场景、选中实体索引与后处理参数，Stop 时精确回滚
+class PlaySessionSnapshot {
+public:
+    PlaySessionSnapshot() = default;
+
+    Status capture(
+        const Scene& scene,
+        ecs::Entity selected = ecs::Entity::invalid(),
+        const PostProcessConfig* post_process = nullptr);
+
+    Result<ecs::Entity> restore(
+        Scene& scene,
+        AssetManager* assets = nullptr,
+        audio::AudioEngine* audio = nullptr,
+        const io::VirtualFileSystem* vfs = nullptr,
+        PostProcessConfig* post_process = nullptr);
+
+    bool active() const noexcept { return active_; }
+    void clear() noexcept;
+
+private:
+    bool active_{false};
+    io::JsonValue scene_json_{io::JsonValue::object()};
+    i64 selected_index_{-1};
+    std::optional<PostProcessConfig> post_process_{std::nullopt};
 };
 
 // 编辑器控制台内存日志缓冲（挂载到全局或指定 Logger）

@@ -90,6 +90,7 @@ struct GpuSkinnedMesh {
 // 骨骼动画播放器 ECS 组件
 struct AnimatorComponent {
     std::shared_ptr<SkeletonAsset> asset{};
+    std::string asset_path{};           // 可选资产标识（如 "procedural:demo_beacon" 或 glTF VFS 路径）
     GpuSkinnedMesh gpu_mesh{};
     usize clip_index{0};
     f32 time_sec{0.0f};

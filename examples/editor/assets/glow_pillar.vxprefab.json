@@ -1,0 +1,70 @@
+{
+  "kind": "prefab",
+  "version": 2,
+  "entities": [
+    {
+      "name": "辉光立柱 (Glow Pillar)",
+      "transform": {
+        "position": [0.0, 1.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [0.7, 2.0, 0.7]
+      },
+      "parent": -1,
+      "mesh_renderer": {
+        "mesh_asset": "primitive:cube",
+        "texture_asset": "procedural:checker",
+        "normal_texture_asset": "procedural:bevel_normal",
+        "normal_scale": 1.0,
+        "tint": [0.38, 0.86, 1.0, 1.0],
+        "visible": true,
+        "material": {
+          "base_color": [1.0, 1.0, 1.0, 1.0],
+          "metallic": 0.45,
+          "roughness": 0.25,
+          "ao": 1.0,
+          "emissive_strength": 1.15
+        }
+      },
+      "audio_source": {
+        "clip_asset": "/workspace/examples/editor/assets/chime.wav",
+        "bus": 1,
+        "volume": 0.55,
+        "pitch": 1.0,
+        "looping": false,
+        "spatial": true,
+        "play_on_start": true,
+        "min_distance": 1.5,
+        "max_distance": 20.0
+      }
+    },
+    {
+      "name": "立柱顶灯与火花",
+      "transform": {
+        "position": [0.0, 0.65, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "parent": 0,
+      "point_light": {
+        "color": [0.35, 0.88, 1.0, 1.0],
+        "intensity": 6.0,
+        "range": 10.0,
+        "enabled": true
+      },
+      "particle_emitter": {
+        "enabled": true,
+        "emit_rate": 24.0,
+        "lifetime_min": 0.4,
+        "lifetime_max": 1.0,
+        "base_velocity": [0.0, 1.8, 0.0],
+        "spread": 0.6,
+        "gravity": [0.0, -0.8, 0.0],
+        "start_size": 0.22,
+        "end_size": 0.04,
+        "start_color": [0.8, 2.2, 2.8, 0.95],
+        "end_color": [0.1, 0.6, 1.4, 0.0],
+        "max_particles": 128
+      }
+    }
+  ]
+}

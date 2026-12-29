@@ -115,7 +115,8 @@ flowchart TD
 | **Phase 17** | `vx.ui` / `vx.engine` / `vx_editor` | **可视化引擎编辑器工作台**：离屏 `SceneRenderer` 3D 视口纹理自适应缩放与外部纹理注册、自由漫游 `EditorCamera`、世界 AABB 射线拾取、3D `TransformGizmo`（平移/旋转/缩放 + 层级局部空间换算）、增强场景 JSON 序列化（网格/光源/刚体）、可增删组件检查器、实时日志控制台、VFS 资产浏览器、四联 ImGui Docking 布局及 Play/Pause/Stop 场景快照还原 | 已完成 |
 | **Phase 18** | `vx.rhi` / `vx.rhi.vulkan` / `vx.engine` | **现代 3D 渲染画质升级**：`R16G16B16A16_Float` HDR 目标 + `BlendMode::Additive`、纯 C++23 PNG 编解码器（完整 RFC 1950/1951 Inflate + 5 种滤波）与程序化斜切法线贴图、多贴图 PBR（`normal`/`mr`/`emissive`）+ 屏幕空间切线架 + IBL 天空反射近似、程序化物理天空盒与半分辨率 Bloom + ACES Filmic 色调映射多 Pass `RenderGraph` | 已完成 |
 | **Phase 19** | `vx.engine` | **骨骼动画、3D 粒子与异步资产加载**：64 骨骼 `SkeletonAsset` / `AnimatorComponent` 与 GPU 蒙皮着色器（`skinned_mesh3d.vert`）、程序化三节摆动灯塔与 glTF 蒙皮加载接口；HDR 叠加发光 3D 广告牌粒子系统（`ParticleEmitterComponent` + `ParticleRenderer`）；基于 `vx.async` 线程池的 `AsyncAssetLoader` 多线程解码 + 主线程 GPU 上传 | 已完成 |
-| **Phase 20** | `third_party/lua` / `vx.script` / `vx.engine` / `vx_editor` | **Lua 5.4.8 脚本热更与编辑器进阶**：C++23 模块化 `vx.script`（PIMPL 零 `lua.h` 泄漏 + FNV-1a VFS 热重载 + 原生 ECS/反射绑定）、编辑器 `UndoStack`（`Ctrl+Z/Y`）、层级树拖拽改父节点、环境/后处理实时调参面板、内置 `Profiler` 耗时图表、`.gitignore` 与全套单元测试（共 **21 项** CTest） | 已完成（当前） |
+| **Phase 20** | `third_party/lua` / `vx.script` / `vx.engine` / `vx_editor` | **Lua 5.4.8 脚本热更与编辑器进阶**：C++23 模块化 `vx.script`（PIMPL 零 `lua.h` 泄漏 + FNV-1a VFS 热重载 + 原生 ECS/反射绑定）、编辑器 `UndoStack`（`Ctrl+Z/Y`）、层级树拖拽改父节点、环境/后处理实时调参面板、内置 `Profiler` 耗时图表、`.gitignore` 与全套单元测试（共 **21 项** CTest） | 已完成 |
+| **Phase 21** | `third_party/miniaudio` / `vx.audio` / `vx.engine` / `vx_editor` | **编辑器工作流闭环**：集成官方 **miniaudio 0.11.26** 跨平台真实音频输出与编辑器内试听；场景 **JSON v2 全组件序列化**（含法线贴图、音源、听者、粒子、骨骼动画、脚本与包围盒）；一等 **Prefab（`.vxprefab.json`）导出与实例化**；精确 **Play-In-Editor 状态快照回滚**（`PlaySessionSnapshot`，含选中实体与后处理参数）；升级**资产浏览器**（面包屑、分类筛选、搜索、卡片网格、双击打开/试听/实例化，以及跨视口/层级树/检查器的 `VX_ASSET_PATH` 拖放绑定）与内置示例资产 | 已完成（当前） |
 
 ## 跨平台策略（Windows / macOS / Linux）
 

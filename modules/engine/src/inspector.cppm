@@ -20,6 +20,7 @@ import vx.math;
 import vx.io;
 import vx.reflect;
 import vx.ecs;
+import vx.audio;
 import vx.ui;
 import :components;
 import :assets;
@@ -87,12 +88,14 @@ public:
         bool* open = nullptr,
         const reflect::TypeRegistry& registry = reflect::TypeRegistry::global());
 
-    // 在已有面板内直接绘制选中实体的完整编辑器检查器（含欧拉角旋转与增删组件）
+    // 在已有面板内直接绘制选中实体的完整编辑器检查器（含欧拉角旋转、资源拖放、音效试听与增删组件）
     static void draw_entity_inspector(
         ui::UiContext& ui,
         Scene& scene,
         ecs::Entity selected_entity,
         AssetManager* assets = nullptr,
+        audio::AudioEngine* audio = nullptr,
+        const io::VirtualFileSystem* vfs = nullptr,
         const reflect::TypeRegistry& registry = reflect::TypeRegistry::global());
 };
 

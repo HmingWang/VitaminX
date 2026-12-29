@@ -5,6 +5,7 @@ import vx.io;
 import vx.math;
 import vx.ecs;
 import vx.physics;
+import vx.audio;
 import vx.platform;
 import vx.ui;
 import vx.rhi;
@@ -20,6 +21,8 @@ constexpr std::string_view kWinAssets = "资产浏览器";
 constexpr std::string_view kWinEnvironment = "环境与后处理";
 constexpr std::string_view kWinProfiler = "性能剖析";
 constexpr std::string_view kDefaultScenePath = "/workspace/editor_scene.json";
+constexpr std::string_view kEditorRootDir = "/workspace/examples/editor";
+constexpr std::string_view kEditorAssetsDir = "/workspace/examples/editor/assets";
 constexpr std::string_view kHierarchyPayload = "VX_HIERARCHY_ENTITY";
 
 enum class EditorState : vx::u8 {
@@ -28,9 +31,87 @@ enum class EditorState : vx::u8 {
     Pause,
 };
 
+enum class AssetFilter : vx::u8 {
+    All = 0,
+    Scene,
+    Prefab,
+    Model,
+    Texture,
+    Script,
+    Audio,
+};
+
 struct EditorOptions {
     bool headless{false};
 };
+
+std::string to_lower_copy(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (char c : sv) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+std::string sanitize_filename(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (char c : raw) {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        if (std::isalnum(uc) || c == '_' || c == '-') {
+            out.push_back(static_cast<char>(std::tolower(uc)));
+        } else if (c == ' ' && !out.empty() && out.back() != '_') {
+            out.push_back('_');
+        }
+    }
+    if (out.empty()) {
+        out = "prefab";
+    }
+    return out;
+}
+
+std::string_view file_extension_lower(std::string_view name, std::string& storage) {
+    const auto dot = name.rfind('.');
+    if (dot == std::string_view::npos) {
+        storage.clear();
+        return {};
+    }
+    storage = to_lower_copy(name.substr(dot));
+    return storage;
+}
+
+bool is_prefab_file(std::string_view name) {
+    return to_lower_copy(name).ends_with(".vxprefab.json");
+}
+
+bool matches_asset_filter(std::string_view name, bool is_dir, AssetFilter filter) {
+    if (filter == AssetFilter::All) return true;
+    if (is_dir) return true;
+    const std::string lower = to_lower_copy(name);
+    switch (filter) {
+    case AssetFilter::Prefab: return lower.ends_with(".vxprefab.json");
+    case AssetFilter::Scene: return lower.ends_with(".json") && !lower.ends_with(".vxprefab.json");
+    case AssetFilter::Model: return lower.ends_with(".gltf") || lower.ends_with(".glb");
+    case AssetFilter::Texture: return lower.ends_with(".png") || lower.ends_with(".tga") || lower.ends_with(".bmp");
+    case AssetFilter::Script: return lower.ends_with(".lua");
+    case AssetFilter::Audio: return lower.ends_with(".wav");
+    case AssetFilter::All: return true;
+    }
+    return true;
+}
+
+std::pair<std::string_view, vx::math::Color> asset_badge(std::string_view name, bool is_dir) {
+    if (is_dir) return {"DIR", {0.92f, 0.78f, 0.34f, 1.0f}};
+    const std::string lower = to_lower_copy(name);
+    if (lower.ends_with(".vxprefab.json")) return {"PREFAB", {0.36f, 0.88f, 0.64f, 1.0f}};
+    if (lower.ends_with(".json")) return {"SCENE", {0.42f, 0.76f, 1.0f, 1.0f}};
+    if (lower.ends_with(".gltf") || lower.ends_with(".glb")) return {"MODEL", {0.86f, 0.56f, 0.96f, 1.0f}};
+    if (lower.ends_with(".png") || lower.ends_with(".tga") || lower.ends_with(".bmp")) return {"TEX", {0.98f, 0.62f, 0.32f, 1.0f}};
+    if (lower.ends_with(".lua")) return {"LUA", {0.44f, 0.84f, 0.98f, 1.0f}};
+    if (lower.ends_with(".wav")) return {"AUDIO", {0.98f, 0.48f, 0.64f, 1.0f}};
+    return {"FILE", {0.66f, 0.72f, 0.80f, 1.0f}};
+}
 
 class VitaminXEditorApp final : public vx::engine::Application {
 public:
@@ -67,12 +148,21 @@ protected:
             vx::log::warn("[Editor] 创建离屏视口纹理失败: {}", st.error().format());
         }
 
+        if (vfs().stat(kEditorAssetsDir).is_directory) {
+            asset_dir_ = std::string{kEditorAssetsDir};
+        } else if (vfs().stat(kEditorRootDir).is_directory) {
+            asset_dir_ = std::string{kEditorRootDir};
+        } else {
+            asset_dir_ = "/workspace";
+        }
+
         build_default_scene();
         refresh_asset_entries();
 
         vx::log::CategoryLogger log{"editor"};
-        log.info("VitaminX 编辑器启动完成 | 后端={} | HDR管线={} | 实体数={}",
+        log.info("VitaminX 编辑器启动完成 | 后端={} | 音频={} | HDR管线={} | 实体数={}",
                  vx::rhi::to_string(device().info().backend),
+                 vx::audio::to_string(audio().active_backend()),
                  renderer().has_hdr_pipelines(),
                  scene().world().entity_count());
         return vx::ok();
@@ -214,6 +304,14 @@ protected:
                                                 : vx::math::Color{pl.color.r, pl.color.g, pl.color.b, 0.85f};
                 dbg.aabb(vx::math::Aabb::from_center_extents(pos, {0.22f, 0.22f, 0.22f}), col);
             });
+        scene().world().view<vx::engine::TransformComponent, vx::engine::AudioSourceComponent>().each(
+            [&](vx::ecs::Entity e, const vx::engine::TransformComponent& tf, const vx::engine::AudioSourceComponent&) {
+                const vx::math::Vec3 pos = tf.world_matrix.cols[3].xyz();
+                const vx::math::Color col = (e == selected_)
+                                                ? vx::math::Color{1.0f, 0.65f, 0.12f, 1.0f}
+                                                : vx::math::Color{0.98f, 0.48f, 0.64f, 0.90f};
+                dbg.aabb(vx::math::Aabb::from_center_extents(pos, {0.20f, 0.20f, 0.20f}), col);
+            });
         if (is_selected_valid() && editor_state_ == EditorState::Edit) {
             const auto& tf = scene().world().get<vx::engine::TransformComponent>(selected_);
             vx::math::Aabb local_b = vx::math::Aabb::from_center_extents(vx::math::Vec3::zero(), {0.5f, 0.5f, 0.5f});
@@ -255,8 +353,9 @@ protected:
     void on_shutdown() override {
         const auto& st = last_render_stats();
         vx::log::CategoryLogger log{"editor"};
-        log.info("编辑器关闭 | 帧数={} | 离屏视口={}x{} | 蒙皮={} | 粒子={} | Pass数={} | UI顶点={}",
+        log.info("编辑器关闭 | 帧数={} | 音频={} | 离屏视口={}x{} | 蒙皮={} | 粒子={} | Pass数={} | UI顶点={}",
                  frame_index(),
+                 vx::audio::to_string(audio().active_backend()),
                  renderer().viewport_target_size().x,
                  renderer().viewport_target_size().y,
                  st.skinned_draw_calls,
@@ -268,6 +367,13 @@ protected:
 private:
     bool is_selected_valid() noexcept {
         return selected_.is_valid() && scene().world().alive(selected_);
+    }
+
+    void cleanup_animator_gpu_meshes() {
+        device().wait_idle();
+        scene().world().view<vx::engine::AnimatorComponent>().each([this](vx::engine::AnimatorComponent& a) {
+            vx::engine::destroy_gpu_skinned_mesh(device(), a.gpu_mesh);
+        });
     }
 
     vx::engine::TextureAssetHandle make_default_checker() {
@@ -291,12 +397,12 @@ private:
     }
 
     void build_default_scene() {
-        scene().world().view<vx::engine::AnimatorComponent>().each([this](vx::engine::AnimatorComponent& a) {
-            vx::engine::destroy_gpu_skinned_mesh(device(), a.gpu_mesh);
-        });
+        cleanup_animator_gpu_meshes();
+        audio().stop_all();
         scene().clear();
         physics().clear();
         undo_stack_.clear();
+        play_snapshot_.clear();
         selected_ = vx::ecs::Entity::invalid();
 
         const auto checker = make_default_checker();
@@ -330,7 +436,7 @@ private:
             true, vx::physics::BodyType::Dynamic);
         scene().world().emplace<vx::engine::ScriptComponent>(cube, vx::engine::ScriptComponent{
             .script_path = "/workspace/examples/editor/demo_pulse.lua",
-            .enabled = false, // 默认关闭，勾选或 Play 后演示脚本驱动上下浮动
+            .enabled = false,
         });
 
         // 4. 发光琥珀金字塔（触发 HDR Bloom）
@@ -341,11 +447,12 @@ private:
             {1.0f, 0.80f, 0.28f, 1.0f}, 0.25f, 0.35f, 1.35f,
             false, vx::physics::BodyType::Static);
 
-        // 5. 骨骼蒙皮动画灯塔
+        // 5. 骨骼蒙皮动画灯塔（支持完整 PIE 快照与 Prefab 序列化）
         auto beacon_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_beacon());
         const auto beacon_e = scene().spawn("骨骼灯塔 (Skinned)").with_position({-3.6f, 0.0f, -2.0f}).entity();
         vx::engine::AnimatorComponent anim{};
         anim.asset = std::move(beacon_asset);
+        anim.asset_path = "procedural:demo_beacon";
         anim.emissive_strength = 0.55f;
         scene().world().emplace<vx::engine::AnimatorComponent>(beacon_e, std::move(anim));
         scene().world().emplace<vx::engine::BoundsComponent>(beacon_e, vx::engine::BoundsComponent{
@@ -356,7 +463,20 @@ private:
         const auto fire_e = scene().spawn("火焰粒子 (Particles)").with_position({3.3f, 0.4f, -1.8f}).entity();
         scene().world().emplace<vx::engine::ParticleEmitterComponent>(fire_e, vx::engine::ParticleEmitterComponent{});
 
-        // 7. 双点光源 + 主相机
+        // 7. 空间音效信标（可在 Inspector 试听，或在 Play 模式自动发声）
+        const auto audio_e = scene().spawn("空间音效信标 (Audio)").with_position({0.0f, 1.4f, -1.2f}).entity();
+        const std::string default_wav = "/workspace/examples/editor/assets/chime.wav";
+        const std::string clip_key = vfs().exists(default_wav) ? default_wav : std::string{"procedural:chime"};
+        scene().world().emplace<vx::engine::AudioSourceComponent>(audio_e, vx::engine::AudioSourceComponent{
+            .clip_asset = clip_key,
+            .volume = 0.65f,
+            .spatial = true,
+            .play_on_start = false,
+            .min_distance = 1.5f,
+            .max_distance = 22.0f,
+        });
+
+        // 8. 双点光源 + 主相机
         scene().spawn("暖光主灯 (Key Light)")
             .with_position({3.2f, 3.6f, 2.6f})
             .with<vx::engine::PointLightComponent>(vx::engine::PointLightComponent{
@@ -440,14 +560,16 @@ private:
         undo_stack_.push(vx::engine::UndoAction{
             .label = std::move(label),
             .undo = [this, before = std::move(before_json)]() {
+                cleanup_animator_gpu_meshes();
                 physics().clear();
-                (void)scene().from_json(before, &assets());
+                (void)scene().from_json(before, &assets(), &audio(), &vfs());
                 selected_ = vx::ecs::Entity::invalid();
                 set_inspected_entity(selected_);
             },
             .redo = [this, after = after_json]() {
+                cleanup_animator_gpu_meshes();
                 physics().clear();
-                (void)scene().from_json(after, &assets());
+                (void)scene().from_json(after, &assets(), &audio(), &vfs());
                 selected_ = vx::ecs::Entity::invalid();
                 set_inspected_entity(selected_);
             },
@@ -469,6 +591,7 @@ private:
     void delete_entity_with_undo(vx::ecs::Entity e) {
         if (!e.is_valid() || !scene().world().alive(e)) return;
         const auto before = scene().to_json();
+        cleanup_animator_gpu_meshes();
         scene().destroy_recursive(e);
         if (selected_ == e || !is_selected_valid()) {
             selected_ = vx::ecs::Entity::invalid();
@@ -514,8 +637,10 @@ private:
             vx::log::error("[Editor] 解析场景 JSON 失败 ({}): {}", vfs_path, json_res.error().format());
             return;
         }
+        cleanup_animator_gpu_meshes();
+        audio().stop_all();
         physics().clear();
-        if (auto st = scene().from_json(*json_res, &assets()); !st) {
+        if (auto st = scene().from_json(*json_res, &assets(), &audio(), &vfs()); !st) {
             vx::log::error("[Editor] 加载场景失败 ({}): {}", vfs_path, st.error().format());
             return;
         }
@@ -525,19 +650,189 @@ private:
         vx::log::info("[Editor] 已加载场景: {} (实体数={})", vfs_path, scene().world().entity_count());
     }
 
+    void save_selected_as_prefab(vx::ecs::Entity entity) {
+        if (!entity.is_valid() || !scene().world().alive(entity)) return;
+        auto prefab_res = scene().export_prefab(entity);
+        if (!prefab_res) {
+            vx::log::error("[Editor] 导出预制体失败: {}", prefab_res.error().format());
+            return;
+        }
+        std::string base_name = "prefab";
+        if (const auto* nc = scene().world().try_get<vx::engine::NameComponent>(entity); nc && !nc->name.empty()) {
+            base_name = sanitize_filename(nc->name);
+        }
+        const std::string out_dir = vfs().stat(kEditorAssetsDir).is_directory
+                                        ? std::string{kEditorAssetsDir}
+                                        : std::string{"/workspace"};
+        const std::string out_path = out_dir + "/" + base_name + ".vxprefab.json";
+        const std::string text = vx::io::dump_json(*prefab_res, 2);
+        if (auto st = vfs().write_text(out_path, text); !st) {
+            vx::log::error("[Editor] 保存预制体失败 ({}): {}", out_path, st.error().format());
+        } else {
+            vx::log::info("[Editor] 已导出预制体: {} ({} 字节)", out_path, text.size());
+            refresh_asset_entries();
+        }
+    }
+
+    void instantiate_prefab_from_vfs(
+        std::string_view vfs_path,
+        vx::ecs::Entity parent = vx::ecs::Entity::invalid(),
+        std::optional<vx::math::Vec3> pos_override = std::nullopt) {
+        auto text_res = vfs().read_text(vfs_path);
+        if (!text_res) {
+            vx::log::error("[Editor] 读取预制体失败 ({}): {}", vfs_path, text_res.error().format());
+            return;
+        }
+        auto json_res = vx::io::parse_json(*text_res);
+        if (!json_res) {
+            vx::log::error("[Editor] 解析预制体 JSON 失败 ({}): {}", vfs_path, json_res.error().format());
+            return;
+        }
+        const auto before = scene().to_json();
+        auto root_res = scene().instantiate_prefab(*json_res, &assets(), &audio(), &vfs(), parent, pos_override);
+        if (!root_res) {
+            vx::log::error("[Editor] 实例化预制体失败 ({}): {}", vfs_path, root_res.error().format());
+            return;
+        }
+        selected_ = *root_res;
+        set_inspected_entity(selected_);
+        push_scene_undo("实例化预制体", before);
+        vx::log::info("[Editor] 已实例化预制体: {}", vfs_path);
+    }
+
+    void spawn_gltf_from_vfs(
+        std::string_view vfs_path,
+        vx::ecs::Entity parent = vx::ecs::Entity::invalid(),
+        vx::math::Vec3 pos = {0.0f, 0.5f, 0.0f}) {
+        auto mh_res = assets().load_gltf_mesh(vfs_path);
+        if (!mh_res) {
+            vx::log::error("[Editor] 加载 glTF 网格失败 ({}): {}", vfs_path, mh_res.error().format());
+            return;
+        }
+        const auto before = scene().to_json();
+        std::string name{vfs_path};
+        if (const auto slash = name.rfind('/'); slash != std::string::npos) {
+            name = name.substr(slash + 1);
+        }
+        auto builder = scene().spawn(std::move(name)).with_position(pos);
+        if (parent.is_valid() && scene().world().alive(parent)) {
+            builder.with_parent(parent);
+        }
+        const vx::ecs::Entity e = builder.entity();
+        scene().world().emplace<vx::engine::MeshRendererComponent>(e, vx::engine::MeshRendererComponent{
+            .mesh = *mh_res,
+            .mesh_asset = std::string{vfs_path},
+            .tint = vx::math::Color::white(),
+            .visible = true,
+            .material = {.metallic = 0.25f, .roughness = 0.45f, .ao = 1.0f},
+        });
+        if (const auto* gm = assets().get_mesh(*mh_res); gm && gm->bounds.is_valid()) {
+            scene().world().emplace<vx::engine::BoundsComponent>(e, vx::engine::BoundsComponent{.local_bounds = gm->bounds});
+        }
+        scene().update_transforms();
+        selected_ = e;
+        set_inspected_entity(selected_);
+        push_scene_undo("导入 glTF 实体", before);
+    }
+
+    void audition_audio_from_vfs(std::string_view vfs_path) {
+        if (!audio().is_initialized()) return;
+        const auto clip = vx::engine::resolve_audio_clip(audio(), &vfs(), vfs_path);
+        if (!clip.is_valid()) {
+            vx::log::warn("[Editor] 无法加载音频试听: {}", vfs_path);
+            return;
+        }
+        if (preview_voice_.is_valid()) {
+            (void)audio().stop(preview_voice_);
+        }
+        preview_voice_ = audio().play(clip, {.volume = 0.8f, .spatial = false});
+        vx::log::info("[Editor] 正在试听音频: {} (后端={})", vfs_path, vx::audio::to_string(audio().active_backend()));
+    }
+
+    void apply_asset_to_entity(std::string_view vfs_path, vx::ecs::Entity target) {
+        if (!target.is_valid() || !scene().world().alive(target)) return;
+        std::string ext;
+        const auto ext_v = file_extension_lower(vfs_path, ext);
+        const auto before = scene().to_json();
+        bool changed = false;
+
+        if (ext_v == ".png" || ext_v == ".tga" || ext_v == ".bmp") {
+            if (auto* mr = scene().world().try_get<vx::engine::MeshRendererComponent>(target)) {
+                if (auto th = assets().load_texture(vfs_path)) {
+                    mr->texture = *th;
+                    mr->texture_asset = std::string{vfs_path};
+                    changed = true;
+                }
+            }
+        } else if (ext_v == ".lua") {
+            if (auto* sc = scene().world().try_get<vx::engine::ScriptComponent>(target)) {
+                sc->script_path = std::string{vfs_path};
+                sc->loaded_hash = 0;
+                sc->enabled = true;
+            } else {
+                scene().world().emplace<vx::engine::ScriptComponent>(target, vx::engine::ScriptComponent{
+                    .script_path = std::string{vfs_path},
+                    .enabled = true,
+                });
+            }
+            changed = true;
+        } else if (ext_v == ".wav") {
+            const auto clip = vx::engine::resolve_audio_clip(audio(), &vfs(), vfs_path);
+            if (auto* as = scene().world().try_get<vx::engine::AudioSourceComponent>(target)) {
+                as->clip_asset = std::string{vfs_path};
+                as->clip = clip;
+            } else {
+                scene().world().emplace<vx::engine::AudioSourceComponent>(target, vx::engine::AudioSourceComponent{
+                    .clip = clip,
+                    .clip_asset = std::string{vfs_path},
+                    .volume = 0.7f,
+                    .spatial = true,
+                });
+            }
+            changed = true;
+        }
+
+        if (changed) {
+            selected_ = target;
+            set_inspected_entity(selected_);
+            push_scene_undo("绑定资产", before);
+        }
+    }
+
+    vx::math::Vec3 compute_viewport_drop_position(vx::math::Vec2 uv, vx::f32 aspect) const {
+        const auto ray = editor_cam_.screen_point_to_ray(uv, aspect);
+        if (std::abs(ray.direction.y) > 0.001f) {
+            const vx::f32 t = -ray.origin.y / ray.direction.y;
+            if (t > 0.2f && t < 60.0f) {
+                return ray.at(t);
+            }
+        }
+        return editor_cam_.position + ray.direction * 6.0f;
+    }
+
     void enter_play_mode() {
         if (editor_state_ == EditorState::Play) return;
         if (editor_state_ == EditorState::Edit) {
-            play_snapshot_ = scene().to_json();
-            has_play_snapshot_ = true;
+            if (preview_voice_.is_valid()) {
+                (void)audio().stop(preview_voice_);
+                preview_voice_ = vx::audio::VoiceHandle::invalid();
+            }
+            (void)play_snapshot_.capture(scene(), selected_, &renderer().post_process());
             physics().clear();
             scene().world().view<vx::engine::RigidBodyComponent>().each(
                 [](vx::engine::RigidBodyComponent& rb) { rb.handle = vx::physics::BodyHandle::invalid(); });
+            scene().world().view<vx::engine::AudioSourceComponent>().each(
+                [](vx::engine::AudioSourceComponent& as) {
+                    as.started = false;
+                    as.active_voice = vx::audio::VoiceHandle::invalid();
+                });
+            scene().world().view<vx::engine::ScriptComponent>().each(
+                [](vx::engine::ScriptComponent& sc) { sc.loaded_hash = 0; });
         }
         editor_state_ = EditorState::Play;
         set_simulation_paused(false);
         renderer().clear_camera_override();
-        vx::log::info("[Editor] 进入运行模式 (Play)");
+        vx::log::info("[Editor] 进入运行模式 (PIE 快照已记录)");
     }
 
     void toggle_pause_mode() {
@@ -554,14 +849,20 @@ private:
         if (editor_state_ == EditorState::Edit) return;
         editor_state_ = EditorState::Edit;
         set_simulation_paused(true);
+        audio().stop_all();
+        preview_voice_ = vx::audio::VoiceHandle::invalid();
+        cleanup_animator_gpu_meshes();
         physics().clear();
-        if (has_play_snapshot_) {
-            (void)scene().from_json(play_snapshot_, &assets());
-            has_play_snapshot_ = false;
+        if (play_snapshot_.active()) {
+            if (auto restored = play_snapshot_.restore(scene(), &assets(), &audio(), &vfs(), &renderer().post_process())) {
+                selected_ = *restored;
+            } else {
+                vx::log::error("[Editor] 还原 PIE 快照失败: {}", restored.error().format());
+                selected_ = vx::ecs::Entity::invalid();
+            }
         }
-        selected_ = vx::ecs::Entity::invalid();
         set_inspected_entity(selected_);
-        vx::log::info("[Editor] 停止运行并还原编辑态场景快照");
+        vx::log::info("[Editor] 停止运行并完整回滚编辑态快照（含选中项与后处理参数）");
     }
 
     void refresh_asset_entries() {
@@ -584,6 +885,10 @@ private:
             if (ui_ctx.menu_item("加载场景 (editor_scene.json)")) {
                 stop_play_mode();
                 load_scene(kDefaultScenePath);
+            }
+            ui_ctx.separator();
+            if (ui_ctx.menu_item("保存选中为预制体 (.vxprefab.json)", {}, false, is_selected_valid())) {
+                save_selected_as_prefab(selected_);
             }
             ui_ctx.separator();
             if (ui_ctx.menu_item("退出")) request_quit();
@@ -615,8 +920,23 @@ private:
                 push_scene_undo("新建球体", before);
             }
             if (ui_ctx.menu_item("新建粒子发射器")) {
+                const auto before = scene().to_json();
                 selected_ = scene().spawn("粒子发射器").with_position({0.0f, 0.6f, 0.0f}).entity();
                 scene().world().emplace<vx::engine::ParticleEmitterComponent>(selected_, vx::engine::ParticleEmitterComponent{});
+                push_scene_undo("新建粒子发射器", before);
+            }
+            if (ui_ctx.menu_item("新建音源实体 (AudioSource)")) {
+                const auto before = scene().to_json();
+                selected_ = scene().spawn("音源实体").with_position({0.0f, 1.2f, 0.0f}).entity();
+                scene().world().emplace<vx::engine::AudioSourceComponent>(selected_, vx::engine::AudioSourceComponent{
+                    .clip_asset = vfs().exists("/workspace/examples/editor/assets/chime.wav")
+                                      ? std::string{"/workspace/examples/editor/assets/chime.wav"}
+                                      : std::string{"procedural:chime"},
+                    .volume = 0.7f,
+                    .spatial = true,
+                    .play_on_start = false,
+                });
+                push_scene_undo("新建音源实体", before);
             }
             if (ui_ctx.menu_item("新建点光源")) {
                 const auto before = scene().to_json();
@@ -632,6 +952,9 @@ private:
                 push_scene_undo("新建点光源", before);
             }
             ui_ctx.separator();
+            if (ui_ctx.menu_item("保存选中为预制体", {}, false, is_selected_valid())) {
+                save_selected_as_prefab(selected_);
+            }
             if (ui_ctx.menu_item("删除选中实体", "Del", false, is_selected_valid())) {
                 delete_entity_with_undo(selected_);
             }
@@ -679,8 +1002,10 @@ private:
 
         ui_ctx.same_line(0.0f, 12.0f);
         const char* mode_tag = is_playing ? "运行中" : (is_paused ? "已暂停" : "编辑态");
-        ui_ctx.label(std::format("{} | {:.0f} FPS | HDR:{} | Undo:{}",
-                                 mode_tag, timer().fps(),
+        ui_ctx.label(std::format("{} | {:.0f} FPS | 音频:{} | HDR:{} | Undo:{}",
+                                 mode_tag,
+                                 timer().fps(),
+                                 vx::audio::to_string(audio().active_backend()),
                                  renderer().has_hdr_pipelines() && renderer().post_process().enable_hdr ? "开" : "关",
                                  undo_stack_.undo_count()),
                      {0.62f, 0.72f, 0.84f, 1.0f});
@@ -689,11 +1014,11 @@ private:
 
     void draw_hierarchy_node(vx::ui::UiContext& ui_ctx, vx::ecs::Entity e) {
         if (!scene().world().alive(e)) return;
-        std::string label = "未命名实体";
+        std::string display_name = "未命名实体";
         if (const auto* nc = scene().world().try_get<vx::engine::NameComponent>(e); nc && !nc->name.empty()) {
-            label = nc->name;
+            display_name = nc->name;
         }
-        label += std::format("##{}", e.raw());
+        const std::string label = std::format("{}##{}", display_name, e.raw());
 
         bool has_children = false;
         const auto* h = scene().world().try_get<vx::engine::HierarchyComponent>(e);
@@ -704,18 +1029,46 @@ private:
             selected_ = e;
             set_inspected_entity(selected_);
         }
+        if (ui_ctx.begin_popup_context_item(std::format("hier_item_{}", e.raw()))) {
+            selected_ = e;
+            set_inspected_entity(selected_);
+            if (ui_ctx.menu_item("保存为预制体 (.vxprefab.json)")) {
+                save_selected_as_prefab(e);
+            }
+            if (ui_ctx.menu_item("解除父级", {}, false, h && h->parent.is_valid())) {
+                reparent_with_undo(e, vx::ecs::Entity::invalid());
+            }
+            ui_ctx.separator();
+            if (ui_ctx.menu_item("删除实体", "Del")) {
+                delete_entity_with_undo(e);
+            }
+            ui_ctx.end_popup();
+        }
         // 拖放源：拖动实体节点
         if (ui_ctx.begin_drag_drop_source()) {
             ui_ctx.set_drag_drop_payload_u64(kHierarchyPayload, e.raw());
-            ui_ctx.label(label.substr(0, label.find("##")));
+            ui_ctx.label(display_name);
             ui_ctx.end_drag_drop_source();
         }
-        // 拖放目标：放到此节点上即成为子节点
+        // 拖放目标：接收子节点重挂或预制体/glTF/资产绑定
         if (ui_ctx.begin_drag_drop_target()) {
             if (auto dragged_raw = ui_ctx.accept_drag_drop_payload_u64(kHierarchyPayload)) {
                 const vx::ecs::Entity dragged = vx::ecs::Entity::from_raw(*dragged_raw);
                 if (dragged != e) {
                     reparent_with_undo(dragged, e);
+                }
+            }
+            if (auto asset_path = ui_ctx.accept_drag_drop_payload_string(vx::engine::kAssetDragDropPayload)) {
+                if (is_prefab_file(*asset_path)) {
+                    instantiate_prefab_from_vfs(*asset_path, e);
+                } else {
+                    std::string ext;
+                    const auto ev = file_extension_lower(*asset_path, ext);
+                    if (ev == ".gltf" || ev == ".glb") {
+                        spawn_gltf_from_vfs(*asset_path, e);
+                    } else {
+                        apply_asset_to_entity(*asset_path, e);
+                    }
                 }
             }
             ui_ctx.end_drag_drop_target();
@@ -750,8 +1103,10 @@ private:
         }
         ui_ctx.same_line();
         if (ui_ctx.button("+ 粒子")) {
+            const auto before = scene().to_json();
             selected_ = scene().spawn("粒子发射器").with_position({0.0f, 0.6f, 0.0f}).entity();
             scene().world().emplace<vx::engine::ParticleEmitterComponent>(selected_, vx::engine::ParticleEmitterComponent{});
+            push_scene_undo("新建粒子发射器", before);
         }
         ui_ctx.separator();
 
@@ -770,15 +1125,29 @@ private:
             for (vx::ecs::Entity root : roots) draw_hierarchy_node(ui_ctx, root);
             ui_ctx.end_child();
         }
-        // 拖放至空白区解除父子关系
+        // 拖放至空白区解除父子关系或实例化根预制体
         if (ui_ctx.begin_drag_drop_target()) {
             if (auto dragged_raw = ui_ctx.accept_drag_drop_payload_u64(kHierarchyPayload)) {
                 reparent_with_undo(vx::ecs::Entity::from_raw(*dragged_raw), vx::ecs::Entity::invalid());
+            }
+            if (auto asset_path = ui_ctx.accept_drag_drop_payload_string(vx::engine::kAssetDragDropPayload)) {
+                if (is_prefab_file(*asset_path)) {
+                    instantiate_prefab_from_vfs(*asset_path);
+                } else {
+                    std::string ext;
+                    const auto ev = file_extension_lower(*asset_path, ext);
+                    if (ev == ".gltf" || ev == ".glb") {
+                        spawn_gltf_from_vfs(*asset_path);
+                    }
+                }
             }
             ui_ctx.end_drag_drop_target();
         }
 
         if (ui_ctx.begin_popup_context_window("hierarchy_ctx")) {
+            if (ui_ctx.menu_item("保存选中为预制体", {}, false, is_selected_valid())) {
+                save_selected_as_prefab(selected_);
+            }
             if (ui_ctx.menu_item("解除父级", {}, false, is_selected_valid())) {
                 reparent_with_undo(selected_, vx::ecs::Entity::invalid());
             }
@@ -807,6 +1176,37 @@ private:
             ui_ctx.label("离屏视口未就绪");
         }
         viewport_hovered_ = ui_ctx.is_window_hovered();
+
+        // 视口拖放目标：接收资产浏览器拖入的 Prefab / glTF / 贴图 / Lua / WAV
+        if (ui_ctx.begin_drag_drop_target()) {
+            if (auto asset_path = ui_ctx.accept_drag_drop_payload_string(vx::engine::kAssetDragDropPayload)) {
+                const vx::f32 aspect = vw / vh;
+                const vx::math::Vec2 mp = ui_ctx.mouse_pos();
+                const vx::math::Vec2 uv{
+                    std::clamp((mp.x - origin.x) / vw, 0.0f, 1.0f),
+                    std::clamp((mp.y - origin.y) / vh, 0.0f, 1.0f),
+                };
+                if (is_prefab_file(*asset_path)) {
+                    const auto drop_pos = compute_viewport_drop_position(uv, aspect);
+                    instantiate_prefab_from_vfs(*asset_path, vx::ecs::Entity::invalid(), drop_pos);
+                } else {
+                    std::string ext;
+                    const auto ev = file_extension_lower(*asset_path, ext);
+                    if (ev == ".gltf" || ev == ".glb") {
+                        spawn_gltf_from_vfs(*asset_path, vx::ecs::Entity::invalid(), compute_viewport_drop_position(uv, aspect));
+                    } else if (ev == ".json") {
+                        stop_play_mode();
+                        load_scene(*asset_path);
+                    } else {
+                        const auto ray = editor_cam_.screen_point_to_ray(uv, aspect);
+                        const auto hit = vx::engine::pick_entity_by_ray(scene(), ray);
+                        const vx::ecs::Entity target = hit ? hit->entity : selected_;
+                        apply_asset_to_entity(*asset_path, target);
+                    }
+                }
+            }
+            ui_ctx.end_drag_drop_target();
+        }
 
         if (editor_state_ == EditorState::Edit) {
             const vx::f32 aspect = vw / vh;
@@ -860,15 +1260,24 @@ private:
 
             ui_ctx.draw_text_at(
                 {origin.x + 10.0f, origin.y + 8.0f},
-                "右键+WASD/QE 漫游 | 方向键平移 | 滚轮缩放 | 左键拾取 | W/E/R Gizmo | Ctrl+Z/Y 撤销重做",
+                "右键+WASD/QE 漫游 | 滚轮缩放 | 左键拾取 | W/E/R Gizmo | 支持拖入预制体/贴图/脚本/音频",
                 {0.92f, 0.95f, 1.0f, 0.88f});
+        } else {
+            const bool paused = (editor_state_ == EditorState::Pause);
+            ui_ctx.draw_text_at(
+                {origin.x + 12.0f, origin.y + 10.0f},
+                paused
+                    ? "● 已暂停 (PIE) — 点击停止自动回滚编辑态快照"
+                    : "● 运行中 (PIE) — 点击停止自动回滚编辑态快照",
+                paused ? vx::math::Color{1.0f, 0.82f, 0.28f, 0.96f}
+                       : vx::math::Color{0.34f, 0.96f, 0.56f, 0.96f});
         }
         ui_ctx.end_window();
     }
 
     void draw_inspector_panel(vx::ui::UiContext& ui_ctx) {
         if (!ui_ctx.begin_window(kWinInspector, {960.0f, 30.0f}, {310.0f, 480.0f}, &show_inspector_)) return;
-        vx::engine::ReflectInspector::draw_entity_inspector(ui_ctx, scene(), selected_, &assets());
+        vx::engine::ReflectInspector::draw_entity_inspector(ui_ctx, scene(), selected_, &assets(), &audio(), &vfs());
         ui_ctx.end_window();
     }
 
@@ -958,36 +1367,151 @@ private:
 
     void draw_assets_panel(vx::ui::UiContext& ui_ctx) {
         if (!ui_ctx.begin_window(kWinAssets, {10.0f, 520.0f}, {1260.0f, 180.0f}, &show_assets_)) return;
+
+        // 顶部导航工具栏
         if (ui_ctx.button("刷新")) refresh_asset_entries();
         ui_ctx.same_line();
-        if (asset_dir_ != "/workspace") {
-            if (ui_ctx.button("上级目录")) {
-                const auto pos = asset_dir_.rfind('/');
-                asset_dir_ = (pos == 0 || pos == std::string::npos) ? "/workspace" : asset_dir_.substr(0, pos);
-                refresh_asset_entries();
+        if (ui_ctx.button("示例资产")) {
+            asset_dir_ = vfs().stat(kEditorAssetsDir).is_directory
+                             ? std::string{kEditorAssetsDir}
+                             : std::string{kEditorRootDir};
+            refresh_asset_entries();
+        }
+        ui_ctx.same_line();
+        if (ui_ctx.button("根目录")) {
+            asset_dir_ = "/workspace";
+            refresh_asset_entries();
+        }
+        ui_ctx.same_line();
+        if (is_selected_valid()) {
+            if (ui_ctx.button("保存选中为预制体")) {
+                save_selected_as_prefab(selected_);
             }
             ui_ctx.same_line();
         }
-        ui_ctx.label(std::format("目录: {}", asset_dir_), {0.62f, 0.72f, 0.84f, 1.0f});
+        if (preview_voice_.is_valid() && audio().is_playing(preview_voice_)) {
+            if (ui_ctx.button("■ 停止试听")) {
+                (void)audio().stop(preview_voice_);
+                preview_voice_ = vx::audio::VoiceHandle::invalid();
+            }
+            ui_ctx.same_line();
+        }
+
+        // 面包屑路径导航
+        ui_ctx.label("路径:", {0.62f, 0.72f, 0.84f, 1.0f});
+        std::string accum;
+        vx::usize pos = 1;
+        while (pos <= asset_dir_.size()) {
+            const auto next = asset_dir_.find('/', pos);
+            const std::string seg = asset_dir_.substr(pos, next == std::string::npos ? std::string::npos : next - pos);
+            if (!seg.empty()) {
+                accum += "/" + seg;
+                ui_ctx.same_line(0.0f, 3.0f);
+                const std::string target_dir = accum;
+                ui_ctx.push_id(target_dir);
+                if (ui_ctx.button(seg)) {
+                    asset_dir_ = target_dir;
+                    refresh_asset_entries();
+                    ui_ctx.pop_id();
+                    break;
+                }
+                ui_ctx.pop_id();
+                if (next != std::string::npos) {
+                    ui_ctx.same_line(0.0f, 2.0f);
+                    ui_ctx.label(">", {0.50f, 0.58f, 0.68f, 1.0f});
+                }
+            }
+            if (next == std::string::npos) break;
+            pos = next + 1;
+        }
+
+        // 第二行：类型筛选与搜索
+        auto filter_btn = [&](const char* label, AssetFilter f) {
+            const bool active = (asset_filter_ == f);
+            if (active) ui_ctx.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+            if (ui_ctx.button(label)) asset_filter_ = f;
+            if (active) ui_ctx.pop_button_colors();
+            ui_ctx.same_line(0.0f, 4.0f);
+        };
+        filter_btn("全部", AssetFilter::All);
+        filter_btn("预制体", AssetFilter::Prefab);
+        filter_btn("场景", AssetFilter::Scene);
+        filter_btn("模型", AssetFilter::Model);
+        filter_btn("贴图", AssetFilter::Texture);
+        filter_btn("脚本", AssetFilter::Script);
+        filter_btn("音频", AssetFilter::Audio);
+        ui_ctx.set_next_item_width(180.0f);
+        ui_ctx.text_input("搜索", asset_search_);
+        ui_ctx.same_line(0.0f, 12.0f);
+        ui_ctx.label(std::format("音频后端: {}", vx::audio::to_string(audio().active_backend())),
+                     {0.62f, 0.78f, 0.92f, 1.0f});
         ui_ctx.separator();
 
-        if (ui_ctx.begin_child("assets_scroll", {0.0f, 0.0f}, false)) {
+        // 资产卡片网格（支持拖拽至 3D 视口 / 层级树 / 检查器）
+        if (ui_ctx.begin_child("assets_grid", {0.0f, 0.0f}, false)) {
+            const vx::f32 avail_w = std::max(220.0f, ui_ctx.content_region_avail().x);
+            constexpr vx::f32 kCardW = 190.0f;
+            constexpr vx::f32 kGap = 8.0f;
+            const int cols = std::max(1, static_cast<int>((avail_w + kGap) / (kCardW + kGap)));
+            const std::string search_lower = to_lower_copy(asset_search_);
+
+            int col = 0;
             for (const auto& name : asset_entries_) {
+                if (!search_lower.empty() && to_lower_copy(name).find(search_lower) == std::string::npos) {
+                    continue;
+                }
                 const std::string full = asset_dir_ == "/" ? ("/" + name) : (asset_dir_ + "/" + name);
                 const auto st = vfs().stat(full);
-                const std::string line = st.is_directory
-                                             ? std::format("[目录] {}", name)
-                                             : std::format("[文件] {} ({} B)", name, st.size);
-                if (ui_ctx.selectable(line, false)) {
+                if (!matches_asset_filter(name, st.is_directory, asset_filter_)) {
+                    continue;
+                }
+
+                if (col > 0) ui_ctx.same_line(0.0f, kGap);
+                const auto [badge, badge_col] = asset_badge(name, st.is_directory);
+                std::string short_label = name.size() > 16 ? (name.substr(0, 15) + "…") : name;
+                ui_ctx.push_id(full);
+                ui_ctx.push_button_colors(
+                    {badge_col.r * 0.22f, badge_col.g * 0.22f, badge_col.b * 0.22f, 0.95f},
+                    {badge_col.r * 0.34f, badge_col.g * 0.34f, badge_col.b * 0.34f, 0.98f},
+                    {badge_col.r * 0.42f, badge_col.g * 0.42f, badge_col.b * 0.42f, 1.0f});
+                (void)ui_ctx.button(std::format("[{}] {}", badge, short_label), {kCardW, 38.0f});
+                ui_ctx.pop_button_colors();
+
+                if (ui_ctx.is_item_hovered()) {
+                    ui_ctx.set_tooltip(st.is_directory
+                                           ? std::format("目录: {}\n双击打开", full)
+                                           : std::format("文件: {}\n大小: {} 字节\n双击打开/试听/实例化，或拖入视口/检查器", full, st.size));
+                }
+                if (ui_ctx.begin_drag_drop_source()) {
+                    ui_ctx.set_drag_drop_payload_string(vx::engine::kAssetDragDropPayload, full);
+                    ui_ctx.label(std::format("[{}] {}", badge, name), badge_col);
+                    ui_ctx.end_drag_drop_source();
+                }
+                if (ui_ctx.is_item_double_clicked(0)) {
                     if (st.is_directory) {
                         asset_dir_ = full;
                         refresh_asset_entries();
+                        ui_ctx.pop_id();
                         break;
-                    } else if (full.ends_with(".json")) {
-                        stop_play_mode();
-                        load_scene(full);
+                    } else if (is_prefab_file(name)) {
+                        instantiate_prefab_from_vfs(full);
+                    } else {
+                        std::string ext;
+                        const auto ev = file_extension_lower(name, ext);
+                        if (ev == ".json") {
+                            stop_play_mode();
+                            load_scene(full);
+                        } else if (ev == ".gltf" || ev == ".glb") {
+                            spawn_gltf_from_vfs(full);
+                        } else if (ev == ".wav") {
+                            audition_audio_from_vfs(full);
+                        } else if ((ev == ".lua" || ev == ".png" || ev == ".tga" || ev == ".bmp") && is_selected_valid()) {
+                            apply_asset_to_entity(full, selected_);
+                        }
                     }
                 }
+                ui_ctx.pop_id();
+                col = (col + 1) % cols;
             }
             ui_ctx.end_child();
         }
@@ -1000,19 +1524,18 @@ private:
     vx::engine::TransformGizmo gizmo_{};
     vx::engine::EditorLogBuffer log_buffer_{512};
     vx::engine::UndoStack undo_stack_{128};
+    vx::engine::PlaySessionSnapshot play_snapshot_{};
 
     vx::ecs::Entity selected_{vx::ecs::Entity::invalid()};
     vx::ecs::Entity gizmo_entity_{vx::ecs::Entity::invalid()};
     vx::math::Transform gizmo_before_tf_{vx::math::Transform::identity()};
     bool gizmo_dirty_{false};
+    vx::audio::VoiceHandle preview_voice_{vx::audio::VoiceHandle::invalid()};
 
     vx::math::Vec2u desired_vp_size_{960, 540};
     bool viewport_hovered_{false};
     bool rmb_navigating_{false};
     bool mmb_panning_{false};
-
-    vx::io::JsonValue play_snapshot_{vx::io::JsonValue::object()};
-    bool has_play_snapshot_{false};
 
     std::array<vx::f32, 60> fps_history_{};
     vx::usize fps_cursor_{0};
@@ -1032,7 +1555,9 @@ private:
     bool console_show_error_{true};
     std::string console_filter_{};
 
-    std::string asset_dir_{"/workspace"};
+    std::string asset_dir_{"/workspace/examples/editor"};
+    AssetFilter asset_filter_{AssetFilter::All};
+    std::string asset_search_{};
     std::vector<std::string> asset_entries_{};
 };
 

@@ -72,6 +72,25 @@ enum class Format : u8 {
     D24_Unorm_S8_Uint,
 };
 
+// 返回常见颜色/数值像素格式的每像素字节数（未知或深度格式返回 0）
+constexpr u32 format_bytes_per_pixel(Format fmt) noexcept {
+    switch (fmt) {
+    case Format::R8G8B8A8_Unorm:
+    case Format::R8G8B8A8_Srgb:
+    case Format::B8G8R8A8_Unorm:
+    case Format::B8G8R8A8_Srgb:
+    case Format::R32_Float:
+        return 4;
+    case Format::R32G32_Float:
+    case Format::R16G16B16A16_Float:
+        return 8;
+    case Format::R32G32B32A32_Float:
+        return 16;
+    default:
+        return 0;
+    }
+}
+
 // 混合模式
 enum class BlendMode : u8 {
     Alpha = 0,

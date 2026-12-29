@@ -94,6 +94,7 @@ void register_builtin_components(reflect::TypeRegistry& registry) {
         .property("primary", &AudioListenerComponent::primary);
 
     registry.register_type<AudioSourceComponent>("vx::engine::AudioSourceComponent")
+        .property("clip_asset", &AudioSourceComponent::clip_asset)
         .property("volume", &AudioSourceComponent::volume)
         .property("pitch", &AudioSourceComponent::pitch)
         .property("looping", &AudioSourceComponent::looping)

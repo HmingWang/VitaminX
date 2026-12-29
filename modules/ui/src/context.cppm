@@ -126,6 +126,8 @@ public:
     bool is_window_focused() const;
     bool is_item_hovered() const;
     bool is_item_clicked(i32 mouse_button = 0) const;
+    bool is_item_double_clicked(i32 mouse_button = 0) const;
+    void set_tooltip(std::string_view text);
     bool is_mouse_clicked(i32 mouse_button = 0) const;
     bool is_mouse_down(i32 mouse_button = 0) const;
     bool is_mouse_dragging(i32 mouse_button = 0) const;
@@ -137,13 +139,16 @@ public:
     void tree_pop();
     bool begin_drag_drop_source();
     void set_drag_drop_payload_u64(std::string_view type, u64 value);
+    void set_drag_drop_payload_string(std::string_view type, std::string_view value);
     void end_drag_drop_source();
     bool begin_drag_drop_target();
     std::optional<u64> accept_drag_drop_payload_u64(std::string_view type);
+    std::optional<std::string> accept_drag_drop_payload_string(std::string_view type);
     void end_drag_drop_target();
     bool begin_child(std::string_view id, math::Vec2 size = {0.0f, 0.0f}, bool border = false);
     void end_child();
     bool begin_popup_context_window(std::string_view id = {});
+    bool begin_popup_context_item(std::string_view id = {});
     void end_popup();
     void set_next_item_width(f32 width);
     void push_button_colors(math::Color normal, math::Color hovered, math::Color active);

@@ -1,17 +1,21 @@
 // ============================================================================
-// 模块分区：vx.engine:scene（层级场景图与 JSON 序列化）
+// 模块分区：vx.engine:scene（层级场景图、完整 JSON v2 序列化与 Prefab 系统）
 // 功能：封装 ecs::World，提供流式 EntityBuilder、安全父子层级绑定（含环路检测）、
-//       递归子树销毁、自顶向下世界矩阵传播以及场景级 JSON 往返序列化/反序列化。
+//       递归子树销毁、自顶向下世界矩阵传播、全内置组件 JSON 往返序列化/反序列化，
+//       以及可复用预制体（.vxprefab.json）导出与实例化能力。
 // 核心接口：
 //   EntityBuilder（with_transform/position/rotation/scale/parent/camera/mesh/velocity/with）
 //   Scene（world/spawn/set_parent/detach_parent/destroy_recursive/find_by_name）
 //   Scene::find_primary_camera/update_transforms/to_json/from_json/clear
+//   Scene::export_prefab/instantiate_prefab
+//   resolve_audio_clip(audio, vfs, clip_asset)
+// 依赖：vx.core, vx.math, vx.io, vx.ecs, vx.audio, :components, :assets, :animation, :particles
 // 用法：
 //   import vx.engine;
 //   vx::engine::Scene scene;
 //   auto root = scene.spawn("root").with_position({0, 1, 0}).entity();
-//   auto child = scene.spawn("child").with_parent(root).with_position({2, 0, 0}).entity();
-//   scene.update_transforms();
+//   auto prefab = scene.export_prefab(root);
+//   auto inst = scene.instantiate_prefab(*prefab, &assets, &audio, &vfs);
 // ============================================================================
 export module vx.engine:scene;
 
@@ -20,12 +24,21 @@ import vx.core;
 import vx.math;
 import vx.io;
 import vx.ecs;
+import vx.audio;
 import :components;
 import :assets;
+import :animation;
+import :particles;
 
 export namespace vx::engine {
 
 class Scene;
+
+// 根据音频资产标识解析/缓存音频片段（支持 VFS .wav 与 procedural:chime/impact/sine）
+audio::AudioClipHandle resolve_audio_clip(
+    audio::AudioEngine& audio,
+    const io::VirtualFileSystem* vfs,
+    std::string_view clip_asset);
 
 // 实体流式构造器，用于以链式调用快速装配内置与自定义组件
 class EntityBuilder {
@@ -63,7 +76,7 @@ private:
     ecs::Entity entity_{ecs::Entity::invalid()};
 };
 
-// 场景容器：管理实体层级、世界变换传播与 JSON 持久化
+// 场景容器：管理实体层级、世界变换传播、全组件 JSON 持久化与 Prefab 复用
 class Scene : public NonMovable {
 public:
     Scene() = default;
@@ -94,11 +107,27 @@ public:
     // 自顶向下计算全部实体（含无 HierarchyComponent 的独立实体）的 world_matrix
     void update_transforms();
 
-    // 序列化当前场景（实体名、局部 TRS、父子索引、相机、速度、网格渲染器、点光源、刚体）为 JSON DOM
+    // 序列化当前场景全部内置组件与层级为 JSON v2 DOM
     io::JsonValue to_json() const;
 
-    // 清空当前场景并从 JSON DOM 重建实体与层级；传入 assets 时自动按资产标识重建网格与纹理
-    Status from_json(const io::JsonValue& root, AssetManager* assets = nullptr);
+    // 清空当前场景并从 JSON DOM 重建实体与层级；按需自动恢复网格、纹理、骨骼动画与音频句柄
+    Status from_json(
+        const io::JsonValue& root,
+        AssetManager* assets = nullptr,
+        audio::AudioEngine* audio = nullptr,
+        const io::VirtualFileSystem* vfs = nullptr);
+
+    // 将指定实体及其全部后代子树导出为可复用预制体 JSON DOM
+    Result<io::JsonValue> export_prefab(ecs::Entity root_entity) const;
+
+    // 将预制体 JSON DOM 实例化进当前场景（不清空现有实体），返回新建的预制体根实体
+    Result<ecs::Entity> instantiate_prefab(
+        const io::JsonValue& prefab_root,
+        AssetManager* assets = nullptr,
+        audio::AudioEngine* audio = nullptr,
+        const io::VirtualFileSystem* vfs = nullptr,
+        ecs::Entity parent = ecs::Entity::invalid(),
+        std::optional<math::Vec3> position_override = std::nullopt);
 
     void clear();
 

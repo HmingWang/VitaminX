@@ -149,6 +149,7 @@ struct AudioListenerComponent {
 // 3D/2D 音频源组件（由 Application 在 PostUpdate 阶段自动同步空间位置与音量）
 struct AudioSourceComponent {
     audio::AudioClipHandle clip{audio::AudioClipHandle::invalid()};
+    std::string clip_asset{};           // 可选音频资产标识（VFS .wav 路径或 "procedural:chime"/"impact"/"sine"）
     audio::AudioBus bus{audio::AudioBus::Sfx};
     f32 volume{1.0f};
     f32 pitch{1.0f};

@@ -185,11 +185,6 @@ bool is_depth_format(Format fmt) noexcept {
     return fmt == Format::D32_Float || fmt == Format::D24_Unorm_S8_Uint;
 }
 
-bool is_rgba8_format(Format fmt) noexcept {
-    return fmt == Format::R8G8B8A8_Unorm || fmt == Format::R8G8B8A8_Srgb ||
-           fmt == Format::B8G8R8A8_Unorm || fmt == Format::B8G8R8A8_Srgb;
-}
-
 bool has_extension(const std::vector<vk::ExtensionProperties>& list, std::string_view name) noexcept {
     for (const auto& ext : list) {
         if (std::string_view{ext.extensionName.data()} == name) {
@@ -731,10 +726,11 @@ public:
         if (!tex) {
             return err(ErrorCode::NotFound, "无效的 TextureHandle");
         }
-        if (!is_rgba8_format(tex->format)) {
-            return err(ErrorCode::Unsupported, "当前 write_texture 仅支持 4 字节 RGBA/BGRA 纹理格式");
+        const u32 bpp = format_bytes_per_pixel(tex->format);
+        if (is_depth_format(tex->format) || bpp == 0) {
+            return err(ErrorCode::Unsupported, "当前 write_texture 不支持深度或未知纹理格式");
         }
-        const usize expected = static_cast<usize>(tex->width) * static_cast<usize>(tex->height) * 4u;
+        const usize expected = static_cast<usize>(tex->width) * static_cast<usize>(tex->height) * static_cast<usize>(bpp);
         if (rgba_pixels.size() != expected) {
             return err(ErrorCode::InvalidArgument,
                        std::format("write_texture 字节数不匹配：期望 {}，实际 {}", expected, rgba_pixels.size()));
@@ -1401,12 +1397,12 @@ private:
 
         // 创建全局描述符池（支持单独释放 DescriptorSet）
         const std::array<vk::DescriptorPoolSize, 2> pool_sizes{
-            vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 256},
-            vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, 256},
+            vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 512},
+            vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, 512},
         };
         vk::DescriptorPoolCreateInfo desc_pool_info{};
         desc_pool_info.setFlags(vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet)
-            .setMaxSets(256)
+            .setMaxSets(512)
             .setPoolSizes(pool_sizes);
         descriptor_pool_ = vk::raii::DescriptorPool{device_, desc_pool_info};
 

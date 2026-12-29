@@ -932,6 +932,16 @@ bool UiContext::is_item_clicked(i32 mouse_button) const {
     return ImGui::IsItemClicked(mouse_button);
 }
 
+bool UiContext::is_item_double_clicked(i32 mouse_button) const {
+    ImGui::SetCurrentContext(impl_->ctx);
+    return ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(mouse_button);
+}
+
+void UiContext::set_tooltip(std::string_view text) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::SetTooltip("%.*s", static_cast<int>(text.size()), text.data());
+}
+
 bool UiContext::is_mouse_clicked(i32 mouse_button) const {
     ImGui::SetCurrentContext(impl_->ctx);
     return ImGui::IsMouseClicked(mouse_button);
@@ -993,6 +1003,12 @@ void UiContext::set_drag_drop_payload_u64(std::string_view type, u64 value) {
     ImGui::SetDragDropPayload(t.c_str(), &value, sizeof(u64));
 }
 
+void UiContext::set_drag_drop_payload_string(std::string_view type, std::string_view value) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const std::string t = to_null_terminated(type);
+    ImGui::SetDragDropPayload(t.c_str(), value.data(), value.size());
+}
+
 void UiContext::end_drag_drop_source() {
     ImGui::SetCurrentContext(impl_->ctx);
     ImGui::EndDragDropSource();
@@ -1011,6 +1027,17 @@ std::optional<u64> UiContext::accept_drag_drop_payload_u64(std::string_view type
             u64 val = 0;
             std::memcpy(&val, payload->Data, sizeof(u64));
             return val;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> UiContext::accept_drag_drop_payload_string(std::string_view type) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const std::string t = to_null_terminated(type);
+    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(t.c_str())) {
+        if (payload->Data && payload->DataSize > 0) {
+            return std::string{static_cast<const char*>(payload->Data), static_cast<usize>(payload->DataSize)};
         }
     }
     return std::nullopt;
@@ -1036,6 +1063,12 @@ bool UiContext::begin_popup_context_window(std::string_view id) {
     ImGui::SetCurrentContext(impl_->ctx);
     const std::string s = to_null_terminated(id);
     return ImGui::BeginPopupContextWindow(id.empty() ? nullptr : s.c_str(), ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems);
+}
+
+bool UiContext::begin_popup_context_item(std::string_view id) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const std::string s = to_null_terminated(id);
+    return ImGui::BeginPopupContextItem(id.empty() ? nullptr : s.c_str());
 }
 
 void UiContext::end_popup() {

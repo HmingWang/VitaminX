@@ -2,7 +2,7 @@
 
 一个从零打造的模块化 **C++23（`import std;`）** 瑞士军刀工具库。基础层保持零第三方依赖，面向 **Windows / macOS / Linux** 跨平台设计，最终目标是一个现代通用 3D/2D 游戏引擎（Vulkan 优先的 RHI 抽象、ECS 与工作窃取 `JobSystem` 驱动）。
 
-## 模块特性（Phase 1 – Phase 15）
+## 模块特性（Phase 1 – Phase 21）
 
 - **`vx.core`**（纯 C++23 模块，零导出宏）：
   - `:types` — 定宽标量别名、字节单位辅助函数、`NonCopyable` / `NonMovable`、带代际校验的强类型 `Handle<Tag>`、类型安全位标志 `Flags<Enum>`、`ScopeExit`、`Overloaded`、编译期 FNV-1a 与 `StringHash` / `_h32` / `_h64` 字面量。
@@ -35,7 +35,7 @@
 - **`vx.audio`**（纯 C++23 空间音频模块，与 SDL3 完全解耦）：
   - `:clip` — `AudioClip`、`AudioClipHandle`、纯 C++23 WAV 编解码器（支持 PCM 8/16/24-bit 与 IEEE float 32-bit 解码、标准 16-bit PCM 编码）与程序化波形/碰撞音效生成器（`make_sine_wave` / `make_square_wave` / `make_impact_sfx`）。
   - `:mixer` — 线程安全 `SoftwareMixer`（Master/SFX/Music 三总线增益与静音、`SlotMap` 音色池、线性插值重采样、循环与暂停、基于听者右向量的等功率 3D 声像、距离平方衰减与 `tanh` 软限幅）。
-  - `:engine` — `IAudioOutput` 与 `AudioEngine`（VFS `load_wav` 缓存、离线渲染 `render_offline_frames`；内置 `Null` 后端、Windows 原生 `WinMM` 零依赖回退后端，将官方单头文件放入 `third_party/miniaudio/miniaudio.h` 即可在 Windows/macOS/Linux 自动启用 `miniaudio` 后端）。
+  - `:engine` — `IAudioOutput` 与 `AudioEngine`（VFS `load_wav` 缓存、离线渲染 `render_offline_frames`；已内置官方 **miniaudio 0.11.26** 跨平台真实音频输出、`Null` 后端及 Windows 原生 `WinMM` 回退）。
 - **`vx.platform`**（跨平台窗口与输入）：
   - `:input`（帧级边缘检测 `InputState`、键鼠/窗口事件及 UTF-8 `TextInputEvent`）、`:window`（抽象 `IWindow`、无头后端与隔离在 `.cpp` 实现单元内的 SDL3 后端，已启用 `SDL_StartTextInput`）。
 - **`vx.ui`**（基于 **Dear ImGui `v1.93.1-docking`** 的 C++23 模块化 UI 系统）：
@@ -49,7 +49,7 @@
   - `:components` — `MeshHandle` / `TextureAssetHandle` / `ShaderAssetHandle`、内置 ECS 组件（含 `MaterialParams`、`PointLightComponent`、`CameraComponent`、`MeshRendererComponent` 等）与 `register_builtin_components()` 反射注册。
   - `:assets` — `Vertex3D`（48 B 位置/法线/颜色/UV）、程序化几何体工厂（`make_quad` / `make_cube` / `make_pyramid` / `make_uv_sphere`）与 `AssetManager`（GPU 缓冲/纹理/采样器缓存 + VFS glTF/TGA/BMP/SPIR-V 加载）。
   - `:loaders` — 零第三方依赖的纯 C++23 图像生成/编解码（程序化棋盘格、24/32 位未压缩与 RLE **TGA** 编解码、24/32 位 **BMP** 解码）及 **glTF 2.0（`.gltf` / `.glb`）** 网格加载器。
-  - `:scene` — 流式 `EntityBuilder`、`Scene` 父子层级（含环路检测与递归销毁）、自顶向下世界矩阵传播与 JSON 序列化/反序列化往返。
+  - `:scene` — 流式 `EntityBuilder`、`Scene` 父子层级（含环路检测与递归销毁）、自顶向下世界矩阵传播、全组件 **JSON v2** 序列化/反序列化往返，以及 **Prefab（`.vxprefab.json`）** 导出与实例化（`export_prefab` / `instantiate_prefab`）。
   - `:debug_draw` — `DebugDraw` 3D 线框调试绘制器（线段/射线/AABB/坐标轴/网格/球体/视锥体）。
   - `:renderer2d` — `Renderer2D` 2D 精灵批渲染器（按 `(layer, texture)` 自动排序合批、旋转/锚点/UV 图集与 Alpha 混合）。
   - `:animation` — 64 骨骼蒙皮动画（`SkinnedVertex3D`、`evaluate_animation`、`AnimatorComponent`、`make_demo_skinned_beacon` 与 glTF 蒙皮加载接口）。
@@ -60,9 +60,9 @@
   - `:hot_reload` — `AssetHotReloader`（基于 FNV-1a 内容哈希的跨平台 VFS 热重载监听，支持纹理/glTF 原位重载、自动刷新 `BindGroup` 缓存及自定义回调）。
   - `:inspector` — `ReflectInspector`（基于 `vx.reflect` 的组件/实体属性快照、字符串实时编辑及 JSON 导出）。
   - `:overlay` — `DebugOverlay`（内置 `160×60` 防渗色 ASCII `8×8` 位图字体图集，复用 `Renderer2D` 绘制实时性能/Profiler HUD 与反射属性检查器面板）。
-  - `:editor` — `EditorCamera`、`pick_entity_by_ray`、`TransformGizmo`（平移/旋转/缩放）与 `EditorLogBuffer`。
+  - `:editor` — `EditorCamera`、`pick_entity_by_ray`、`TransformGizmo`（平移/旋转/缩放）、`PlaySessionSnapshot`（PIE 运行态快照与精确回滚）、`UndoStack` 与 `EditorLogBuffer`。
   - `:application` — `Application` 主循环与子系统生命周期框架（支持 `set_simulation_paused` 与 `on_pre_render` 钩子；统一整合 `JobSystem` / VFS / 窗口 / RHI / `Scene` / `Schedule` / `SceneRenderer` / `FrameTimer`，Vulkan 后端按构建选项自动桥接或回退 Null）。
-  - 示例：`examples/engine_sandbox/`（3D 沙盒）、`examples/editor/`（**`vx_editor` 可视化编辑器四联 Docking 工作台**：离屏 3D 视口、层级树、射线拾取、3D Gizmo、检查器增删组件、实时控制台、VFS 资产浏览器及 Play/Pause/Stop 快照还原）。
+  - 示例：`examples/engine_sandbox/`（3D 沙盒）、`examples/editor/`（**`vx_editor` 可视化编辑器四联 Docking 工作台**：离屏 3D 视口、层级树、射线拾取、3D Gizmo、检查器增删组件与音效试听、实时控制台、带筛选/搜索/拖放的资产浏览器、Prefab 导出/实例化及完整 PIE 快照回滚）。
 - **`vx.test`**（零宏单元测试框架）：
   - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **21 项** CTest：18 套单元测试 + `vx_arena_game_smoke` + `vx_editor_smoke` + `vx_benchmarks_smoke`）。
 - **实战 Demo 游戏与基准套件（Phase 13）**：

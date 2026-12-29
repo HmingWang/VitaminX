@@ -7,6 +7,7 @@ import vx.math;
 import vx.io;
 import vx.reflect;
 import vx.ecs;
+import vx.audio;
 import vx.ui;
 
 namespace vx::engine {
@@ -479,12 +480,25 @@ void ReflectInspector::draw_entity_inspector(
     Scene& scene,
     ecs::Entity selected_entity,
     AssetManager* assets,
+    audio::AudioEngine* audio,
+    const io::VirtualFileSystem* vfs,
     const reflect::TypeRegistry& registry) {
     auto& world = scene.world();
     if (!selected_entity.is_valid() || !world.alive(selected_entity)) {
         ui.label("请在左侧层级树或 3D 视口中选择实体", {0.62f, 0.70f, 0.80f, 1.0f});
         return;
     }
+
+    auto to_lower_ext = [](std::string_view p) {
+        std::string out;
+        const usize dot = p.rfind('.');
+        if (dot == std::string_view::npos) return out;
+        out.reserve(p.size() - dot);
+        for (char c : p.substr(dot)) {
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+        return out;
+    };
 
     // 实体名称与句柄摘要
     if (auto* nc = world.try_get<NameComponent>(selected_entity)) {
@@ -527,13 +541,133 @@ void ReflectInspector::draw_entity_inspector(
     }
 
     draw_component_ui_if_present<MeshRendererComponent>(ui, world, selected_entity, registry);
+    if (auto* mr = world.try_get<MeshRendererComponent>(selected_entity); mr && assets != nullptr) {
+        ui.push_id("mr_drop_slots");
+        ui.label(std::format("网格资产: {}", mr->mesh_asset.empty() ? "(无)" : mr->mesh_asset), {0.62f, 0.72f, 0.84f, 1.0f});
+        if (ui.begin_drag_drop_target()) {
+            if (auto path = ui.accept_drag_drop_payload_string(kAssetDragDropPayload)) {
+                const auto ext = to_lower_ext(*path);
+                if (ext == ".gltf" || ext == ".glb") {
+                    if (auto mh = assets->load_gltf_mesh(*path)) {
+                        mr->mesh = *mh;
+                        mr->mesh_asset = *path;
+                        if (const auto* gm = assets->get_mesh(*mh); gm && gm->bounds.is_valid()) {
+                            world.emplace<BoundsComponent>(selected_entity, BoundsComponent{.local_bounds = gm->bounds});
+                        }
+                    }
+                }
+            }
+            ui.end_drag_drop_target();
+        }
+        ui.label(std::format("反照率贴图: {} [可拖入图片]", mr->texture_asset.empty() ? "(默认)" : mr->texture_asset),
+                 {0.62f, 0.72f, 0.84f, 1.0f});
+        if (ui.begin_drag_drop_target()) {
+            if (auto path = ui.accept_drag_drop_payload_string(kAssetDragDropPayload)) {
+                const auto ext = to_lower_ext(*path);
+                if (ext == ".png" || ext == ".tga" || ext == ".bmp") {
+                    if (auto th = assets->load_texture(*path)) {
+                        mr->texture = *th;
+                        mr->texture_asset = *path;
+                    }
+                }
+            }
+            ui.end_drag_drop_target();
+        }
+        ui.label(std::format("法线贴图: {} [可拖入图片]", mr->normal_texture_asset.empty() ? "(平坦)" : mr->normal_texture_asset),
+                 {0.62f, 0.72f, 0.84f, 1.0f});
+        if (ui.begin_drag_drop_target()) {
+            if (auto path = ui.accept_drag_drop_payload_string(kAssetDragDropPayload)) {
+                const auto ext = to_lower_ext(*path);
+                if (ext == ".png" || ext == ".tga" || ext == ".bmp") {
+                    if (auto th = assets->load_texture(*path)) {
+                        mr->normal_texture = *th;
+                        mr->normal_texture_asset = *path;
+                    }
+                }
+            }
+            ui.end_drag_drop_target();
+        }
+        ui.pop_id();
+    }
+
     draw_component_ui_if_present<PointLightComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<CameraComponent>(ui, world, selected_entity, registry);
+
     draw_component_ui_if_present<AudioSourceComponent>(ui, world, selected_entity, registry);
+    if (auto* as = world.try_get<AudioSourceComponent>(selected_entity)) {
+        ui.push_id("audio_source_controls");
+        if (ui.begin_drag_drop_target()) {
+            if (auto path = ui.accept_drag_drop_payload_string(kAssetDragDropPayload)) {
+                if (to_lower_ext(*path) == ".wav") {
+                    as->clip_asset = *path;
+                    as->clip = audio ? resolve_audio_clip(*audio, vfs, as->clip_asset) : audio::AudioClipHandle::invalid();
+                }
+            }
+            ui.end_drag_drop_target();
+        }
+        if (audio != nullptr && audio->is_initialized()) {
+            if (ui.button("▶ 试听音频")) {
+                if (!as->clip.is_valid() && !as->clip_asset.empty()) {
+                    as->clip = resolve_audio_clip(*audio, vfs, as->clip_asset);
+                }
+                if (as->clip.is_valid()) {
+                    math::Vec3 pos = math::Vec3::zero();
+                    if (const auto* tf = world.try_get<TransformComponent>(selected_entity)) {
+                        pos = tf->world_matrix.cols[3].xyz();
+                    }
+                    if (as->active_voice.is_valid()) {
+                        (void)audio->stop(as->active_voice);
+                    }
+                    as->active_voice = audio->play(as->clip, {
+                        .bus = as->bus,
+                        .volume = as->volume,
+                        .pitch = as->pitch,
+                        .looping = as->looping,
+                        .spatial = as->spatial,
+                        .position = pos,
+                        .min_distance = as->min_distance,
+                        .max_distance = as->max_distance,
+                    });
+                }
+            }
+            ui.same_line();
+            if (ui.button("■ 停止")) {
+                if (as->active_voice.is_valid()) {
+                    (void)audio->stop(as->active_voice);
+                    as->active_voice = audio::VoiceHandle::invalid();
+                } else {
+                    audio->stop_all();
+                }
+            }
+            ui.same_line();
+            if (ui.button("示例提示音")) {
+                as->clip_asset = "procedural:chime";
+                as->clip = resolve_audio_clip(*audio, vfs, as->clip_asset);
+            }
+        }
+        ui.pop_id();
+    }
+    draw_component_ui_if_present<AudioListenerComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<RigidBodyComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<VelocityComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<ParticleEmitterComponent>(ui, world, selected_entity, registry);
+
     draw_component_ui_if_present<ScriptComponent>(ui, world, selected_entity, registry);
+    if (auto* sc = world.try_get<ScriptComponent>(selected_entity)) {
+        ui.push_id("script_drop_zone");
+        ui.label("拖入 .lua 文件可快速绑定脚本", {0.56f, 0.66f, 0.78f, 1.0f});
+        if (ui.begin_drag_drop_target()) {
+            if (auto path = ui.accept_drag_drop_payload_string(kAssetDragDropPayload)) {
+                if (to_lower_ext(*path) == ".lua") {
+                    sc->script_path = *path;
+                    sc->loaded_hash = 0;
+                    sc->enabled = true;
+                }
+            }
+            ui.end_drag_drop_target();
+        }
+        ui.pop_id();
+    }
 
     // 添加 / 移除常用组件工具区
     ui.separator();
@@ -583,6 +717,27 @@ void ReflectInspector::draw_entity_inspector(
             }
         } else if (ui.button("- 移除 RigidBody", {-1.0f, 0.0f})) {
             world.remove<RigidBodyComponent>(selected_entity);
+        }
+
+        if (!world.has<AudioSourceComponent>(selected_entity)) {
+            if (ui.button("+ 添加音频源 (AudioSource)", {-1.0f, 0.0f})) {
+                world.emplace<AudioSourceComponent>(selected_entity, AudioSourceComponent{
+                    .clip_asset = "procedural:chime",
+                    .volume = 0.7f,
+                    .spatial = true,
+                    .play_on_start = false,
+                });
+            }
+        } else if (ui.button("- 移除 AudioSource", {-1.0f, 0.0f})) {
+            world.remove<AudioSourceComponent>(selected_entity);
+        }
+
+        if (!world.has<AudioListenerComponent>(selected_entity)) {
+            if (ui.button("+ 添加音频听者 (AudioListener)", {-1.0f, 0.0f})) {
+                world.emplace<AudioListenerComponent>(selected_entity, AudioListenerComponent{.primary = true});
+            }
+        } else if (ui.button("- 移除 AudioListener", {-1.0f, 0.0f})) {
+            world.remove<AudioListenerComponent>(selected_entity);
         }
 
         if (!world.has<VelocityComponent>(selected_entity)) {

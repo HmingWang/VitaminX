@@ -101,7 +101,11 @@ public:
         if (!tex) {
             return err(ErrorCode::NotFound, "无效的 TextureHandle");
         }
-        const usize expected = static_cast<usize>(tex->width) * static_cast<usize>(tex->height) * 4u;
+        const u32 bpp = format_bytes_per_pixel(tex->format);
+        if (bpp == 0) {
+            return err(ErrorCode::Unsupported, "当前 write_texture 不支持该纹理格式");
+        }
+        const usize expected = static_cast<usize>(tex->width) * static_cast<usize>(tex->height) * static_cast<usize>(bpp);
         if (rgba_pixels.size() != expected) {
             return err(ErrorCode::InvalidArgument,
                        std::format("write_texture 字节数不匹配：期望 {}，实际 {}", expected, rgba_pixels.size()));

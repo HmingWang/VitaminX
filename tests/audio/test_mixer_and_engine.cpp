@@ -113,6 +113,7 @@ const test::TestRegistrar kAudioEngineNullAndVfs{"audio", "engine_null_backend_v
     test::expect_ok(vfs.write_bytes("/audio/chime.wav", *wav_bytes));
 
     audio::AudioEngine engine;
+    test::expect_true(audio::has_miniaudio_backend());
     test::expect_ok(engine.initialize({
         .backend = audio::AudioBackend::Null,
         .sample_rate = 48000,

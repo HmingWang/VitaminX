@@ -6,6 +6,7 @@ import vx.math;
 import vx.io;
 import vx.ecs;
 import vx.physics;
+import vx.audio;
 
 namespace vx::engine {
 
@@ -38,66 +39,6 @@ Result<math::Color> json_to_color(const io::JsonValue& val) {
         static_cast<f32>(*b),
         static_cast<f32>(*a),
     };
-}
-
-MeshHandle resolve_mesh_asset(AssetManager& assets, std::string_view key, math::Aabb& out_bounds) {
-    if (key.empty()) {
-        return MeshHandle::invalid();
-    }
-    Result<MeshHandle> res = err(ErrorCode::NotFound, "未知网格资产标识");
-    if (key == "primitive:cube") {
-        auto data = make_cube(1.0f);
-        out_bounds = data.bounds;
-        res = assets.get_or_create_mesh("primitive:cube", data);
-    } else if (key == "primitive:sphere") {
-        auto data = make_uv_sphere(0.5f, 24, 16);
-        out_bounds = data.bounds;
-        res = assets.get_or_create_mesh("primitive:sphere", data);
-    } else if (key == "primitive:pyramid") {
-        auto data = make_pyramid(1.0f, 1.2f);
-        out_bounds = data.bounds;
-        res = assets.get_or_create_mesh("primitive:pyramid", data);
-    } else if (key == "primitive:quad") {
-        auto data = make_quad(1.0f, 1.0f);
-        out_bounds = data.bounds;
-        res = assets.get_or_create_mesh("primitive:quad", data);
-    } else if (key.starts_with('/')) {
-        res = assets.load_gltf_mesh(key);
-        if (res) {
-            if (const auto* gm = assets.get_mesh(*res)) {
-                out_bounds = gm->bounds;
-            }
-        }
-    }
-    if (!res) {
-        return MeshHandle::invalid();
-    }
-    if (const auto* gm = assets.get_mesh(*res); gm && gm->bounds.is_valid()) {
-        out_bounds = gm->bounds;
-    }
-    return *res;
-}
-
-TextureAssetHandle resolve_texture_asset(AssetManager& assets, std::string_view key) {
-    if (key.empty()) {
-        return TextureAssetHandle::invalid();
-    }
-    if (key == "procedural:checker") {
-        const auto img = make_checkerboard_image(
-            128, 128, 16,
-            {0.26f, 0.30f, 0.36f, 1.0f},
-            {0.16f, 0.19f, 0.24f, 1.0f});
-        if (auto res = assets.get_or_create_texture("procedural:checker", img.width, img.height, img.as_bytes())) {
-            return *res;
-        }
-        return TextureAssetHandle::invalid();
-    }
-    if (key.starts_with('/')) {
-        if (auto res = assets.load_texture(key)) {
-            return *res;
-        }
-    }
-    return TextureAssetHandle::invalid();
 }
 
 io::JsonValue vec3_to_json(math::Vec3 v) {
@@ -151,7 +92,660 @@ Result<math::Quat> json_to_quat(const io::JsonValue& val) {
     };
 }
 
+MeshHandle resolve_mesh_asset(AssetManager& assets, std::string_view key, math::Aabb& out_bounds) {
+    if (key.empty()) {
+        return MeshHandle::invalid();
+    }
+    Result<MeshHandle> res = err(ErrorCode::NotFound, "未知网格资产标识");
+    if (key == "primitive:cube") {
+        auto data = make_cube(1.0f);
+        out_bounds = data.bounds;
+        res = assets.get_or_create_mesh("primitive:cube", data);
+    } else if (key == "primitive:sphere") {
+        auto data = make_uv_sphere(0.5f, 24, 16);
+        out_bounds = data.bounds;
+        res = assets.get_or_create_mesh("primitive:sphere", data);
+    } else if (key == "primitive:pyramid") {
+        auto data = make_pyramid(1.0f, 1.2f);
+        out_bounds = data.bounds;
+        res = assets.get_or_create_mesh("primitive:pyramid", data);
+    } else if (key == "primitive:quad") {
+        auto data = make_quad(1.0f, 1.0f);
+        out_bounds = data.bounds;
+        res = assets.get_or_create_mesh("primitive:quad", data);
+    } else if (key.starts_with('/')) {
+        res = assets.load_gltf_mesh(key);
+        if (res) {
+            if (const auto* gm = assets.get_mesh(*res)) {
+                out_bounds = gm->bounds;
+            }
+        }
+    }
+    if (!res) {
+        return MeshHandle::invalid();
+    }
+    if (const auto* gm = assets.get_mesh(*res); gm && gm->bounds.is_valid()) {
+        out_bounds = gm->bounds;
+    }
+    return *res;
+}
+
+TextureAssetHandle resolve_texture_asset(AssetManager& assets, std::string_view key, bool is_normal_map = false) {
+    if (key.empty()) {
+        return TextureAssetHandle::invalid();
+    }
+    if (key == "procedural:checker") {
+        const auto img = make_checkerboard_image(
+            128, 128, 16,
+            {0.28f, 0.32f, 0.38f, 1.0f},
+            {0.16f, 0.19f, 0.24f, 1.0f});
+        if (auto res = assets.get_or_create_texture("procedural:checker", img.width, img.height, img.as_bytes())) {
+            return *res;
+        }
+        return TextureAssetHandle::invalid();
+    }
+    if (key == "procedural:bevel_normal") {
+        const auto img = make_bevel_normal_image(128, 128, 16, 2.2f);
+        if (auto res = assets.get_or_create_texture(
+                "procedural:bevel_normal", img.width, img.height, img.as_bytes(), rhi::Format::R8G8B8A8_Unorm)) {
+            return *res;
+        }
+        return TextureAssetHandle::invalid();
+    }
+    if (key.starts_with('/')) {
+        if (is_normal_map) {
+            if (auto existing = assets.find_texture(key); existing.is_valid()) {
+                return existing;
+            }
+        }
+        if (auto res = assets.load_texture(key)) {
+            return *res;
+        }
+    }
+    return TextureAssetHandle::invalid();
+}
+
+io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs::Entity> ordered) {
+    io::JsonValue entities_arr = io::JsonValue::array();
+    std::unordered_map<u64, i64> entity_to_idx;
+    entity_to_idx.reserve(ordered.size());
+    for (usize i = 0; i < ordered.size(); ++i) {
+        entity_to_idx.emplace(ordered[i].raw(), static_cast<i64>(i));
+    }
+
+    for (ecs::Entity e : ordered) {
+        io::JsonValue item = io::JsonValue::object();
+
+        if (const auto* name = world.try_get<NameComponent>(e)) {
+            item.set("name", name->name);
+        }
+
+        if (const auto* tf = world.try_get<TransformComponent>(e)) {
+            io::JsonValue tf_obj = io::JsonValue::object();
+            tf_obj.set("position", vec3_to_json(tf->local.position));
+            tf_obj.set("rotation", quat_to_json(tf->local.rotation));
+            tf_obj.set("scale", vec3_to_json(tf->local.scale));
+            item.set("transform", std::move(tf_obj));
+        }
+
+        i64 parent_index = -1;
+        if (const auto* h = world.try_get<HierarchyComponent>(e); h && h->parent.is_valid()) {
+            if (auto it = entity_to_idx.find(h->parent.raw()); it != entity_to_idx.end()) {
+                parent_index = it->second;
+            }
+        }
+        item.set("parent", parent_index);
+
+        if (const auto* cam = world.try_get<CameraComponent>(e)) {
+            io::JsonValue cam_obj = io::JsonValue::object();
+            cam_obj.set("projection", static_cast<i64>(cam->projection));
+            cam_obj.set("fov_y_deg", static_cast<f64>(cam->fov_y_deg));
+            cam_obj.set("ortho_size", static_cast<f64>(cam->ortho_size));
+            cam_obj.set("near_plane", static_cast<f64>(cam->near_plane));
+            cam_obj.set("far_plane", static_cast<f64>(cam->far_plane));
+            cam_obj.set("flip_y_for_vulkan", cam->flip_y_for_vulkan);
+            cam_obj.set("primary", cam->primary);
+            item.set("camera", std::move(cam_obj));
+        }
+
+        if (const auto* vel = world.try_get<VelocityComponent>(e)) {
+            io::JsonValue vel_obj = io::JsonValue::object();
+            vel_obj.set("linear", vec3_to_json(vel->linear));
+            vel_obj.set("angular_euler", vec3_to_json(vel->angular_euler));
+            item.set("velocity", std::move(vel_obj));
+        }
+
+        if (const auto* mr = world.try_get<MeshRendererComponent>(e)) {
+            io::JsonValue mr_obj = io::JsonValue::object();
+            mr_obj.set("mesh_asset", mr->mesh_asset);
+            mr_obj.set("texture_asset", mr->texture_asset);
+            mr_obj.set("normal_texture_asset", mr->normal_texture_asset);
+            mr_obj.set("normal_scale", static_cast<f64>(mr->normal_scale));
+            mr_obj.set("tint", color_to_json(mr->tint));
+            mr_obj.set("visible", mr->visible);
+            io::JsonValue mat_obj = io::JsonValue::object();
+            mat_obj.set("base_color", color_to_json(mr->material.base_color));
+            mat_obj.set("metallic", static_cast<f64>(mr->material.metallic));
+            mat_obj.set("roughness", static_cast<f64>(mr->material.roughness));
+            mat_obj.set("ao", static_cast<f64>(mr->material.ao));
+            mat_obj.set("emissive_strength", static_cast<f64>(mr->material.emissive_strength));
+            mr_obj.set("material", std::move(mat_obj));
+            item.set("mesh_renderer", std::move(mr_obj));
+        }
+
+        if (const auto* pl = world.try_get<PointLightComponent>(e)) {
+            io::JsonValue pl_obj = io::JsonValue::object();
+            pl_obj.set("color", color_to_json(pl->color));
+            pl_obj.set("intensity", static_cast<f64>(pl->intensity));
+            pl_obj.set("range", static_cast<f64>(pl->range));
+            pl_obj.set("enabled", pl->enabled);
+            item.set("point_light", std::move(pl_obj));
+        }
+
+        if (const auto* rb = world.try_get<RigidBodyComponent>(e)) {
+            io::JsonValue rb_obj = io::JsonValue::object();
+            rb_obj.set("body_type", static_cast<i64>(rb->body_type));
+            rb_obj.set("shape_type", static_cast<i64>(rb->shape.type));
+            rb_obj.set("center_offset", vec3_to_json(rb->shape.center_offset));
+            rb_obj.set("half_extents", vec3_to_json(rb->shape.half_extents));
+            rb_obj.set("radius", static_cast<f64>(rb->shape.radius));
+            rb_obj.set("half_height", static_cast<f64>(rb->shape.half_height));
+            rb_obj.set("mass", static_cast<f64>(rb->mass));
+            rb_obj.set("linear_damping", static_cast<f64>(rb->linear_damping));
+            rb_obj.set("gravity_scale", static_cast<f64>(rb->gravity_scale));
+            rb_obj.set("is_trigger", rb->is_trigger);
+            rb_obj.set("friction", static_cast<f64>(rb->material.friction));
+            rb_obj.set("restitution", static_cast<f64>(rb->material.restitution));
+            item.set("rigid_body", std::move(rb_obj));
+        }
+
+        if (const auto* as = world.try_get<AudioSourceComponent>(e)) {
+            io::JsonValue as_obj = io::JsonValue::object();
+            as_obj.set("clip_asset", as->clip_asset);
+            as_obj.set("bus", static_cast<i64>(as->bus));
+            as_obj.set("volume", static_cast<f64>(as->volume));
+            as_obj.set("pitch", static_cast<f64>(as->pitch));
+            as_obj.set("looping", as->looping);
+            as_obj.set("spatial", as->spatial);
+            as_obj.set("play_on_start", as->play_on_start);
+            as_obj.set("min_distance", static_cast<f64>(as->min_distance));
+            as_obj.set("max_distance", static_cast<f64>(as->max_distance));
+            item.set("audio_source", std::move(as_obj));
+        }
+
+        if (const auto* al = world.try_get<AudioListenerComponent>(e)) {
+            io::JsonValue al_obj = io::JsonValue::object();
+            al_obj.set("primary", al->primary);
+            item.set("audio_listener", std::move(al_obj));
+        }
+
+        if (const auto* pe = world.try_get<ParticleEmitterComponent>(e)) {
+            io::JsonValue pe_obj = io::JsonValue::object();
+            pe_obj.set("enabled", pe->enabled);
+            pe_obj.set("emit_rate", static_cast<f64>(pe->emit_rate));
+            pe_obj.set("lifetime_min", static_cast<f64>(pe->lifetime_min));
+            pe_obj.set("lifetime_max", static_cast<f64>(pe->lifetime_max));
+            pe_obj.set("base_velocity", vec3_to_json(pe->base_velocity));
+            pe_obj.set("spread", static_cast<f64>(pe->spread));
+            pe_obj.set("gravity", vec3_to_json(pe->gravity));
+            pe_obj.set("start_size", static_cast<f64>(pe->start_size));
+            pe_obj.set("end_size", static_cast<f64>(pe->end_size));
+            pe_obj.set("start_color", color_to_json(pe->start_color));
+            pe_obj.set("end_color", color_to_json(pe->end_color));
+            pe_obj.set("max_particles", static_cast<i64>(pe->max_particles));
+            item.set("particle_emitter", std::move(pe_obj));
+        }
+
+        if (const auto* anim = world.try_get<AnimatorComponent>(e)) {
+            io::JsonValue an_obj = io::JsonValue::object();
+            an_obj.set("asset_path", anim->asset_path);
+            an_obj.set("clip_index", static_cast<i64>(anim->clip_index));
+            an_obj.set("speed", static_cast<f64>(anim->speed));
+            an_obj.set("playing", anim->playing);
+            an_obj.set("looping", anim->looping);
+            an_obj.set("tint", color_to_json(anim->tint));
+            an_obj.set("metallic", static_cast<f64>(anim->metallic));
+            an_obj.set("roughness", static_cast<f64>(anim->roughness));
+            an_obj.set("emissive_strength", static_cast<f64>(anim->emissive_strength));
+            item.set("animator", std::move(an_obj));
+        }
+
+        if (const auto* sc = world.try_get<ScriptComponent>(e)) {
+            io::JsonValue sc_obj = io::JsonValue::object();
+            sc_obj.set("script_path", sc->script_path);
+            sc_obj.set("enabled", sc->enabled);
+            item.set("script", std::move(sc_obj));
+        }
+
+        if (const auto* bc = world.try_get<BoundsComponent>(e); bc && bc->local_bounds.is_valid()) {
+            io::JsonValue bc_obj = io::JsonValue::object();
+            bc_obj.set("min", vec3_to_json(bc->local_bounds.min));
+            bc_obj.set("max", vec3_to_json(bc->local_bounds.max));
+            item.set("bounds", std::move(bc_obj));
+        }
+
+        entities_arr.push(std::move(item));
+    }
+
+    return entities_arr;
+}
+
+Result<std::vector<ecs::Entity>> deserialize_entity_list(
+    Scene& scene,
+    const io::JsonValue& root,
+    AssetManager* assets,
+    audio::AudioEngine* audio,
+    const io::VirtualFileSystem* vfs) {
+    const auto* entities_val = root.find("entities");
+    if (!entities_val || !entities_val->is_array()) {
+        return err(ErrorCode::InvalidArgument, "场景/预制体 JSON 缺少 entities 数组");
+    }
+    const auto& entities_arr = *entities_val->as_array();
+
+    auto& world = scene.world();
+    std::vector<ecs::Entity> created;
+    std::vector<i64> parent_indices;
+    created.reserve(entities_arr.size());
+    parent_indices.reserve(entities_arr.size());
+
+    for (const auto& item : entities_arr) {
+        if (!item.is_object()) {
+            return err(ErrorCode::InvalidArgument, "场景/预制体 JSON 实体项必须是对象");
+        }
+        std::string name;
+        if (const auto* name_val = item.find("name")) {
+            if (auto s = name_val->as_string()) {
+                name = std::string{*s};
+            }
+        }
+        math::Transform local = math::Transform::identity();
+        if (const auto* tf_val = item.find("transform"); tf_val && tf_val->is_object()) {
+            if (const auto* p = tf_val->find("position")) {
+                auto v = json_to_vec3(*p);
+                if (!v) return std::unexpected(v.error());
+                local.position = *v;
+            }
+            if (const auto* r = tf_val->find("rotation")) {
+                auto q = json_to_quat(*r);
+                if (!q) return std::unexpected(q.error());
+                local.rotation = *q;
+            }
+            if (const auto* s = tf_val->find("scale")) {
+                auto v = json_to_vec3(*s);
+                if (!v) return std::unexpected(v.error());
+                local.scale = *v;
+            }
+        }
+
+        const ecs::Entity e = scene.spawn(std::move(name), local).entity();
+
+        if (const auto* cam_val = item.find("camera"); cam_val && cam_val->is_object()) {
+            CameraComponent cam{};
+            if (const auto* proj = cam_val->find("projection")) {
+                if (auto v = proj->as_i64()) cam.projection = static_cast<ProjectionType>(*v);
+            }
+            if (const auto* fov = cam_val->find("fov_y_deg")) {
+                if (auto v = fov->as_f64()) cam.fov_y_deg = static_cast<f32>(*v);
+            }
+            if (const auto* os = cam_val->find("ortho_size")) {
+                if (auto v = os->as_f64()) cam.ortho_size = static_cast<f32>(*v);
+            }
+            if (const auto* np = cam_val->find("near_plane")) {
+                if (auto v = np->as_f64()) cam.near_plane = static_cast<f32>(*v);
+            }
+            if (const auto* fp = cam_val->find("far_plane")) {
+                if (auto v = fp->as_f64()) cam.far_plane = static_cast<f32>(*v);
+            }
+            if (const auto* fy = cam_val->find("flip_y_for_vulkan")) {
+                if (auto v = fy->as_bool()) cam.flip_y_for_vulkan = *v;
+            }
+            if (const auto* pr = cam_val->find("primary")) {
+                if (auto v = pr->as_bool()) cam.primary = *v;
+            }
+            world.emplace<CameraComponent>(e, cam);
+        }
+
+        if (const auto* vel_val = item.find("velocity"); vel_val && vel_val->is_object()) {
+            VelocityComponent vel{};
+            if (const auto* l = vel_val->find("linear")) {
+                auto v = json_to_vec3(*l);
+                if (!v) return std::unexpected(v.error());
+                vel.linear = *v;
+            }
+            if (const auto* a = vel_val->find("angular_euler")) {
+                auto v = json_to_vec3(*a);
+                if (!v) return std::unexpected(v.error());
+                vel.angular_euler = *v;
+            }
+            world.emplace<VelocityComponent>(e, vel);
+        }
+
+        if (const auto* mr_val = item.find("mesh_renderer"); mr_val && mr_val->is_object()) {
+            MeshRendererComponent mr{};
+            if (const auto* ma = mr_val->find("mesh_asset")) {
+                if (auto s = ma->as_string()) mr.mesh_asset = std::string{*s};
+            }
+            if (const auto* ta = mr_val->find("texture_asset")) {
+                if (auto s = ta->as_string()) mr.texture_asset = std::string{*s};
+            }
+            if (const auto* na = mr_val->find("normal_texture_asset")) {
+                if (auto s = na->as_string()) mr.normal_texture_asset = std::string{*s};
+            }
+            if (const auto* ns = mr_val->find("normal_scale")) {
+                if (auto v = ns->as_f64()) mr.normal_scale = static_cast<f32>(*v);
+            }
+            if (const auto* tint = mr_val->find("tint")) {
+                auto c = json_to_color(*tint);
+                if (!c) return std::unexpected(c.error());
+                mr.tint = *c;
+            }
+            if (const auto* vis = mr_val->find("visible")) {
+                if (auto b = vis->as_bool()) mr.visible = *b;
+            }
+            if (const auto* mat = mr_val->find("material"); mat && mat->is_object()) {
+                if (const auto* bc = mat->find("base_color")) {
+                    auto c = json_to_color(*bc);
+                    if (!c) return std::unexpected(c.error());
+                    mr.material.base_color = *c;
+                }
+                if (const auto* m = mat->find("metallic")) {
+                    if (auto v = m->as_f64()) mr.material.metallic = static_cast<f32>(*v);
+                }
+                if (const auto* r = mat->find("roughness")) {
+                    if (auto v = r->as_f64()) mr.material.roughness = static_cast<f32>(*v);
+                }
+                if (const auto* ao = mat->find("ao")) {
+                    if (auto v = ao->as_f64()) mr.material.ao = static_cast<f32>(*v);
+                }
+                if (const auto* em = mat->find("emissive_strength")) {
+                    if (auto v = em->as_f64()) mr.material.emissive_strength = static_cast<f32>(*v);
+                }
+            }
+            if (assets != nullptr) {
+                math::Aabb bounds = math::Aabb::empty();
+                mr.mesh = resolve_mesh_asset(*assets, mr.mesh_asset, bounds);
+                mr.texture = resolve_texture_asset(*assets, mr.texture_asset, false);
+                mr.normal_texture = resolve_texture_asset(*assets, mr.normal_texture_asset, true);
+                if (bounds.is_valid()) {
+                    world.emplace<BoundsComponent>(e, BoundsComponent{.local_bounds = bounds});
+                }
+            }
+            world.emplace<MeshRendererComponent>(e, std::move(mr));
+        }
+
+        if (const auto* pl_val = item.find("point_light"); pl_val && pl_val->is_object()) {
+            PointLightComponent pl{};
+            if (const auto* c = pl_val->find("color")) {
+                auto col = json_to_color(*c);
+                if (!col) return std::unexpected(col.error());
+                pl.color = *col;
+            }
+            if (const auto* in = pl_val->find("intensity")) {
+                if (auto v = in->as_f64()) pl.intensity = static_cast<f32>(*v);
+            }
+            if (const auto* rg = pl_val->find("range")) {
+                if (auto v = rg->as_f64()) pl.range = static_cast<f32>(*v);
+            }
+            if (const auto* en = pl_val->find("enabled")) {
+                if (auto b = en->as_bool()) pl.enabled = *b;
+            }
+            world.emplace<PointLightComponent>(e, pl);
+        }
+
+        if (const auto* rb_val = item.find("rigid_body"); rb_val && rb_val->is_object()) {
+            RigidBodyComponent rb{};
+            if (const auto* bt = rb_val->find("body_type")) {
+                if (auto v = bt->as_i64()) rb.body_type = static_cast<physics::BodyType>(*v);
+            }
+            if (const auto* st = rb_val->find("shape_type")) {
+                if (auto v = st->as_i64()) rb.shape.type = static_cast<physics::ShapeType>(*v);
+            }
+            if (const auto* co = rb_val->find("center_offset")) {
+                auto v = json_to_vec3(*co);
+                if (!v) return std::unexpected(v.error());
+                rb.shape.center_offset = *v;
+            }
+            if (const auto* he = rb_val->find("half_extents")) {
+                auto v = json_to_vec3(*he);
+                if (!v) return std::unexpected(v.error());
+                rb.shape.half_extents = *v;
+            }
+            if (const auto* r = rb_val->find("radius")) {
+                if (auto v = r->as_f64()) rb.shape.radius = static_cast<f32>(*v);
+            }
+            if (const auto* hh = rb_val->find("half_height")) {
+                if (auto v = hh->as_f64()) rb.shape.half_height = static_cast<f32>(*v);
+            }
+            if (const auto* m = rb_val->find("mass")) {
+                if (auto v = m->as_f64()) rb.mass = static_cast<f32>(*v);
+            }
+            if (const auto* ld = rb_val->find("linear_damping")) {
+                if (auto v = ld->as_f64()) rb.linear_damping = static_cast<f32>(*v);
+            }
+            if (const auto* gs = rb_val->find("gravity_scale")) {
+                if (auto v = gs->as_f64()) rb.gravity_scale = static_cast<f32>(*v);
+            }
+            if (const auto* tr = rb_val->find("is_trigger")) {
+                if (auto b = tr->as_bool()) rb.is_trigger = *b;
+            }
+            if (const auto* fr = rb_val->find("friction")) {
+                if (auto v = fr->as_f64()) rb.material.friction = static_cast<f32>(*v);
+            }
+            if (const auto* rs = rb_val->find("restitution")) {
+                if (auto v = rs->as_f64()) rb.material.restitution = static_cast<f32>(*v);
+            }
+            world.emplace<RigidBodyComponent>(e, rb);
+        }
+
+        if (const auto* as_val = item.find("audio_source"); as_val && as_val->is_object()) {
+            AudioSourceComponent as{};
+            if (const auto* ca = as_val->find("clip_asset")) {
+                if (auto s = ca->as_string()) as.clip_asset = std::string{*s};
+            }
+            if (const auto* b = as_val->find("bus")) {
+                if (auto v = b->as_i64()) as.bus = static_cast<audio::AudioBus>(*v);
+            }
+            if (const auto* vol = as_val->find("volume")) {
+                if (auto v = vol->as_f64()) as.volume = static_cast<f32>(*v);
+            }
+            if (const auto* pit = as_val->find("pitch")) {
+                if (auto v = pit->as_f64()) as.pitch = static_cast<f32>(*v);
+            }
+            if (const auto* lp = as_val->find("looping")) {
+                if (auto b = lp->as_bool()) as.looping = *b;
+            }
+            if (const auto* sp = as_val->find("spatial")) {
+                if (auto b = sp->as_bool()) as.spatial = *b;
+            }
+            if (const auto* pos = as_val->find("play_on_start")) {
+                if (auto b = pos->as_bool()) as.play_on_start = *b;
+            }
+            if (const auto* md = as_val->find("min_distance")) {
+                if (auto v = md->as_f64()) as.min_distance = static_cast<f32>(*v);
+            }
+            if (const auto* xd = as_val->find("max_distance")) {
+                if (auto v = xd->as_f64()) as.max_distance = static_cast<f32>(*v);
+            }
+            if (audio != nullptr && !as.clip_asset.empty()) {
+                as.clip = resolve_audio_clip(*audio, vfs, as.clip_asset);
+            }
+            world.emplace<AudioSourceComponent>(e, std::move(as));
+        }
+
+        if (const auto* al_val = item.find("audio_listener"); al_val && al_val->is_object()) {
+            AudioListenerComponent al{};
+            if (const auto* pr = al_val->find("primary")) {
+                if (auto b = pr->as_bool()) al.primary = *b;
+            }
+            world.emplace<AudioListenerComponent>(e, al);
+        }
+
+        if (const auto* pe_val = item.find("particle_emitter"); pe_val && pe_val->is_object()) {
+            ParticleEmitterComponent pe{};
+            if (const auto* en = pe_val->find("enabled")) {
+                if (auto b = en->as_bool()) pe.enabled = *b;
+            }
+            if (const auto* er = pe_val->find("emit_rate")) {
+                if (auto v = er->as_f64()) pe.emit_rate = static_cast<f32>(*v);
+            }
+            if (const auto* lmin = pe_val->find("lifetime_min")) {
+                if (auto v = lmin->as_f64()) pe.lifetime_min = static_cast<f32>(*v);
+            }
+            if (const auto* lmax = pe_val->find("lifetime_max")) {
+                if (auto v = lmax->as_f64()) pe.lifetime_max = static_cast<f32>(*v);
+            }
+            if (const auto* bv = pe_val->find("base_velocity")) {
+                auto v = json_to_vec3(*bv);
+                if (!v) return std::unexpected(v.error());
+                pe.base_velocity = *v;
+            }
+            if (const auto* sp = pe_val->find("spread")) {
+                if (auto v = sp->as_f64()) pe.spread = static_cast<f32>(*v);
+            }
+            if (const auto* gv = pe_val->find("gravity")) {
+                auto v = json_to_vec3(*gv);
+                if (!v) return std::unexpected(v.error());
+                pe.gravity = *v;
+            }
+            if (const auto* ss = pe_val->find("start_size")) {
+                if (auto v = ss->as_f64()) pe.start_size = static_cast<f32>(*v);
+            }
+            if (const auto* es = pe_val->find("end_size")) {
+                if (auto v = es->as_f64()) pe.end_size = static_cast<f32>(*v);
+            }
+            if (const auto* sc = pe_val->find("start_color")) {
+                auto c = json_to_color(*sc);
+                if (!c) return std::unexpected(c.error());
+                pe.start_color = *c;
+            }
+            if (const auto* ec = pe_val->find("end_color")) {
+                auto c = json_to_color(*ec);
+                if (!c) return std::unexpected(c.error());
+                pe.end_color = *c;
+            }
+            if (const auto* mp = pe_val->find("max_particles")) {
+                if (auto v = mp->as_i64(); v && *v > 0) pe.max_particles = static_cast<u32>(*v);
+            }
+            world.emplace<ParticleEmitterComponent>(e, std::move(pe));
+        }
+
+        if (const auto* an_val = item.find("animator"); an_val && an_val->is_object()) {
+            AnimatorComponent anim{};
+            if (const auto* ap = an_val->find("asset_path")) {
+                if (auto s = ap->as_string()) anim.asset_path = std::string{*s};
+            }
+            if (const auto* ci = an_val->find("clip_index")) {
+                if (auto v = ci->as_i64(); v && *v >= 0) anim.clip_index = static_cast<usize>(*v);
+            }
+            if (const auto* sp = an_val->find("speed")) {
+                if (auto v = sp->as_f64()) anim.speed = static_cast<f32>(*v);
+            }
+            if (const auto* pl = an_val->find("playing")) {
+                if (auto b = pl->as_bool()) anim.playing = *b;
+            }
+            if (const auto* lp = an_val->find("looping")) {
+                if (auto b = lp->as_bool()) anim.looping = *b;
+            }
+            if (const auto* tint = an_val->find("tint")) {
+                auto c = json_to_color(*tint);
+                if (!c) return std::unexpected(c.error());
+                anim.tint = *c;
+            }
+            if (const auto* m = an_val->find("metallic")) {
+                if (auto v = m->as_f64()) anim.metallic = static_cast<f32>(*v);
+            }
+            if (const auto* r = an_val->find("roughness")) {
+                if (auto v = r->as_f64()) anim.roughness = static_cast<f32>(*v);
+            }
+            if (const auto* em = an_val->find("emissive_strength")) {
+                if (auto v = em->as_f64()) anim.emissive_strength = static_cast<f32>(*v);
+            }
+            if (anim.asset_path == "procedural:demo_beacon") {
+                anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_beacon());
+            } else if (anim.asset_path.starts_with('/') && vfs != nullptr) {
+                if (auto loaded = load_gltf_skinned_asset(*vfs, anim.asset_path)) {
+                    anim.asset = std::make_shared<SkeletonAsset>(std::move(*loaded));
+                }
+            }
+            if (anim.asset && anim.asset->bounds.is_valid() && !world.has<BoundsComponent>(e)) {
+                world.emplace<BoundsComponent>(e, BoundsComponent{.local_bounds = anim.asset->bounds});
+            }
+            world.emplace<AnimatorComponent>(e, std::move(anim));
+        }
+
+        if (const auto* sc_val = item.find("script"); sc_val && sc_val->is_object()) {
+            ScriptComponent sc{};
+            if (const auto* sp = sc_val->find("script_path")) {
+                if (auto s = sp->as_string()) sc.script_path = std::string{*s};
+            }
+            if (const auto* en = sc_val->find("enabled")) {
+                if (auto b = en->as_bool()) sc.enabled = *b;
+            }
+            world.emplace<ScriptComponent>(e, std::move(sc));
+        }
+
+        if (const auto* bc_val = item.find("bounds"); bc_val && bc_val->is_object() && !world.has<BoundsComponent>(e)) {
+            const auto* min_v = bc_val->find("min");
+            const auto* max_v = bc_val->find("max");
+            if (min_v && max_v) {
+                auto bmin = json_to_vec3(*min_v);
+                auto bmax = json_to_vec3(*max_v);
+                if (bmin && bmax) {
+                    world.emplace<BoundsComponent>(e, BoundsComponent{.local_bounds = math::Aabb{*bmin, *bmax}});
+                }
+            }
+        }
+
+        i64 parent_idx = -1;
+        if (const auto* p_val = item.find("parent")) {
+            if (auto v = p_val->as_i64()) {
+                parent_idx = *v;
+            }
+        }
+        created.push_back(e);
+        parent_indices.push_back(parent_idx);
+    }
+
+    for (usize i = 0; i < created.size(); ++i) {
+        const i64 p = parent_indices[i];
+        if (p >= 0 && static_cast<usize>(p) < created.size()) {
+            if (auto st = scene.set_parent(created[i], created[static_cast<usize>(p)]); !st) {
+                return std::unexpected(st.error());
+            }
+        }
+    }
+
+    return created;
+}
+
 } // namespace
+
+audio::AudioClipHandle resolve_audio_clip(
+    audio::AudioEngine& audio,
+    const io::VirtualFileSystem* vfs,
+    std::string_view clip_asset) {
+    if (clip_asset.empty() || !audio.is_initialized()) {
+        return audio::AudioClipHandle::invalid();
+    }
+    if (auto existing = audio.find_clip(clip_asset); existing.is_valid()) {
+        return existing;
+    }
+    if (clip_asset == "procedural:chime") {
+        return audio.register_clip("procedural:chime", audio::make_sine_wave(587.33f, 0.35f, 48000, 0.35f));
+    }
+    if (clip_asset == "procedural:impact") {
+        return audio.register_clip("procedural:impact", audio::make_impact_sfx(0.20f, 48000, 150.0f));
+    }
+    if (clip_asset == "procedural:sine") {
+        return audio.register_clip("procedural:sine", audio::make_sine_wave(440.0f, 0.30f, 48000, 0.30f));
+    }
+    if (clip_asset.starts_with('/') && vfs != nullptr) {
+        if (auto res = audio.load_wav(*vfs, clip_asset)) {
+            return *res;
+        }
+    }
+    return audio::AudioClipHandle::invalid();
+}
 
 EntityBuilder& EntityBuilder::with_transform(const math::Transform& local) {
     auto& tf = scene_->world().emplace<TransformComponent>(entity_);
@@ -258,8 +852,6 @@ Status Scene::set_parent(ecs::Entity child, ecs::Entity parent) {
 
     detach_parent(child);
 
-    // 先确保两个实体都已拥有 HierarchyComponent，再重新获取引用，
-    // 防止第二次 emplace 触发底层 vector 扩容导致首个引用悬空
     if (!world_.has<HierarchyComponent>(child)) {
         world_.emplace<HierarchyComponent>(child);
     }
@@ -319,7 +911,6 @@ bool Scene::destroy_recursive(ecs::Entity entity) {
 
     std::vector<ecs::Entity> to_destroy;
     collect_subtree(entity, to_destroy);
-    // 逆序销毁保证先清理叶子子节点
     for (auto it = to_destroy.rbegin(); it != to_destroy.rend(); ++it) {
         (void)world_.destroy(*it);
     }
@@ -327,10 +918,9 @@ bool Scene::destroy_recursive(ecs::Entity entity) {
 }
 
 ecs::Entity Scene::find_by_name(std::string_view name) const {
-    ecs::Entity found = ecs::Entity::invalid();
     const auto* name_pool = world_.find_pool<NameComponent>();
     if (!name_pool) {
-        return found;
+        return ecs::Entity::invalid();
     }
     const auto indices = name_pool->dense_indices();
     const auto values = name_pool->values();
@@ -342,7 +932,7 @@ ecs::Entity Scene::find_by_name(std::string_view name) const {
             }
         }
     }
-    return found;
+    return ecs::Entity::invalid();
 }
 
 std::optional<ecs::Entity> Scene::find_primary_camera() const {
@@ -417,335 +1007,81 @@ void Scene::update_transforms() {
 
 io::JsonValue Scene::to_json() const {
     io::JsonValue root = io::JsonValue::object();
-    io::JsonValue entities_arr = io::JsonValue::array();
-
     std::vector<ecs::Entity> ordered;
-    std::unordered_map<u64, i64> entity_to_idx;
-
-    const auto* tf_pool = world_.find_pool<TransformComponent>();
-    if (tf_pool) {
+    if (const auto* tf_pool = world_.find_pool<TransformComponent>()) {
         const auto indices = tf_pool->dense_indices();
         ordered.reserve(indices.size());
         for (u32 idx : indices) {
             const ecs::Entity e = world_.entity_from_index(idx);
-            if (!e.is_valid()) {
-                continue;
-            }
-            entity_to_idx.emplace(e.raw(), static_cast<i64>(ordered.size()));
-            ordered.push_back(e);
-        }
-    }
-
-    for (ecs::Entity e : ordered) {
-        io::JsonValue item = io::JsonValue::object();
-
-        if (const auto* name = world_.try_get<NameComponent>(e)) {
-            item.set("name", name->name);
-        }
-
-        if (const auto* tf = world_.try_get<TransformComponent>(e)) {
-            io::JsonValue tf_obj = io::JsonValue::object();
-            tf_obj.set("position", vec3_to_json(tf->local.position));
-            tf_obj.set("rotation", quat_to_json(tf->local.rotation));
-            tf_obj.set("scale", vec3_to_json(tf->local.scale));
-            item.set("transform", std::move(tf_obj));
-        }
-
-        i64 parent_index = -1;
-        if (const auto* h = world_.try_get<HierarchyComponent>(e); h && h->parent.is_valid()) {
-            if (auto it = entity_to_idx.find(h->parent.raw()); it != entity_to_idx.end()) {
-                parent_index = it->second;
+            if (e.is_valid()) {
+                ordered.push_back(e);
             }
         }
-        item.set("parent", parent_index);
-
-        if (const auto* cam = world_.try_get<CameraComponent>(e)) {
-            io::JsonValue cam_obj = io::JsonValue::object();
-            cam_obj.set("projection", static_cast<i64>(cam->projection));
-            cam_obj.set("fov_y_deg", static_cast<f64>(cam->fov_y_deg));
-            cam_obj.set("ortho_size", static_cast<f64>(cam->ortho_size));
-            cam_obj.set("near_plane", static_cast<f64>(cam->near_plane));
-            cam_obj.set("far_plane", static_cast<f64>(cam->far_plane));
-            cam_obj.set("flip_y_for_vulkan", cam->flip_y_for_vulkan);
-            cam_obj.set("primary", cam->primary);
-            item.set("camera", std::move(cam_obj));
-        }
-
-        if (const auto* vel = world_.try_get<VelocityComponent>(e)) {
-            io::JsonValue vel_obj = io::JsonValue::object();
-            vel_obj.set("linear", vec3_to_json(vel->linear));
-            vel_obj.set("angular_euler", vec3_to_json(vel->angular_euler));
-            item.set("velocity", std::move(vel_obj));
-        }
-
-        if (const auto* mr = world_.try_get<MeshRendererComponent>(e)) {
-            io::JsonValue mr_obj = io::JsonValue::object();
-            mr_obj.set("mesh_asset", mr->mesh_asset);
-            mr_obj.set("texture_asset", mr->texture_asset);
-            mr_obj.set("tint", color_to_json(mr->tint));
-            mr_obj.set("visible", mr->visible);
-            io::JsonValue mat_obj = io::JsonValue::object();
-            mat_obj.set("base_color", color_to_json(mr->material.base_color));
-            mat_obj.set("metallic", static_cast<f64>(mr->material.metallic));
-            mat_obj.set("roughness", static_cast<f64>(mr->material.roughness));
-            mat_obj.set("ao", static_cast<f64>(mr->material.ao));
-            mat_obj.set("emissive_strength", static_cast<f64>(mr->material.emissive_strength));
-            mr_obj.set("material", std::move(mat_obj));
-            item.set("mesh_renderer", std::move(mr_obj));
-        }
-
-        if (const auto* pl = world_.try_get<PointLightComponent>(e)) {
-            io::JsonValue pl_obj = io::JsonValue::object();
-            pl_obj.set("color", color_to_json(pl->color));
-            pl_obj.set("intensity", static_cast<f64>(pl->intensity));
-            pl_obj.set("range", static_cast<f64>(pl->range));
-            pl_obj.set("enabled", pl->enabled);
-            item.set("point_light", std::move(pl_obj));
-        }
-
-        if (const auto* rb = world_.try_get<RigidBodyComponent>(e)) {
-            io::JsonValue rb_obj = io::JsonValue::object();
-            rb_obj.set("body_type", static_cast<i64>(rb->body_type));
-            rb_obj.set("shape_type", static_cast<i64>(rb->shape.type));
-            rb_obj.set("center_offset", vec3_to_json(rb->shape.center_offset));
-            rb_obj.set("half_extents", vec3_to_json(rb->shape.half_extents));
-            rb_obj.set("radius", static_cast<f64>(rb->shape.radius));
-            rb_obj.set("half_height", static_cast<f64>(rb->shape.half_height));
-            rb_obj.set("mass", static_cast<f64>(rb->mass));
-            rb_obj.set("linear_damping", static_cast<f64>(rb->linear_damping));
-            rb_obj.set("gravity_scale", static_cast<f64>(rb->gravity_scale));
-            rb_obj.set("is_trigger", rb->is_trigger);
-            rb_obj.set("friction", static_cast<f64>(rb->material.friction));
-            rb_obj.set("restitution", static_cast<f64>(rb->material.restitution));
-            item.set("rigid_body", std::move(rb_obj));
-        }
-
-        entities_arr.push(std::move(item));
     }
-
-    root.set("version", 1);
-    root.set("entities", std::move(entities_arr));
+    root.set("version", 2);
+    root.set("entities", serialize_entity_list(world_, ordered));
     return root;
 }
 
-Status Scene::from_json(const io::JsonValue& root, AssetManager* assets) {
-    const auto* entities_val = root.find("entities");
-    if (!entities_val || !entities_val->is_array()) {
+Status Scene::from_json(
+    const io::JsonValue& root,
+    AssetManager* assets,
+    audio::AudioEngine* audio,
+    const io::VirtualFileSystem* vfs) {
+    if (const auto* entities_val = root.find("entities"); !entities_val || !entities_val->is_array()) {
         return err(ErrorCode::InvalidArgument, "场景 JSON 缺少 entities 数组");
     }
-    const auto& entities_arr = *entities_val->as_array();
-
     clear();
-    std::vector<ecs::Entity> created;
-    std::vector<i64> parent_indices;
-    created.reserve(entities_arr.size());
-    parent_indices.reserve(entities_arr.size());
-
-    for (const auto& item : entities_arr) {
-        if (!item.is_object()) {
-            return err(ErrorCode::InvalidArgument, "场景 JSON 实体项必须是对象");
-        }
-        std::string name;
-        if (const auto* name_val = item.find("name")) {
-            if (auto s = name_val->as_string()) {
-                name = std::string{*s};
-            }
-        }
-        math::Transform local = math::Transform::identity();
-        if (const auto* tf_val = item.find("transform"); tf_val && tf_val->is_object()) {
-            if (const auto* p = tf_val->find("position")) {
-                auto v = json_to_vec3(*p);
-                if (!v) return std::unexpected(v.error());
-                local.position = *v;
-            }
-            if (const auto* r = tf_val->find("rotation")) {
-                auto q = json_to_quat(*r);
-                if (!q) return std::unexpected(q.error());
-                local.rotation = *q;
-            }
-            if (const auto* s = tf_val->find("scale")) {
-                auto v = json_to_vec3(*s);
-                if (!v) return std::unexpected(v.error());
-                local.scale = *v;
-            }
-        }
-
-        const ecs::Entity e = spawn(std::move(name), local).entity();
-
-        if (const auto* cam_val = item.find("camera"); cam_val && cam_val->is_object()) {
-            CameraComponent cam{};
-            if (const auto* proj = cam_val->find("projection")) {
-                if (auto v = proj->as_i64()) {
-                    cam.projection = static_cast<ProjectionType>(*v);
-                }
-            }
-            if (const auto* fov = cam_val->find("fov_y_deg")) {
-                if (auto v = fov->as_f64()) cam.fov_y_deg = static_cast<f32>(*v);
-            }
-            if (const auto* os = cam_val->find("ortho_size")) {
-                if (auto v = os->as_f64()) cam.ortho_size = static_cast<f32>(*v);
-            }
-            if (const auto* np = cam_val->find("near_plane")) {
-                if (auto v = np->as_f64()) cam.near_plane = static_cast<f32>(*v);
-            }
-            if (const auto* fp = cam_val->find("far_plane")) {
-                if (auto v = fp->as_f64()) cam.far_plane = static_cast<f32>(*v);
-            }
-            if (const auto* fy = cam_val->find("flip_y_for_vulkan")) {
-                if (auto v = fy->as_bool()) cam.flip_y_for_vulkan = *v;
-            }
-            if (const auto* pr = cam_val->find("primary")) {
-                if (auto v = pr->as_bool()) cam.primary = *v;
-            }
-            world_.emplace<CameraComponent>(e, cam);
-        }
-
-        if (const auto* vel_val = item.find("velocity"); vel_val && vel_val->is_object()) {
-            VelocityComponent vel{};
-            if (const auto* l = vel_val->find("linear")) {
-                auto v = json_to_vec3(*l);
-                if (!v) return std::unexpected(v.error());
-                vel.linear = *v;
-            }
-            if (const auto* a = vel_val->find("angular_euler")) {
-                auto v = json_to_vec3(*a);
-                if (!v) return std::unexpected(v.error());
-                vel.angular_euler = *v;
-            }
-            world_.emplace<VelocityComponent>(e, vel);
-        }
-
-        if (const auto* mr_val = item.find("mesh_renderer"); mr_val && mr_val->is_object()) {
-            MeshRendererComponent mr{};
-            if (const auto* ma = mr_val->find("mesh_asset")) {
-                if (auto s = ma->as_string()) mr.mesh_asset = std::string{*s};
-            }
-            if (const auto* ta = mr_val->find("texture_asset")) {
-                if (auto s = ta->as_string()) mr.texture_asset = std::string{*s};
-            }
-            if (const auto* tint = mr_val->find("tint")) {
-                auto c = json_to_color(*tint);
-                if (!c) return std::unexpected(c.error());
-                mr.tint = *c;
-            }
-            if (const auto* vis = mr_val->find("visible")) {
-                if (auto b = vis->as_bool()) mr.visible = *b;
-            }
-            if (const auto* mat = mr_val->find("material"); mat && mat->is_object()) {
-                if (const auto* bc = mat->find("base_color")) {
-                    auto c = json_to_color(*bc);
-                    if (!c) return std::unexpected(c.error());
-                    mr.material.base_color = *c;
-                }
-                if (const auto* m = mat->find("metallic")) {
-                    if (auto v = m->as_f64()) mr.material.metallic = static_cast<f32>(*v);
-                }
-                if (const auto* r = mat->find("roughness")) {
-                    if (auto v = r->as_f64()) mr.material.roughness = static_cast<f32>(*v);
-                }
-                if (const auto* ao = mat->find("ao")) {
-                    if (auto v = ao->as_f64()) mr.material.ao = static_cast<f32>(*v);
-                }
-                if (const auto* em = mat->find("emissive_strength")) {
-                    if (auto v = em->as_f64()) mr.material.emissive_strength = static_cast<f32>(*v);
-                }
-            }
-            if (assets != nullptr) {
-                math::Aabb bounds = math::Aabb::empty();
-                mr.mesh = resolve_mesh_asset(*assets, mr.mesh_asset, bounds);
-                mr.texture = resolve_texture_asset(*assets, mr.texture_asset);
-                if (bounds.is_valid()) {
-                    world_.emplace<BoundsComponent>(e, BoundsComponent{.local_bounds = bounds});
-                }
-            }
-            world_.emplace<MeshRendererComponent>(e, std::move(mr));
-        }
-
-        if (const auto* pl_val = item.find("point_light"); pl_val && pl_val->is_object()) {
-            PointLightComponent pl{};
-            if (const auto* c = pl_val->find("color")) {
-                auto col = json_to_color(*c);
-                if (!col) return std::unexpected(col.error());
-                pl.color = *col;
-            }
-            if (const auto* in = pl_val->find("intensity")) {
-                if (auto v = in->as_f64()) pl.intensity = static_cast<f32>(*v);
-            }
-            if (const auto* rg = pl_val->find("range")) {
-                if (auto v = rg->as_f64()) pl.range = static_cast<f32>(*v);
-            }
-            if (const auto* en = pl_val->find("enabled")) {
-                if (auto b = en->as_bool()) pl.enabled = *b;
-            }
-            world_.emplace<PointLightComponent>(e, pl);
-        }
-
-        if (const auto* rb_val = item.find("rigid_body"); rb_val && rb_val->is_object()) {
-            RigidBodyComponent rb{};
-            if (const auto* bt = rb_val->find("body_type")) {
-                if (auto v = bt->as_i64()) rb.body_type = static_cast<physics::BodyType>(*v);
-            }
-            if (const auto* st = rb_val->find("shape_type")) {
-                if (auto v = st->as_i64()) rb.shape.type = static_cast<physics::ShapeType>(*v);
-            }
-            if (const auto* co = rb_val->find("center_offset")) {
-                auto v = json_to_vec3(*co);
-                if (!v) return std::unexpected(v.error());
-                rb.shape.center_offset = *v;
-            }
-            if (const auto* he = rb_val->find("half_extents")) {
-                auto v = json_to_vec3(*he);
-                if (!v) return std::unexpected(v.error());
-                rb.shape.half_extents = *v;
-            }
-            if (const auto* r = rb_val->find("radius")) {
-                if (auto v = r->as_f64()) rb.shape.radius = static_cast<f32>(*v);
-            }
-            if (const auto* hh = rb_val->find("half_height")) {
-                if (auto v = hh->as_f64()) rb.shape.half_height = static_cast<f32>(*v);
-            }
-            if (const auto* m = rb_val->find("mass")) {
-                if (auto v = m->as_f64()) rb.mass = static_cast<f32>(*v);
-            }
-            if (const auto* ld = rb_val->find("linear_damping")) {
-                if (auto v = ld->as_f64()) rb.linear_damping = static_cast<f32>(*v);
-            }
-            if (const auto* gs = rb_val->find("gravity_scale")) {
-                if (auto v = gs->as_f64()) rb.gravity_scale = static_cast<f32>(*v);
-            }
-            if (const auto* tr = rb_val->find("is_trigger")) {
-                if (auto b = tr->as_bool()) rb.is_trigger = *b;
-            }
-            if (const auto* fr = rb_val->find("friction")) {
-                if (auto v = fr->as_f64()) rb.material.friction = static_cast<f32>(*v);
-            }
-            if (const auto* rs = rb_val->find("restitution")) {
-                if (auto v = rs->as_f64()) rb.material.restitution = static_cast<f32>(*v);
-            }
-            world_.emplace<RigidBodyComponent>(e, rb);
-        }
-
-        i64 parent_idx = -1;
-        if (const auto* p_val = item.find("parent")) {
-            if (auto v = p_val->as_i64()) {
-                parent_idx = *v;
-            }
-        }
-        created.push_back(e);
-        parent_indices.push_back(parent_idx);
+    auto created = deserialize_entity_list(*this, root, assets, audio, vfs);
+    if (!created) {
+        return std::unexpected(created.error());
     }
-
-    for (usize i = 0; i < created.size(); ++i) {
-        const i64 p = parent_indices[i];
-        if (p >= 0 && static_cast<usize>(p) < created.size()) {
-            if (auto st = set_parent(created[i], created[static_cast<usize>(p)]); !st) {
-                return st;
-            }
-        }
-    }
-
     update_transforms();
     return ok();
+}
+
+Result<io::JsonValue> Scene::export_prefab(ecs::Entity root_entity) const {
+    if (!root_entity.is_valid() || !world_.alive(root_entity)) {
+        return err(ErrorCode::NotFound, "无法导出预制体：目标实体无效或已销毁");
+    }
+    std::vector<ecs::Entity> subtree;
+    collect_subtree(root_entity, subtree);
+
+    io::JsonValue root = io::JsonValue::object();
+    root.set("kind", "prefab");
+    root.set("version", 2);
+    root.set("entities", serialize_entity_list(world_, subtree));
+    return root;
+}
+
+Result<ecs::Entity> Scene::instantiate_prefab(
+    const io::JsonValue& prefab_root,
+    AssetManager* assets,
+    audio::AudioEngine* audio,
+    const io::VirtualFileSystem* vfs,
+    ecs::Entity parent,
+    std::optional<math::Vec3> position_override) {
+    auto created = deserialize_entity_list(*this, prefab_root, assets, audio, vfs);
+    if (!created) {
+        return std::unexpected(created.error());
+    }
+    if (created->empty()) {
+        return err(ErrorCode::InvalidArgument, "预制体 JSON 不包含任何实体");
+    }
+
+    const ecs::Entity root_e = (*created)[0];
+    if (parent.is_valid() && world_.alive(parent)) {
+        if (auto st = set_parent(root_e, parent); !st) {
+            return std::unexpected(st.error());
+        }
+    }
+    if (position_override.has_value()) {
+        if (auto* tf = world_.try_get<TransformComponent>(root_e)) {
+            tf->set_position(*position_override);
+        }
+    }
+    update_transforms();
+    return root_e;
 }
 
 void Scene::clear() {

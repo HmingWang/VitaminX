@@ -228,19 +228,24 @@ void Application::register_builtin_systems() {
                                              tf.world_matrix.cols[3].y,
                                              tf.world_matrix.cols[3].z,
                                          };
-                                         if (src.play_on_start && !src.started && src.clip.is_valid()) {
-                                             src.active_voice = audio_->play(src.clip, {
-                                                 .bus = src.bus,
-                                                 .volume = src.volume,
-                                                 .pitch = src.pitch,
-                                                 .looping = src.looping,
-                                                 .spatial = src.spatial,
-                                                 .position = world_pos,
-                                                 .min_distance = src.min_distance,
-                                                 .max_distance = src.max_distance,
-                                             });
-                                             src.started = true;
-                                             return;
+                                         if (src.play_on_start && !src.started) {
+                                             if (!src.clip.is_valid() && !src.clip_asset.empty()) {
+                                                 src.clip = resolve_audio_clip(*audio_, &vfs_, src.clip_asset);
+                                             }
+                                             if (src.clip.is_valid()) {
+                                                 src.active_voice = audio_->play(src.clip, {
+                                                     .bus = src.bus,
+                                                     .volume = src.volume,
+                                                     .pitch = src.pitch,
+                                                     .looping = src.looping,
+                                                     .spatial = src.spatial,
+                                                     .position = world_pos,
+                                                     .min_distance = src.min_distance,
+                                                     .max_distance = src.max_distance,
+                                                 });
+                                                 src.started = true;
+                                                 return;
+                                             }
                                          }
                                          if (src.active_voice.is_valid()) {
                                              if (audio_->is_playing(src.active_voice)) {

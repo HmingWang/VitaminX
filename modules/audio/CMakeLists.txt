@@ -29,6 +29,9 @@ target_sources(vx_audio
 if (VX_HAS_MINIAUDIO)
     target_sources(vx_audio PRIVATE src/output_miniaudio.cpp)
     target_include_directories(vx_audio PRIVATE "${VX_MINIAUDIO_INCLUDE_DIR}")
+    set_source_files_properties(src/output_miniaudio.cpp PROPERTIES
+        COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>"
+    )
     if (WIN32)
         target_link_libraries(vx_audio PRIVATE ole32)
     elseif (APPLE)
