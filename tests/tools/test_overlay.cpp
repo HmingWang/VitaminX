@@ -1,6 +1,10 @@
 import std;
 import vx.core;
 import vx.math;
+import vx.io;
+import vx.ecs;
+import vx.rhi;
+import vx.ui;
 import vx.engine;
 import vx.test;
 

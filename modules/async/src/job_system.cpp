@@ -47,7 +47,7 @@ void JobCounter::decrement() const {
         return;
     }
     if (state_->count.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        std::vector<std::move_only_function<void()>> conts;
+        std::vector<JobFunction> conts;
         {
             std::lock_guard lock(state_->mutex);
             conts.swap(state_->continuations);
@@ -59,7 +59,7 @@ void JobCounter::decrement() const {
     }
 }
 
-void JobCounter::add_continuation(std::move_only_function<void()> fn) const {
+void JobCounter::add_continuation(JobFunction fn) const {
     if (!state_) {
         fn();
         return;
@@ -106,7 +106,7 @@ JobSystem::~JobSystem() {
     shutdown();
 }
 
-void JobSystem::enqueue(std::move_only_function<void()> task) {
+void JobSystem::enqueue(JobFunction task) {
     if (queues_.empty() || stopping_.load(std::memory_order_acquire)) {
         task();
         return;
@@ -121,7 +121,7 @@ void JobSystem::enqueue(std::move_only_function<void()> task) {
     wake_cv_.notify_one();
 }
 
-bool JobSystem::try_pop_local(usize worker_index, std::move_only_function<void()>& out_task) {
+bool JobSystem::try_pop_local(usize worker_index, JobFunction& out_task) {
     auto& q = *queues_[worker_index];
     std::lock_guard lock(q.mutex);
     if (q.tasks.empty()) {
@@ -132,7 +132,7 @@ bool JobSystem::try_pop_local(usize worker_index, std::move_only_function<void()
     return true;
 }
 
-bool JobSystem::try_steal(usize thief_index, std::move_only_function<void()>& out_task) {
+bool JobSystem::try_steal(usize thief_index, JobFunction& out_task) {
     const usize n = queues_.size();
     for (usize offset = 1; offset <= n; ++offset) {
         const usize victim_idx = (thief_index + offset) % n;
@@ -149,7 +149,7 @@ bool JobSystem::try_steal(usize thief_index, std::move_only_function<void()>& ou
 }
 
 bool JobSystem::execute_one_task(std::optional<usize> preferred_worker) {
-    std::move_only_function<void()> task;
+    JobFunction task;
     bool got = false;
     if (preferred_worker.has_value()) {
         got = try_pop_local(*preferred_worker, task) || try_steal(*preferred_worker, task);
@@ -184,13 +184,13 @@ void JobSystem::worker_loop(usize worker_index) {
     g_worker_index = std::nullopt;
 }
 
-JobCounter JobSystem::submit(std::move_only_function<void()> task) {
+JobCounter JobSystem::submit(JobFunction task) {
     JobCounter counter;
     submit(std::move(task), counter);
     return counter;
 }
 
-void JobSystem::submit(std::move_only_function<void()> task, const JobCounter& counter) {
+void JobSystem::submit(JobFunction task, const JobCounter& counter) {
     counter.increment(1);
     enqueue([fn = std::move(task), counter]() mutable {
         const auto done = make_scope_exit([&counter] { counter.decrement(); });
@@ -198,7 +198,7 @@ void JobSystem::submit(std::move_only_function<void()> task, const JobCounter& c
     });
 }
 
-JobCounter JobSystem::submit_after(const JobCounter& dependency, std::move_only_function<void()> task) {
+JobCounter JobSystem::submit_after(const JobCounter& dependency, JobFunction task) {
     JobCounter result;
     result.increment(1);
     dependency.add_continuation([this, fn = std::move(task), result]() mutable {

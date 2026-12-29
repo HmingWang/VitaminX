@@ -2,6 +2,7 @@ import std;
 import vx.core;
 import vx.math;
 import vx.io;
+import vx.ecs;
 import vx.event;
 import vx.physics;
 import vx.audio;

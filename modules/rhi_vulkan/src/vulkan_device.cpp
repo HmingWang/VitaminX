@@ -1312,11 +1312,11 @@ private:
         }
 
         if (window_) {
-            const auto raw_surface = window_->create_vulkan_surface_raw(static_cast<VkInstance>(*instance_));
+            const auto raw_surface = window_->create_vulkan_surface_raw(static_cast<vk::Instance::CType>(*instance_));
             if (!raw_surface) {
                 return std::unexpected(raw_surface.error());
             }
-            surface_ = vk::raii::SurfaceKHR{instance_, reinterpret_cast<VkSurfaceKHR>(*raw_surface)};
+            surface_ = vk::raii::SurfaceKHR{instance_, reinterpret_cast<vk::SurfaceKHR::CType>(*raw_surface)};
         }
 
         // 选择支持 Vulkan 1.3 动态渲染与图形队列的物理设备（优先独立显卡）

@@ -19,12 +19,30 @@ if (Vulkan_FOUND)
         set(_vx_vk_video_cppm_use "${_vx_vk_video_cppm}")
 
         file(READ "${_vx_vk_video_cppm}" _vx_vk_video_content)
+        set(_vx_vk_video_modified FALSE)
         if (_vx_vk_video_content MATCHES "export module vulkan_hpp:video;")
             string(REPLACE "export module vulkan_hpp:video;" "export module vulkan:video;"
-                   _vx_vk_video_fixed "${_vx_vk_video_content}")
-            set(_vx_vk_video_cppm_use "${_vx_vk_gen_dir}/vulkan_video.cppm")
-            file(WRITE "${_vx_vk_video_cppm_use}" "${_vx_vk_video_fixed}")
+                   _vx_vk_video_content "${_vx_vk_video_content}")
+            set(_vx_vk_video_modified TRUE)
             message(STATUS "VitaminX: 已在构建目录自动修正 vulkan_video.cppm 分区名 (vulkan_hpp:video -> vulkan:video)")
+        endif ()
+
+        if (APPLE)
+            # macOS Vulkan-Hpp 头文件在 DynamicLoader 中调用 getenv()，需在全局模块片段内显式包含 <stdlib.h>
+            string(REGEX REPLACE "(^|\n)module;[ \t]*\r?\n" "\\1module;\n#include <stdlib.h>\n"
+                   _vx_vk_video_content "${_vx_vk_video_content}")
+            set(_vx_vk_video_modified TRUE)
+
+            file(READ "${_vx_vk_cppm}" _vx_vk_cppm_content)
+            string(REGEX REPLACE "(^|\n)module;[ \t]*\r?\n" "\\1module;\n#include <stdlib.h>\n"
+                   _vx_vk_cppm_content "${_vx_vk_cppm_content}")
+            set(_vx_vk_cppm_use "${_vx_vk_gen_dir}/vulkan.cppm")
+            file(WRITE "${_vx_vk_cppm_use}" "${_vx_vk_cppm_content}")
+        endif ()
+
+        if (_vx_vk_video_modified)
+            set(_vx_vk_video_cppm_use "${_vx_vk_gen_dir}/vulkan_video.cppm")
+            file(WRITE "${_vx_vk_video_cppm_use}" "${_vx_vk_video_content}")
         endif ()
 
         add_library(vx_vulkan_hpp STATIC)

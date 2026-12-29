@@ -9,6 +9,7 @@ import vx.physics;
 import vx.audio;
 import vx.platform;
 import vx.ui;
+import vx.rhi;
 import vx.engine;
 
 namespace {

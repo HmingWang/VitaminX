@@ -132,6 +132,25 @@ else ()
     )
 endif ()
 
+if (APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # 解决 macOS SDK <math.h> 与 Homebrew LLVM libc++ <float.h> 在 -std=c++23 模块编译下
+    # 缺失 INFINITY / NAN 定义的问题，仅作用于 __cmake_cxx23 私有编译选项。
+    if (TARGET __cmake_cxx23
+        AND CMAKE_CXX_COMPILER_CLANG_RESOURCE_DIR
+        AND EXISTS "${CMAKE_CXX_COMPILER_CLANG_RESOURCE_DIR}/include/__float_infinity_nan.h")
+        target_compile_options(__cmake_cxx23 PRIVATE -include __float_infinity_nan.h)
+    endif ()
+
+    # 当直接通过 CMake/VS Code preset 调用 Homebrew LLVM 时，补充 libc++ 搜索路径与 rpath。
+    get_filename_component(_vx_clang_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    set(_vx_llvm_libcxx_dir "${_vx_clang_bin_dir}/../lib/c++")
+    cmake_path(NORMAL_PATH _vx_llvm_libcxx_dir)
+    if (EXISTS "${_vx_llvm_libcxx_dir}/libc++.dylib")
+        link_directories("${_vx_llvm_libcxx_dir}")
+        add_link_options("-Wl,-rpath,${_vx_llvm_libcxx_dir}")
+    endif ()
+endif ()
+
 include(CTest)
 
 add_subdirectory(modules/core)

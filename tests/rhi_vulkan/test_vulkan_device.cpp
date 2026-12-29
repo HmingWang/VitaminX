@@ -6,6 +6,7 @@ import vx.test;
 
 namespace {
 
+#ifdef VX_TEST_SHADER_DIR
 std::optional<std::vector<vx::u32>> try_load_spv(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file.is_open()) {
@@ -20,6 +21,7 @@ std::optional<std::vector<vx::u32>> try_load_spv(const std::filesystem::path& pa
     file.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(sz));
     return words;
 }
+#endif
 
 const vx::test::TestRegistrar t_vk_headless{"vulkan", "cpp_raii_device_buffer_pipeline_and_submit", [] {
     const auto adapters = vx::rhi::vulkan::enumerate_vulkan_adapters();

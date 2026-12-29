@@ -21,6 +21,48 @@ export namespace vx::async {
 
 class JobSystem;
 
+// 跨平台仅移动可调用封装（兼容尚未实现 std::move_only_function 的 libc++）
+class JobFunction {
+public:
+    JobFunction() noexcept = default;
+    JobFunction(std::nullptr_t) noexcept {}
+    JobFunction(JobFunction&&) noexcept = default;
+    JobFunction& operator=(JobFunction&&) noexcept = default;
+    JobFunction(const JobFunction&) = delete;
+    JobFunction& operator=(const JobFunction&) = delete;
+
+    template <typename Fn>
+        requires (!std::same_as<std::remove_cvref_t<Fn>, JobFunction> &&
+                  !std::same_as<std::remove_cvref_t<Fn>, std::nullptr_t> &&
+                  std::invocable<std::decay_t<Fn>&>)
+    JobFunction(Fn&& fn)
+        : impl_(std::make_unique<Model<std::decay_t<Fn>>>(std::forward<Fn>(fn))) {}
+
+    explicit operator bool() const noexcept { return impl_ != nullptr; }
+
+    void operator()() {
+        if (impl_) {
+            impl_->invoke();
+        }
+    }
+
+private:
+    struct Concept {
+        virtual ~Concept() = default;
+        virtual void invoke() = 0;
+    };
+
+    template <typename Fn>
+    struct Model final : Concept {
+        template <typename U>
+        explicit Model(U&& fn) : fn_(std::forward<U>(fn)) {}
+        void invoke() override { std::invoke(fn_); }
+        Fn fn_;
+    };
+
+    std::unique_ptr<Concept> impl_;
+};
+
 // 共享倒计时句柄，用于追踪任务完成并串联 DAG 后续任务
 class JobCounter {
 public:
@@ -39,12 +81,12 @@ private:
         std::atomic<i64> count{0};
         mutable std::mutex mutex;
         mutable std::condition_variable cv;
-        std::vector<std::move_only_function<void()>> continuations;
+        std::vector<JobFunction> continuations;
     };
 
     void increment(i64 delta = 1) const noexcept;
     void decrement() const;
-    void add_continuation(std::move_only_function<void()> fn) const;
+    void add_continuation(JobFunction fn) const;
 
     std::shared_ptr<State> state_;
 };
@@ -57,8 +99,8 @@ public:
 
     u32 worker_count() const noexcept { return static_cast<u32>(workers_.size()); }
 
-    JobCounter submit(std::move_only_function<void()> task);
-    void submit(std::move_only_function<void()> task, const JobCounter& counter);
+    JobCounter submit(JobFunction task);
+    void submit(JobFunction task, const JobCounter& counter);
 
     template <typename Fn>
     auto submit_with_result(Fn&& fn) -> std::future<std::invoke_result_t<Fn>> {
@@ -81,7 +123,7 @@ public:
         return future;
     }
 
-    JobCounter submit_after(const JobCounter& dependency, std::move_only_function<void()> task);
+    JobCounter submit_after(const JobCounter& dependency, JobFunction task);
 
     void parallel_for(
         usize count,
@@ -95,12 +137,12 @@ public:
 private:
     struct WorkerQueue {
         std::mutex mutex;
-        std::deque<std::move_only_function<void()>> tasks;
+        std::deque<JobFunction> tasks;
     };
 
-    void enqueue(std::move_only_function<void()> task);
-    bool try_pop_local(usize worker_index, std::move_only_function<void()>& out_task);
-    bool try_steal(usize thief_index, std::move_only_function<void()>& out_task);
+    void enqueue(JobFunction task);
+    bool try_pop_local(usize worker_index, JobFunction& out_task);
+    bool try_steal(usize thief_index, JobFunction& out_task);
     bool execute_one_task(std::optional<usize> preferred_worker);
     void worker_loop(usize worker_index);
 
