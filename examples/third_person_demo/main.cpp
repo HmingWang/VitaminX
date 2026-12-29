@@ -261,7 +261,10 @@ protected:
 
         scene().update_transforms();
         vx::engine::sync_bone_sockets(scene());
-        log.info("第三人称演示启动 | 模型={} | 骨骼数={} | 动作数={} | 挂点骨骼={}",
+        log.info("第三人称演示启动 | 后端={} | 主管线={} | HDR管线={} | 模型={} | 骨骼数={} | 动作数={} | 挂点骨骼={}",
+                 vx::rhi::to_string(device().info().backend),
+                 renderer().has_pipeline(),
+                 renderer().has_hdr_pipelines(),
                  loaded_external_model_ ? model_file_name_ : "procedural:demo_humanoid",
                  hero_asset->skeleton.joints.size(),
                  hero_asset->clips.size(),
@@ -402,7 +405,10 @@ int main(int argc, char** argv) {
     cfg.app_name = "VitaminX - Third Person Demo (Phase 28)";
     cfg.window_width = 1280;
     cfg.window_height = 720;
+    cfg.backend = vx::engine::RendererBackend::Auto;
     cfg.fixed_time_step = 1.0 / 60.0;
+    cfg.overlay.show_perf_hud = false;
+    cfg.overlay.show_inspector_hud = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg{argv[i]};
@@ -423,6 +429,13 @@ int main(int argc, char** argv) {
         }
     }
 
+#if defined(VX_ENGINE_SHADER_DIR)
+    if (cfg.backend != vx::engine::RendererBackend::Null && vx::engine::has_vulkan_backend()) {
+        vx::engine::apply_default_shader_paths(cfg.renderer, "/shaders");
+    }
+#endif
+
+    vx::log::default_logger().set_level(vx::log::Level::Info);
     ThirdPersonDemoApp app{std::move(opts)};
     return app.run(cfg);
 }
