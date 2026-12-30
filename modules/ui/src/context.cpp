@@ -1069,7 +1069,16 @@ void UiContext::end_drag_drop_target() {
 bool UiContext::begin_child(std::string_view id, math::Vec2 size, bool border) {
     ImGui::SetCurrentContext(impl_->ctx);
     const std::string s = to_null_terminated(id);
-    return ImGui::BeginChild(s.c_str(), ImVec2{size.x, size.y}, border ? ImGuiChildFlags_Borders : ImGuiChildFlags_None);
+    const bool visible = ImGui::BeginChild(
+        s.c_str(),
+        ImVec2{size.x, size.y},
+        border ? ImGuiChildFlags_Borders : ImGuiChildFlags_None);
+    if (!visible) {
+        // ImGui 规定即使 BeginChild 返回 false 也必须配对调用 EndChild；
+        // 与 begin_window/begin_window_no_padding 保持一致，在内部自动补调。
+        ImGui::EndChild();
+    }
+    return visible;
 }
 
 void UiContext::end_child() {

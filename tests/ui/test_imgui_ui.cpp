@@ -106,4 +106,45 @@ const test::TestRegistrar kImGuiWidgetInteraction{"ui", "imgui_widgets_mouse_and
     test::expect_true(!ui.wants_capture_mouse());
 }};
 
+const test::TestRegistrar kImGuiClippedChildWindow{"ui", "imgui_clipped_child_window_does_not_assert", [] {
+    ui::UiContext ui;
+    test::expect_ok(ui.initialize(15.0f));
+    platform::InputState input;
+
+    bool saw_visible = false;
+    bool saw_clipped = false;
+
+    for (int frame = 0; frame < 2; ++frame) {
+        input.begin_frame();
+        ui.begin_frame(input, {1280.0f, 720.0f}, 1.0f / 60.0f, 1.0f);
+        if (ui.begin_window("裁剪子窗口测试", {40.0f, 40.0f}, {260.0f, 120.0f})) {
+            // 位于窗口顶部的可见子窗口应返回 true 并正常配对 end_child()
+            if (ui.begin_child("visible_child", {0.0f, 36.0f}, true)) {
+                saw_visible = true;
+                ui.label("visible item");
+                ui.end_child();
+            }
+
+            // 填充足够多行将光标推到窗口裁剪区之外
+            for (int i = 0; i < 30; ++i) {
+                ui.label(std::format("占位行 {}", i));
+            }
+
+            // 被滚动裁剪的 child 窗口会触发 BeginChild 返回 false，内部必须补调 EndChild()
+            if (ui.begin_child("anim_clip_list", {0.0f, 150.0f}, true)) {
+                ui.label("item");
+                ui.end_child();
+            } else {
+                saw_clipped = true;
+            }
+            ui.end_window();
+        }
+        ui.end_frame();
+        (void)ui.take_texture_ops();
+    }
+
+    test::expect_true(saw_visible);
+    test::expect_true(saw_clipped);
+}};
+
 } // namespace

@@ -147,6 +147,7 @@ public:
     std::optional<u64> accept_drag_drop_payload_u64(std::string_view type);
     std::optional<std::string> accept_drag_drop_payload_string(std::string_view type);
     void end_drag_drop_target();
+    // 仅在 begin_child 返回 true 时配对调用 end_child（返回 false 时内部已自动结束子窗口）
     bool begin_child(std::string_view id, math::Vec2 size = {0.0f, 0.0f}, bool border = false);
     void end_child();
     bool begin_popup_context_window(std::string_view id = {});
