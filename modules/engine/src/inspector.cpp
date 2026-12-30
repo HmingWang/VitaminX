@@ -506,6 +506,632 @@ void draw_component_ui_if_present(
     ui.pop_id();
 }
 
+std::string to_lower_copy_ascii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (char c : sv) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+std::string entity_display_name(const ecs::World& world, ecs::Entity e) {
+    if (!e.is_valid() || !world.alive(e)) {
+        return "(无)";
+    }
+    if (const auto* nc = world.try_get<NameComponent>(e); nc && !nc->name.empty()) {
+        return nc->name;
+    }
+    return std::format("实体 #{}", e.index());
+}
+
+void make_camera_primary(ecs::World& world, ecs::Entity cam_entity) {
+    if (!cam_entity.is_valid() || !world.alive(cam_entity)) {
+        return;
+    }
+    if (!world.has<CameraComponent>(cam_entity)) {
+        world.emplace<CameraComponent>(cam_entity, CameraComponent{.fov_y_deg = 58.0f, .near_plane = 0.1f, .far_plane = 200.0f, .primary = true});
+    }
+    world.view<CameraComponent>().each([cam_entity](ecs::Entity e, CameraComponent& c) {
+        c.primary = (e == cam_entity);
+    });
+}
+
+bool scene_has_static_ground(ecs::World& world) {
+    bool found = false;
+    world.view<RigidBodyComponent>().each([&](const RigidBodyComponent& rb) {
+        if (!found && rb.body_type == physics::BodyType::Static && !rb.is_trigger) {
+            found = true;
+        }
+    });
+    return found;
+}
+
+ecs::Entity find_first_character_entity(ecs::World& world) {
+    ecs::Entity found = ecs::Entity::invalid();
+    world.view<CharacterControllerComponent>().each([&](ecs::Entity e, const CharacterControllerComponent&) {
+        if (!found.is_valid()) {
+            found = e;
+        }
+    });
+    return found;
+}
+
+ecs::Entity find_spring_arm_for_target(ecs::World& world, ecs::Entity target, std::string_view target_name) {
+    ecs::Entity found = ecs::Entity::invalid();
+    world.view<SpringArmCameraComponent>().each([&](ecs::Entity e, SpringArmCameraComponent& arm) {
+        if (found.is_valid()) return;
+        const ecs::Entity resolved = resolve_spring_arm_target(world, arm);
+        if (resolved == target || (!target_name.empty() && arm.target_name == target_name)) {
+            found = e;
+        }
+    });
+    return found;
+}
+
+bool try_fit_entity_capsule(ecs::World& world, ecs::Entity entity, CharacterControllerComponent& cc) {
+    math::Vec3 scale = math::Vec3::one();
+    if (const auto* tf = world.try_get<TransformComponent>(entity)) {
+        scale = tf->local.scale;
+    }
+    if (const auto* bc = world.try_get<BoundsComponent>(entity); bc && bc->local_bounds.is_valid()) {
+        return fit_capsule_to_bounds(cc, bc->local_bounds, scale);
+    }
+    if (const auto* anim = world.try_get<AnimatorComponent>(entity); anim && anim->asset && anim->asset->bounds.is_valid()) {
+        return fit_capsule_to_bounds(cc, anim->asset->bounds, scale);
+    }
+    return false;
+}
+
+void ensure_spring_arm_for_character(Scene& scene, ecs::Entity hero_e) {
+    auto& world = scene.world();
+    const std::string hero_name = entity_display_name(world, hero_e);
+
+    // 优先复用已有且未绑定或已绑定的弹簧臂相机
+    ecs::Entity existing_arm = find_spring_arm_for_target(world, hero_e, hero_name);
+    if (!existing_arm.is_valid()) {
+        world.view<SpringArmCameraComponent>().each([&](ecs::Entity e, SpringArmCameraComponent& arm) {
+            if (!existing_arm.is_valid() && !resolve_spring_arm_target(world, arm).is_valid()) {
+                existing_arm = e;
+            }
+        });
+    }
+
+    if (existing_arm.is_valid()) {
+        auto& arm = world.get<SpringArmCameraComponent>(existing_arm);
+        arm.target_entity = hero_e;
+        arm.target_name = hero_name;
+        make_camera_primary(world, existing_arm);
+        if (auto* cam_tf = world.try_get<TransformComponent>(existing_arm)) {
+            (void)preview_spring_arm_camera(world, *cam_tf, arm);
+        }
+        scene.update_transforms();
+        return;
+    }
+
+    const ecs::Entity cam_e = scene.spawn("弹簧臂主相机 (SpringArm Camera)")
+                                  .with_position({0.0f, 2.8f, 6.0f})
+                                  .with_camera({.fov_y_deg = 58.0f, .near_plane = 0.1f, .far_plane = 200.0f, .primary = true})
+                                  .entity();
+    SpringArmCameraComponent arm{
+        .target_entity = hero_e,
+        .target_name = hero_name,
+        .target_offset = {0.0f, 1.45f, 0.0f},
+        .shoulder_offset = {0.42f, 0.12f, 0.0f},
+        .yaw_deg = 0.0f,
+        .pitch_deg = -15.0f,
+        .arm_length = 4.4f,
+        .probe_radius = 0.25f,
+    };
+    auto& cam_tf = world.get<TransformComponent>(cam_e);
+    (void)preview_spring_arm_camera(world, cam_tf, arm);
+    world.emplace<SpringArmCameraComponent>(cam_e, std::move(arm));
+    make_camera_primary(world, cam_e);
+    scene.update_transforms();
+}
+
+void draw_animator_panel(ui::UiContext& ui, AnimatorComponent& anim) {
+    if (!ui.collapsing_header("AnimatorComponent", true)) {
+        return;
+    }
+    const usize bone_cnt = anim.asset ? anim.asset->skeleton.joints.size() : 0u;
+    const usize clip_cnt = anim.asset ? anim.asset->clips.size() : 0u;
+    ui.label(std::format("骨骼: {} | 动作: {}", bone_cnt, clip_cnt), {0.62f, 0.78f, 0.92f, 1.0f});
+
+    ui.checkbox("播放动画", anim.playing);
+    ui.same_line();
+    ui.checkbox("循环", anim.looping);
+    ui.slider_float("播放速度", anim.speed, 0.1f, 3.0f);
+
+    if (anim.asset && !anim.asset->clips.empty()) {
+        anim.clip_index = std::min(anim.clip_index, clip_cnt - 1u);
+        const f32 cur_dur = std::max(anim.asset->clips[anim.clip_index].duration, 0.01f);
+        if (ui.slider_float("时间进度 (s)", anim.time_sec, 0.0f, cur_dur)) {
+            const bool was_playing = anim.playing;
+            anim.playing = false;
+            advance_animator(anim, 0.0f);
+            anim.playing = was_playing;
+        }
+
+        if (clip_cnt <= 6u) {
+            ui.label("交叉切换动作 (0.3s Crossfade):", {0.62f, 0.72f, 0.84f, 1.0f});
+            for (usize i = 0; i < clip_cnt; ++i) {
+                if (i > 0) ui.same_line();
+                const bool active = (anim.clip_index == i);
+                if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+                if (ui.button(anim.asset->clips[i].name)) {
+                    anim.crossfade_to(i, 0.3f);
+                    advance_animator(anim, 0.0f);
+                }
+                if (active) ui.pop_button_colors();
+            }
+        } else {
+            const auto& cur_clip = anim.asset->clips[anim.clip_index];
+            ui.label(std::format("当前 [{}/{}]: {} ({:.2f}s)",
+                                 anim.clip_index + 1u, clip_cnt, cur_clip.name, cur_clip.duration),
+                     {0.46f, 0.88f, 0.72f, 1.0f});
+            if (ui.button("◀ 上一个")) {
+                const usize prev = (anim.clip_index + clip_cnt - 1u) % clip_cnt;
+                anim.crossfade_to(prev, 0.25f);
+                advance_animator(anim, 0.0f);
+            }
+            ui.same_line();
+            if (ui.button("▶ 下一个")) {
+                const usize next = (anim.clip_index + 1u) % clip_cnt;
+                anim.crossfade_to(next, 0.25f);
+                advance_animator(anim, 0.0f);
+            }
+            static std::string s_clip_filter{};
+            ui.text_input("动作筛选", s_clip_filter);
+            const std::string filter_lower = to_lower_copy_ascii(s_clip_filter);
+            if (ui.begin_child("anim_clip_list", {0.0f, 150.0f}, true)) {
+                for (usize i = 0; i < clip_cnt; ++i) {
+                    const auto& cname = anim.asset->clips[i].name;
+                    if (!filter_lower.empty() && to_lower_copy_ascii(cname).find(filter_lower) == std::string::npos) {
+                        continue;
+                    }
+                    const bool active = (anim.clip_index == i);
+                    ui.push_id(static_cast<i32>(i));
+                    if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+                    if (ui.button(std::format("[{:03}] {} ({:.2f}s)", i, cname, anim.asset->clips[i].duration), {-1.0f, 0.0f})) {
+                        anim.crossfade_to(i, 0.25f);
+                        advance_animator(anim, 0.0f);
+                    }
+                    if (active) ui.pop_button_colors();
+                    ui.pop_id();
+                }
+                ui.end_child();
+            }
+        }
+    }
+    if (anim.state_machine.active) {
+        ui.label(std::format("状态机当前状态: {}", anim.state_machine.current_state_name()),
+                 {0.46f, 0.88f, 0.72f, 1.0f});
+        if (anim.state_machine.bool_params.contains("alert")) {
+            bool alert = anim.state_machine.get_bool("alert");
+            if (ui.toggle_switch("警戒状态 (alert)", alert)) {
+                anim.state_machine.set_bool("alert", alert);
+            }
+        }
+        if (anim.state_machine.float_params.contains("speed") || anim.state_machine.bool_params.contains("grounded")) {
+            ui.label(std::format("移动状态参数: speed={:.2f} | grounded={} | falling={}",
+                                 anim.state_machine.get_float("speed"),
+                                 anim.state_machine.get_bool("grounded") ? "是" : "否",
+                                 anim.state_machine.get_bool("falling") ? "是" : "否"),
+                     {0.62f, 0.84f, 0.76f, 1.0f});
+        }
+    }
+    if (anim.blending) {
+        ui.label(std::format("混合进度: {:.0f}%",
+                             math::saturate(anim.blend_elapsed / std::max(anim.blend_duration, 1e-4f)) * 100.0f));
+    } else {
+        ui.label(anim.playing ? "播放状态: 播放中" : "播放状态: 已暂停",
+                 {0.62f, 0.72f, 0.84f, 1.0f});
+    }
+    if (!anim.last_event_name.empty()) {
+        ui.label(std::format("最近事件: {} (第 {} 次)", anim.last_event_name, anim.event_count),
+                 {1.0f, 0.84f, 0.36f, 1.0f});
+    } else {
+        ui.label("最近事件: (无)", {0.56f, 0.64f, 0.74f, 1.0f});
+    }
+}
+
+void draw_bone_socket_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selected_entity) {
+    auto& world = scene.world();
+    auto* bs = world.try_get<BoneSocketComponent>(selected_entity);
+    if (!bs) return;
+
+    ui.push_id("BoneSocketComponent");
+    if (!ui.collapsing_header("BoneSocketComponent", true)) {
+        ui.pop_id();
+        return;
+    }
+
+    ui.checkbox("启用挂点 (enabled)", bs->enabled);
+    ui.same_line();
+    ui.checkbox("跟随旋转 (follow_rotation)", bs->follow_rotation);
+
+    // 同步解析当前目标实体
+    ecs::Entity target_e = ecs::Entity::invalid();
+    if (bs->target_entity.is_valid() && world.alive(bs->target_entity)) {
+        if (bs->target_name.empty()) {
+            target_e = bs->target_entity;
+        } else if (const auto* nc = world.try_get<NameComponent>(bs->target_entity); nc && nc->name == bs->target_name) {
+            target_e = bs->target_entity;
+        }
+    }
+    if (!target_e.is_valid() && !bs->target_name.empty()) {
+        target_e = scene.find_by_name(bs->target_name);
+    }
+
+    const std::string target_preview = target_e.is_valid()
+                                           ? entity_display_name(world, target_e)
+                                           : (bs->target_name.empty() ? "(未绑定)" : std::format("{} [未找到]", bs->target_name));
+    if (ui.begin_combo("目标骨骼实体", target_preview)) {
+        if (ui.selectable("(无)", !target_e.is_valid())) {
+            bs->target_entity = ecs::Entity::invalid();
+            bs->target_name.clear();
+        }
+        world.view<AnimatorComponent>().each([&](ecs::Entity e, const AnimatorComponent&) {
+            if (e == selected_entity) return;
+            const std::string name = entity_display_name(world, e);
+            ui.push_id(static_cast<i32>(e.index()));
+            if (ui.selectable(std::format("[骨骼] {}", name), e == target_e)) {
+                bs->target_entity = e;
+                bs->target_name = name;
+                target_e = e;
+            }
+            ui.pop_id();
+        });
+        ui.end_combo();
+    }
+
+    std::string tname = bs->target_name;
+    if (ui.text_input("目标名称 (target_name)", tname)) {
+        bs->target_name = std::move(tname);
+        bs->target_entity = ecs::Entity::invalid();
+    }
+
+    const auto* target_anim = target_e.is_valid() ? world.try_get<AnimatorComponent>(target_e) : nullptr;
+    if (target_anim && target_anim->asset && !target_anim->asset->skeleton.joints.empty()) {
+        const auto& joints = target_anim->asset->skeleton.joints;
+        static std::string s_bone_filter{};
+        if (ui.begin_combo("挂点骨骼 (bone_name)", bs->bone_name.empty() ? "(请选择)" : bs->bone_name)) {
+            ui.text_input("筛选骨骼", s_bone_filter);
+            const std::string fl = to_lower_copy_ascii(s_bone_filter);
+            for (usize i = 0; i < joints.size(); ++i) {
+                const auto& jn = joints[i].name;
+                if (!fl.empty() && to_lower_copy_ascii(jn).find(fl) == std::string::npos) {
+                    continue;
+                }
+                ui.push_id(static_cast<i32>(i));
+                if (ui.selectable(jn, jn == bs->bone_name)) {
+                    bs->bone_name = jn;
+                }
+                ui.pop_id();
+            }
+            ui.end_combo();
+        }
+        if (ui.button("自动识别右手骨骼")) {
+            bs->bone_name = resolve_socket_bone_name(*target_anim->asset);
+        }
+    } else {
+        std::string bn = bs->bone_name;
+        if (ui.text_input("骨骼名称 (bone_name)", bn)) {
+            bs->bone_name = std::move(bn);
+        }
+    }
+
+    ui.drag_float3("局部偏移 (local_offset)", bs->local_offset, 0.02f, -10.0f, 10.0f);
+    ui.drag_float3("局部旋转° (local_euler_deg)", bs->local_euler_deg, 1.0f, -180.0f, 180.0f);
+    ui.pop_id();
+}
+
+void draw_locomotion_clip_slot(
+    ui::UiContext& ui,
+    std::string_view label,
+    std::string& override_name,
+    std::string_view auto_name,
+    const SkeletonAsset& asset,
+    std::string& shared_filter,
+    bool& changed) {
+    const std::string preview = override_name.empty()
+                                    ? std::format("[自动] {}", auto_name)
+                                    : override_name;
+    ui.push_id(label);
+    if (ui.begin_combo(label, preview)) {
+        if (ui.selectable(std::format("[自动] {}", auto_name), override_name.empty())) {
+            override_name.clear();
+            changed = true;
+        }
+        ui.text_input("搜索动作", shared_filter);
+        const std::string fl = to_lower_copy_ascii(shared_filter);
+        for (usize i = 0; i < asset.clips.size(); ++i) {
+            const auto& cname = asset.clips[i].name;
+            if (!fl.empty() && to_lower_copy_ascii(cname).find(fl) == std::string::npos) {
+                continue;
+            }
+            ui.push_id(static_cast<i32>(i));
+            if (ui.selectable(std::format("[{:03}] {}", i, cname), override_name == cname)) {
+                override_name = cname;
+                changed = true;
+            }
+            ui.pop_id();
+        }
+        ui.end_combo();
+    }
+    ui.pop_id();
+}
+
+void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selected_entity) {
+    auto& world = scene.world();
+    auto* cc = world.try_get<CharacterControllerComponent>(selected_entity);
+    if (!cc) return;
+
+    ui.push_id("CharacterControllerComponent");
+    if (!ui.collapsing_header("CharacterControllerComponent", true)) {
+        ui.pop_id();
+        return;
+    }
+
+    ui.label(std::format("接地: {} | 水平速度: {:.2f} m/s | 滞空: {:.2f}s | 碰撞: {}",
+                         cc->grounded ? "是" : "否", cc->horizontal_speed, cc->air_time, cc->collision_count),
+             {0.62f, 0.84f, 0.72f, 1.0f});
+
+    ui.checkbox("启用控制器", cc->enabled);
+    ui.same_line();
+    ui.checkbox("接收输入", cc->accept_input);
+    ui.checkbox("相机相对移动", cc->camera_relative_movement);
+    ui.same_line();
+    ui.checkbox("驱动动画", cc->drive_animator);
+
+    if (ui.collapsing_header("移动手感参数", false)) {
+        ui.slider_float("步行速度", cc->walk_speed, 0.0f, 20.0f);
+        ui.slider_float("奔跑速度", cc->run_speed, 0.0f, 25.0f);
+        ui.slider_float("加速度", cc->acceleration, 1.0f, 60.0f);
+        ui.slider_float("减速度", cc->deceleration, 1.0f, 60.0f);
+        ui.slider_float("空中控制率", cc->air_control, 0.0f, 1.0f);
+        ui.slider_float("跳跃初速", cc->jump_speed, 0.0f, 20.0f);
+        ui.slider_float("土狼时间 (s)", cc->coyote_time_sec, 0.0f, 0.4f);
+        ui.slider_float("跳跃缓冲 (s)", cc->jump_buffer_sec, 0.0f, 0.4f);
+        ui.slider_float("转向速度 (rad/s)", cc->turn_speed_rad, 0.5f, 30.0f);
+        ui.slider_float("模型偏航修正°", cc->model_yaw_offset_deg, -180.0f, 180.0f);
+    }
+
+    if (ui.collapsing_header("胶囊体与地形", false)) {
+        ui.slider_float("胶囊半径", cc->capsule_radius, 0.05f, 2.0f);
+        ui.slider_float("胶囊半高", cc->capsule_half_height, 0.1f, 4.0f);
+        ui.slider_float("最大坡度 cos", cc->max_slope_cos, 0.1f, 0.99f);
+        if (ui.button("按模型包围盒适配胶囊体")) {
+            (void)try_fit_entity_capsule(world, selected_entity, *cc);
+        }
+    }
+
+    auto* anim = world.try_get<AnimatorComponent>(selected_entity);
+    if (ui.collapsing_header("动画状态机配置", true)) {
+        bool need_rebuild = false;
+        if (ui.slider_float("步行阈值 (m/s)", cc->walk_threshold, 0.05f, 5.0f)) {
+            need_rebuild = true;
+        }
+        if (ui.slider_float("奔跑阈值 (m/s)", cc->run_threshold, 0.5f, 12.0f)) {
+            need_rebuild = true;
+        }
+        if (anim && anim->asset && !anim->asset->clips.empty()) {
+            const auto auto_binds = resolve_locomotion_clips(*anim->asset);
+            auto clip_name_at = [&](usize idx) -> std::string_view {
+                return idx < anim->asset->clips.size() ? anim->asset->clips[idx].name : std::string_view{"(无)"};
+            };
+            static std::string s_loco_filter{};
+            draw_locomotion_clip_slot(ui, "待机 (Idle)", cc->idle_clip_name, clip_name_at(auto_binds.idle_clip), *anim->asset, s_loco_filter, need_rebuild);
+            draw_locomotion_clip_slot(ui, "步行 (Walk)", cc->walk_clip_name, clip_name_at(auto_binds.walk_clip), *anim->asset, s_loco_filter, need_rebuild);
+            draw_locomotion_clip_slot(ui, "奔跑 (Run)", cc->run_clip_name, clip_name_at(auto_binds.run_clip), *anim->asset, s_loco_filter, need_rebuild);
+            draw_locomotion_clip_slot(ui, "跳跃 (Jump)", cc->jump_clip_name, clip_name_at(auto_binds.jump_clip), *anim->asset, s_loco_filter, need_rebuild);
+            draw_locomotion_clip_slot(ui, "攻击 (Attack)", cc->attack_clip_name, clip_name_at(auto_binds.attack_clip), *anim->asset, s_loco_filter, need_rebuild);
+
+            if (ui.button("重置为自动匹配")) {
+                cc->idle_clip_name.clear();
+                cc->walk_clip_name.clear();
+                cc->run_clip_name.clear();
+                cc->jump_clip_name.clear();
+                cc->attack_clip_name.clear();
+                need_rebuild = true;
+            }
+            ui.same_line();
+            if (ui.button("立即应用状态机") || need_rebuild) {
+                apply_character_locomotion(*anim, *cc);
+            }
+        } else {
+            ui.label("提示: 当前实体无 AnimatorComponent 或无动作剪辑", {0.98f, 0.80f, 0.34f, 1.0f});
+        }
+    }
+
+    // 配置自检与一键修复
+    ui.separator();
+    ui.label("配置自检:", {0.68f, 0.78f, 0.90f, 1.0f});
+    bool all_ok = true;
+    if (anim && anim->asset && cc->drive_animator && anim->state_machine.states.empty()) {
+        all_ok = false;
+        ui.label("⚠ 移动状态机尚未初始化", {1.0f, 0.80f, 0.32f, 1.0f});
+        ui.same_line();
+        if (ui.button("初始化状态机")) {
+            apply_character_locomotion(*anim, *cc);
+        }
+    }
+    if (!scene_has_static_ground(world)) {
+        all_ok = false;
+        ui.label("⚠ 场景内未检测到 Static 刚体地面，播放时角色会持续下坠", {1.0f, 0.48f, 0.34f, 1.0f});
+    }
+    const std::string self_name = entity_display_name(world, selected_entity);
+    if (!find_spring_arm_for_target(world, selected_entity, self_name).is_valid()) {
+        all_ok = false;
+        ui.label("⚠ 尚未绑定弹簧臂第三人称相机", {1.0f, 0.80f, 0.32f, 1.0f});
+        if (ui.button("一键创建/绑定第三人称相机")) {
+            ensure_spring_arm_for_character(scene, selected_entity);
+        }
+    }
+    if (all_ok) {
+        ui.label("✓ 第三人称角色配置就绪", {0.36f, 0.92f, 0.56f, 1.0f});
+    }
+    ui.pop_id();
+}
+
+void draw_spring_arm_camera_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selected_entity) {
+    auto& world = scene.world();
+    auto* arm = world.try_get<SpringArmCameraComponent>(selected_entity);
+    if (!arm) return;
+
+    ui.push_id("SpringArmCameraComponent");
+    if (!ui.collapsing_header("SpringArmCameraComponent", true)) {
+        ui.pop_id();
+        return;
+    }
+
+    ui.label(std::format("当前臂长: {:.2f} m | 防穿墙: {}",
+                         arm->current_arm_length, arm->collision_hit ? "已回缩" : "畅通"),
+             arm->collision_hit ? math::Color{1.0f, 0.80f, 0.32f, 1.0f} : math::Color{0.62f, 0.80f, 0.94f, 1.0f});
+
+    bool changed = false;
+    changed |= ui.checkbox("启用弹簧臂", arm->enabled);
+    ui.same_line();
+    changed |= ui.checkbox("编辑态实时预览", arm->preview_in_editor);
+
+    // 目标实体下拉选择（角色控制器置顶）
+    ecs::Entity target_e = resolve_spring_arm_target(world, *arm);
+    const std::string target_preview = target_e.is_valid()
+                                           ? entity_display_name(world, target_e)
+                                           : (arm->target_name.empty() ? "(未绑定)" : std::format("{} [未找到]", arm->target_name));
+    if (ui.begin_combo("跟随目标", target_preview)) {
+        if (ui.selectable("(无)", !target_e.is_valid())) {
+            arm->target_entity = ecs::Entity::invalid();
+            arm->target_name.clear();
+            target_e = ecs::Entity::invalid();
+        }
+        world.view<TransformComponent>().each([&](ecs::Entity e, const TransformComponent&) {
+            if (e == selected_entity || !world.has<CharacterControllerComponent>(e)) return;
+            const std::string name = entity_display_name(world, e);
+            ui.push_id(static_cast<i32>(e.index()));
+            if (ui.selectable(std::format("[角色] {}", name), e == target_e)) {
+                arm->target_entity = e;
+                arm->target_name = name;
+                target_e = e;
+                changed = true;
+            }
+            ui.pop_id();
+        });
+        world.view<TransformComponent>().each([&](ecs::Entity e, const TransformComponent&) {
+            if (e == selected_entity || world.has<CharacterControllerComponent>(e)) return;
+            const std::string name = entity_display_name(world, e);
+            ui.push_id(static_cast<i32>(e.index()));
+            if (ui.selectable(name, e == target_e)) {
+                arm->target_entity = e;
+                arm->target_name = name;
+                target_e = e;
+                changed = true;
+            }
+            ui.pop_id();
+        });
+        ui.end_combo();
+    }
+
+    std::string tname = arm->target_name;
+    if (ui.text_input("目标名称 (target_name)", tname)) {
+        arm->target_name = std::move(tname);
+        arm->target_entity = ecs::Entity::invalid();
+        changed = true;
+    }
+
+    // 常用机位预设
+    ui.label("视角预设:", {0.68f, 0.78f, 0.90f, 1.0f});
+    if (ui.button("标准背后")) {
+        arm->target_offset = {0.0f, 1.45f, 0.0f};
+        arm->shoulder_offset = {0.0f, 0.0f, 0.0f};
+        arm->arm_length = 4.4f;
+        arm->pitch_deg = -16.0f;
+        changed = true;
+    }
+    ui.same_line();
+    if (ui.button("右侧过肩")) {
+        arm->target_offset = {0.0f, 1.50f, 0.0f};
+        arm->shoulder_offset = {0.58f, 0.14f, 0.0f};
+        arm->arm_length = 3.1f;
+        arm->pitch_deg = -10.0f;
+        changed = true;
+    }
+    ui.same_line();
+    if (ui.button("远景广角")) {
+        arm->target_offset = {0.0f, 1.60f, 0.0f};
+        arm->shoulder_offset = {0.0f, 0.35f, 0.0f};
+        arm->arm_length = 7.5f;
+        arm->pitch_deg = -24.0f;
+        changed = true;
+    }
+
+    if (ui.collapsing_header("机位与偏移", true)) {
+        changed |= ui.drag_float3("目标枢轴偏移", arm->target_offset, 0.04f, -5.0f, 5.0f);
+        changed |= ui.drag_float3("过肩偏移", arm->shoulder_offset, 0.02f, -3.0f, 3.0f);
+        changed |= ui.slider_float("偏航角 (yaw°)", arm->yaw_deg, -180.0f, 180.0f);
+        changed |= ui.slider_float("俯仰角 (pitch°)", arm->pitch_deg, -89.0f, 89.0f);
+        ui.slider_float("最小俯仰角°", arm->min_pitch_deg, -89.0f, 0.0f);
+        ui.slider_float("最大俯仰角°", arm->max_pitch_deg, 0.0f, 89.0f);
+        changed |= ui.slider_float("臂长 (m)", arm->arm_length, 0.3f, 25.0f);
+        ui.slider_float("最小臂长 (m)", arm->min_arm_length, 0.3f, 12.0f);
+        ui.slider_float("最大臂长 (m)", arm->max_arm_length, 1.0f, 25.0f);
+    }
+
+    if (ui.collapsing_header("防穿墙与输入灵敏度", false)) {
+        ui.slider_float("探针半径 (m)", arm->probe_radius, 0.05f, 2.0f);
+        ui.slider_float("跟随刚度", arm->follow_stiffness, 1.0f, 40.0f);
+        ui.slider_float("回缩速度", arm->retract_speed, 1.0f, 60.0f);
+        ui.slider_float("恢复速度", arm->recover_speed, 1.0f, 30.0f);
+        ui.slider_float("鼠标灵敏度", arm->mouse_sensitivity, 0.02f, 1.0f);
+        ui.slider_float("手柄转速 (°/s)", arm->gamepad_look_speed_deg, 20.0f, 300.0f);
+        ui.slider_float("滚轮缩放灵敏度", arm->zoom_sensitivity, 0.1f, 2.5f);
+        ui.checkbox("接收视角输入", arm->accept_input);
+        ui.same_line();
+        ui.checkbox("同步目标朝向", arm->sync_target_reference_yaw);
+    }
+
+    if (ui.button("设为唯一主相机")) {
+        make_camera_primary(world, selected_entity);
+    }
+    ui.same_line();
+    if (ui.button("立即同步机位预览") || (changed && arm->enabled && arm->preview_in_editor)) {
+        if (auto* cam_tf = world.try_get<TransformComponent>(selected_entity)) {
+            (void)preview_spring_arm_camera(world, *cam_tf, *arm);
+            scene.update_transforms();
+        }
+    }
+
+    // 配置自检与一键修复
+    ui.separator();
+    ui.label("配置自检:", {0.68f, 0.78f, 0.90f, 1.0f});
+    bool all_ok = true;
+    auto* cam = world.try_get<CameraComponent>(selected_entity);
+    if (!cam) {
+        all_ok = false;
+        ui.label("⚠ 当前实体缺少 CameraComponent", {1.0f, 0.48f, 0.34f, 1.0f});
+        ui.same_line();
+        if (ui.button("补齐主相机")) {
+            make_camera_primary(world, selected_entity);
+        }
+    } else if (!cam->primary) {
+        all_ok = false;
+        ui.label("⚠ 当前相机不是 primary 主相机", {1.0f, 0.80f, 0.32f, 1.0f});
+        ui.same_line();
+        if (ui.button("设为主相机")) {
+            make_camera_primary(world, selected_entity);
+        }
+    }
+    if (!resolve_spring_arm_target(world, *arm).is_valid()) {
+        all_ok = false;
+        ui.label("⚠ 尚未绑定有效跟随目标", {1.0f, 0.80f, 0.32f, 1.0f});
+    }
+    if (all_ok) {
+        ui.label("✓ 弹簧臂相机配置就绪", {0.36f, 0.92f, 0.56f, 1.0f});
+    }
+    ui.pop_id();
+}
+
 } // namespace
 
 void ReflectInspector::draw_entity_inspector(
@@ -687,125 +1313,12 @@ void ReflectInspector::draw_entity_inspector(
 
     // 骨骼动画播放器控制面板（支持 256 骨骼、多动作搜索浏览、时间轴预览、Crossfade 与状态机）
     if (auto* anim = world.try_get<AnimatorComponent>(selected_entity)) {
-        if (ui.collapsing_header("AnimatorComponent", true)) {
-            const usize bone_cnt = anim->asset ? anim->asset->skeleton.joints.size() : 0u;
-            const usize clip_cnt = anim->asset ? anim->asset->clips.size() : 0u;
-            ui.label(std::format("骨骼: {} | 动作: {}", bone_cnt, clip_cnt), {0.62f, 0.78f, 0.92f, 1.0f});
-
-            ui.checkbox("播放动画", anim->playing);
-            ui.same_line();
-            ui.checkbox("循环", anim->looping);
-            ui.slider_float("播放速度", anim->speed, 0.1f, 3.0f);
-
-            if (anim->asset && !anim->asset->clips.empty()) {
-                anim->clip_index = std::min(anim->clip_index, clip_cnt - 1u);
-                const f32 cur_dur = std::max(anim->asset->clips[anim->clip_index].duration, 0.01f);
-                if (ui.slider_float("时间进度 (s)", anim->time_sec, 0.0f, cur_dur)) {
-                    const bool was_playing = anim->playing;
-                    anim->playing = false;
-                    advance_animator(*anim, 0.0f);
-                    anim->playing = was_playing;
-                }
-
-                if (clip_cnt <= 6u) {
-                    ui.label("交叉切换动作 (0.3s Crossfade):", {0.62f, 0.72f, 0.84f, 1.0f});
-                    for (usize i = 0; i < clip_cnt; ++i) {
-                        if (i > 0) ui.same_line();
-                        const bool active = (anim->clip_index == i);
-                        if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
-                        if (ui.button(anim->asset->clips[i].name)) {
-                            anim->crossfade_to(i, 0.3f);
-                            advance_animator(*anim, 0.0f);
-                        }
-                        if (active) ui.pop_button_colors();
-                    }
-                } else {
-                    const auto& cur_clip = anim->asset->clips[anim->clip_index];
-                    ui.label(std::format("当前 [{}/{}]: {} ({:.2f}s)",
-                                         anim->clip_index + 1u, clip_cnt, cur_clip.name, cur_clip.duration),
-                             {0.46f, 0.88f, 0.72f, 1.0f});
-                    if (ui.button("◀ 上一个")) {
-                        const usize prev = (anim->clip_index + clip_cnt - 1u) % clip_cnt;
-                        anim->crossfade_to(prev, 0.25f);
-                        advance_animator(*anim, 0.0f);
-                    }
-                    ui.same_line();
-                    if (ui.button("▶ 下一个")) {
-                        const usize next = (anim->clip_index + 1u) % clip_cnt;
-                        anim->crossfade_to(next, 0.25f);
-                        advance_animator(*anim, 0.0f);
-                    }
-                    static std::string s_clip_filter{};
-                    ui.text_input("动作筛选", s_clip_filter);
-                    std::string filter_lower;
-                    filter_lower.reserve(s_clip_filter.size());
-                    for (char c : s_clip_filter) {
-                        filter_lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
-                    }
-                    if (ui.begin_child("anim_clip_list", {0.0f, 150.0f}, true)) {
-                        for (usize i = 0; i < clip_cnt; ++i) {
-                            const auto& cname = anim->asset->clips[i].name;
-                            if (!filter_lower.empty()) {
-                                std::string name_lower;
-                                name_lower.reserve(cname.size());
-                                for (char c : cname) {
-                                    name_lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
-                                }
-                                if (name_lower.find(filter_lower) == std::string::npos) {
-                                    continue;
-                                }
-                            }
-                            const bool active = (anim->clip_index == i);
-                            ui.push_id(static_cast<i32>(i));
-                            if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
-                            if (ui.button(std::format("[{:03}] {} ({:.2f}s)", i, cname, anim->asset->clips[i].duration), {-1.0f, 0.0f})) {
-                                anim->crossfade_to(i, 0.25f);
-                                advance_animator(*anim, 0.0f);
-                            }
-                            if (active) ui.pop_button_colors();
-                            ui.pop_id();
-                        }
-                        ui.end_child();
-                    }
-                }
-            }
-            if (anim->state_machine.active) {
-                ui.label(std::format("状态机当前状态: {}", anim->state_machine.current_state_name()),
-                         {0.46f, 0.88f, 0.72f, 1.0f});
-                bool alert = anim->state_machine.get_bool("alert");
-                if (ui.toggle_switch("警戒状态 (alert)", alert)) {
-                    anim->state_machine.set_bool("alert", alert);
-                }
-            }
-            if (anim->blending) {
-                ui.label(std::format("混合进度: {:.0f}%",
-                                     math::saturate(anim->blend_elapsed / std::max(anim->blend_duration, 1e-4f)) * 100.0f));
-            } else {
-                ui.label(anim->playing ? "播放状态: 播放中" : "播放状态: 已暂停",
-                         {0.62f, 0.72f, 0.84f, 1.0f});
-            }
-            if (!anim->last_event_name.empty()) {
-                ui.label(std::format("最近事件: {} (第 {} 次)", anim->last_event_name, anim->event_count),
-                         {1.0f, 0.84f, 0.36f, 1.0f});
-            } else {
-                ui.label("最近事件: (无)", {0.56f, 0.64f, 0.74f, 1.0f});
-            }
-        }
+        draw_animator_panel(ui, *anim);
     }
 
-    draw_component_ui_if_present<BoneSocketComponent>(ui, world, selected_entity, registry);
-    draw_component_ui_if_present<CharacterControllerComponent>(ui, world, selected_entity, registry);
-    if (const auto* cc = world.try_get<CharacterControllerComponent>(selected_entity)) {
-        ui.label(std::format("接地: {} | 水平速度: {:.2f} m/s | 滞空: {:.2f}s",
-                             cc->grounded ? "是" : "否", cc->horizontal_speed, cc->air_time),
-                 {0.62f, 0.84f, 0.72f, 1.0f});
-    }
-    draw_component_ui_if_present<SpringArmCameraComponent>(ui, world, selected_entity, registry);
-    if (const auto* arm = world.try_get<SpringArmCameraComponent>(selected_entity)) {
-        ui.label(std::format("当前臂长: {:.2f} m | 防穿墙: {}",
-                             arm->current_arm_length, arm->collision_hit ? "已回缩" : "畅通"),
-                 arm->collision_hit ? math::Color{1.0f, 0.80f, 0.32f, 1.0f} : math::Color{0.62f, 0.80f, 0.94f, 1.0f});
-    }
+    draw_bone_socket_panel(ui, scene, selected_entity);
+    draw_character_controller_panel(ui, scene, selected_entity);
+    draw_spring_arm_camera_panel(ui, scene, selected_entity);
     draw_component_ui_if_present<NavAgentComponent>(ui, world, selected_entity, registry);
     if (auto* nav = world.try_get<NavAgentComponent>(selected_entity)) {
         ui.push_id("nav_agent_actions");
@@ -966,7 +1479,12 @@ void ReflectInspector::draw_entity_inspector(
 
         if (!world.has<CharacterControllerComponent>(selected_entity)) {
             if (ui.button("+ 添加角色控制器 (CharacterController)", {-1.0f, 0.0f})) {
-                world.emplace<CharacterControllerComponent>(selected_entity, CharacterControllerComponent{});
+                CharacterControllerComponent cc{};
+                (void)try_fit_entity_capsule(world, selected_entity, cc);
+                if (auto* anim = world.try_get<AnimatorComponent>(selected_entity); anim && anim->asset) {
+                    apply_character_locomotion(*anim, cc);
+                }
+                world.emplace<CharacterControllerComponent>(selected_entity, std::move(cc));
             }
         } else if (ui.button("- 移除 CharacterController", {-1.0f, 0.0f})) {
             world.remove<CharacterControllerComponent>(selected_entity);
@@ -974,7 +1492,18 @@ void ReflectInspector::draw_entity_inspector(
 
         if (!world.has<SpringArmCameraComponent>(selected_entity)) {
             if (ui.button("+ 添加弹簧臂相机 (SpringArmCamera)", {-1.0f, 0.0f})) {
-                world.emplace<SpringArmCameraComponent>(selected_entity, SpringArmCameraComponent{});
+                make_camera_primary(world, selected_entity);
+                SpringArmCameraComponent arm{};
+                const ecs::Entity hero_e = find_first_character_entity(world);
+                if (hero_e.is_valid() && hero_e != selected_entity) {
+                    arm.target_entity = hero_e;
+                    arm.target_name = entity_display_name(world, hero_e);
+                }
+                if (auto* cam_tf = world.try_get<TransformComponent>(selected_entity)) {
+                    (void)preview_spring_arm_camera(world, *cam_tf, arm);
+                }
+                world.emplace<SpringArmCameraComponent>(selected_entity, std::move(arm));
+                scene.update_transforms();
             }
         } else if (ui.button("- 移除 SpringArmCamera", {-1.0f, 0.0f})) {
             world.remove<SpringArmCameraComponent>(selected_entity);
@@ -1031,125 +1560,12 @@ void ReflectInspector::draw_ui(
 
     // 骨骼动画播放器控制面板（支持 256 骨骼、多动作搜索浏览、时间轴预览、Crossfade 与状态机）
     if (auto* anim = world.try_get<AnimatorComponent>(selected_entity)) {
-        if (ui.collapsing_header("AnimatorComponent", true)) {
-            const usize bone_cnt = anim->asset ? anim->asset->skeleton.joints.size() : 0u;
-            const usize clip_cnt = anim->asset ? anim->asset->clips.size() : 0u;
-            ui.label(std::format("骨骼: {} | 动作: {}", bone_cnt, clip_cnt), {0.62f, 0.78f, 0.92f, 1.0f});
-
-            ui.checkbox("播放动画", anim->playing);
-            ui.same_line();
-            ui.checkbox("循环", anim->looping);
-            ui.slider_float("播放速度", anim->speed, 0.1f, 3.0f);
-
-            if (anim->asset && !anim->asset->clips.empty()) {
-                anim->clip_index = std::min(anim->clip_index, clip_cnt - 1u);
-                const f32 cur_dur = std::max(anim->asset->clips[anim->clip_index].duration, 0.01f);
-                if (ui.slider_float("时间进度 (s)", anim->time_sec, 0.0f, cur_dur)) {
-                    const bool was_playing = anim->playing;
-                    anim->playing = false;
-                    advance_animator(*anim, 0.0f);
-                    anim->playing = was_playing;
-                }
-
-                if (clip_cnt <= 6u) {
-                    ui.label("交叉切换动作 (0.3s Crossfade):", {0.62f, 0.72f, 0.84f, 1.0f});
-                    for (usize i = 0; i < clip_cnt; ++i) {
-                        if (i > 0) ui.same_line();
-                        const bool active = (anim->clip_index == i);
-                        if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
-                        if (ui.button(anim->asset->clips[i].name)) {
-                            anim->crossfade_to(i, 0.3f);
-                            advance_animator(*anim, 0.0f);
-                        }
-                        if (active) ui.pop_button_colors();
-                    }
-                } else {
-                    const auto& cur_clip = anim->asset->clips[anim->clip_index];
-                    ui.label(std::format("当前 [{}/{}]: {} ({:.2f}s)",
-                                         anim->clip_index + 1u, clip_cnt, cur_clip.name, cur_clip.duration),
-                             {0.46f, 0.88f, 0.72f, 1.0f});
-                    if (ui.button("◀ 上一个")) {
-                        const usize prev = (anim->clip_index + clip_cnt - 1u) % clip_cnt;
-                        anim->crossfade_to(prev, 0.25f);
-                        advance_animator(*anim, 0.0f);
-                    }
-                    ui.same_line();
-                    if (ui.button("▶ 下一个")) {
-                        const usize next = (anim->clip_index + 1u) % clip_cnt;
-                        anim->crossfade_to(next, 0.25f);
-                        advance_animator(*anim, 0.0f);
-                    }
-                    static std::string s_clip_filter{};
-                    ui.text_input("动作筛选", s_clip_filter);
-                    std::string filter_lower;
-                    filter_lower.reserve(s_clip_filter.size());
-                    for (char c : s_clip_filter) {
-                        filter_lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
-                    }
-                    if (ui.begin_child("anim_clip_list", {0.0f, 150.0f}, true)) {
-                        for (usize i = 0; i < clip_cnt; ++i) {
-                            const auto& cname = anim->asset->clips[i].name;
-                            if (!filter_lower.empty()) {
-                                std::string name_lower;
-                                name_lower.reserve(cname.size());
-                                for (char c : cname) {
-                                    name_lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
-                                }
-                                if (name_lower.find(filter_lower) == std::string::npos) {
-                                    continue;
-                                }
-                            }
-                            const bool active = (anim->clip_index == i);
-                            ui.push_id(static_cast<i32>(i));
-                            if (active) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
-                            if (ui.button(std::format("[{:03}] {} ({:.2f}s)", i, cname, anim->asset->clips[i].duration), {-1.0f, 0.0f})) {
-                                anim->crossfade_to(i, 0.25f);
-                                advance_animator(*anim, 0.0f);
-                            }
-                            if (active) ui.pop_button_colors();
-                            ui.pop_id();
-                        }
-                        ui.end_child();
-                    }
-                }
-            }
-            if (anim->state_machine.active) {
-                ui.label(std::format("状态机当前状态: {}", anim->state_machine.current_state_name()),
-                         {0.46f, 0.88f, 0.72f, 1.0f});
-                bool alert = anim->state_machine.get_bool("alert");
-                if (ui.toggle_switch("警戒状态 (alert)", alert)) {
-                    anim->state_machine.set_bool("alert", alert);
-                }
-            }
-            if (anim->blending) {
-                ui.label(std::format("混合进度: {:.0f}%",
-                                     math::saturate(anim->blend_elapsed / std::max(anim->blend_duration, 1e-4f)) * 100.0f));
-            } else {
-                ui.label(anim->playing ? "播放状态: 播放中" : "播放状态: 已暂停",
-                         {0.62f, 0.72f, 0.84f, 1.0f});
-            }
-            if (!anim->last_event_name.empty()) {
-                ui.label(std::format("最近事件: {} (第 {} 次)", anim->last_event_name, anim->event_count),
-                         {1.0f, 0.84f, 0.36f, 1.0f});
-            } else {
-                ui.label("最近事件: (无)", {0.56f, 0.64f, 0.74f, 1.0f});
-            }
-        }
+        draw_animator_panel(ui, *anim);
     }
 
-    draw_component_ui_if_present<BoneSocketComponent>(ui, world, selected_entity, registry);
-    draw_component_ui_if_present<CharacterControllerComponent>(ui, world, selected_entity, registry);
-    if (const auto* cc = world.try_get<CharacterControllerComponent>(selected_entity)) {
-        ui.label(std::format("接地: {} | 水平速度: {:.2f} m/s | 滞空: {:.2f}s",
-                             cc->grounded ? "是" : "否", cc->horizontal_speed, cc->air_time),
-                 {0.62f, 0.84f, 0.72f, 1.0f});
-    }
-    draw_component_ui_if_present<SpringArmCameraComponent>(ui, world, selected_entity, registry);
-    if (const auto* arm = world.try_get<SpringArmCameraComponent>(selected_entity)) {
-        ui.label(std::format("当前臂长: {:.2f} m | 防穿墙: {}",
-                             arm->current_arm_length, arm->collision_hit ? "已回缩" : "畅通"),
-                 arm->collision_hit ? math::Color{1.0f, 0.80f, 0.32f, 1.0f} : math::Color{0.62f, 0.80f, 0.94f, 1.0f});
-    }
+    draw_bone_socket_panel(ui, scene, selected_entity);
+    draw_character_controller_panel(ui, scene, selected_entity);
+    draw_spring_arm_camera_panel(ui, scene, selected_entity);
     draw_component_ui_if_present<NavAgentComponent>(ui, world, selected_entity, registry);
     if (auto* nav = world.try_get<NavAgentComponent>(selected_entity)) {
         ui.push_id("nav_agent_actions");

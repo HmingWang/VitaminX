@@ -143,6 +143,37 @@ bool contains_any(std::string_view lower, std::span<const std::string_view> toke
     return false;
 }
 
+bool equals_ignore_case_ascii(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (usize i = 0; i < a.size(); ++i) {
+        const auto ca = static_cast<unsigned char>(a[i]);
+        const auto cb = static_cast<unsigned char>(b[i]);
+        if (std::tolower(ca) != std::tolower(cb)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<usize> find_clip_by_name(const SkeletonAsset& asset, std::string_view name) noexcept {
+    if (name.empty()) {
+        return std::nullopt;
+    }
+    for (usize i = 0; i < asset.clips.size(); ++i) {
+        if (asset.clips[i].name == name) {
+            return i;
+        }
+    }
+    for (usize i = 0; i < asset.clips.size(); ++i) {
+        if (equals_ignore_case_ascii(asset.clips[i].name, name)) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<usize> find_clip_by_priority(
     const std::vector<std::string>& lower_names,
     std::span<const std::string_view> exact_names,
@@ -409,6 +440,35 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
     return out;
 }
 
+LocomotionClipBindings resolve_locomotion_clips(
+    const SkeletonAsset& asset,
+    const CharacterControllerComponent& cc) noexcept {
+    LocomotionClipBindings out = resolve_locomotion_clips(asset);
+    if (asset.clips.empty()) {
+        return out;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.idle_clip_name)) {
+        out.idle_clip = *idx;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.walk_clip_name)) {
+        out.walk_clip = *idx;
+        out.has_walk = true;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.run_clip_name)) {
+        out.run_clip = *idx;
+        out.has_run = true;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.jump_clip_name)) {
+        out.jump_clip = *idx;
+        out.has_jump = true;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.attack_clip_name)) {
+        out.attack_clip = *idx;
+        out.has_attack = true;
+    }
+    return out;
+}
+
 std::string resolve_socket_bone_name(
     const SkeletonAsset& asset,
     std::span<const std::string_view> preferred,
@@ -512,6 +572,117 @@ void configure_locomotion_state_machine(
     anim.playing = true;
     anim.blending = false;
     advance_animator(anim, 0.0f);
+}
+
+void apply_character_locomotion(
+    AnimatorComponent& anim,
+    const CharacterControllerComponent& cc) {
+    if (!anim.asset) {
+        return;
+    }
+    const auto bindings = resolve_locomotion_clips(*anim.asset, cc);
+    configure_locomotion_state_machine(anim, bindings, cc.walk_threshold, cc.run_threshold);
+}
+
+bool fit_capsule_to_bounds(
+    CharacterControllerComponent& cc,
+    const math::Aabb& local_bounds,
+    math::Vec3 scale) noexcept {
+    if (!local_bounds.is_valid()) {
+        return false;
+    }
+    const math::Vec3 raw_size = local_bounds.size();
+    const f32 sx = std::max(0.01f, raw_size.x * std::max(0.001f, math::abs_f32(scale.x)));
+    const f32 sy = std::max(0.01f, raw_size.y * std::max(0.001f, math::abs_f32(scale.y)));
+    const f32 sz = std::max(0.01f, raw_size.z * std::max(0.001f, math::abs_f32(scale.z)));
+    const f32 radius = std::clamp(std::max(sx, sz) * 0.38f, 0.15f, 1.5f);
+    const f32 half_height = std::clamp(sy * 0.5f - radius, 0.15f, 2.5f);
+    cc.capsule_radius = radius;
+    cc.capsule_half_height = half_height;
+    return true;
+}
+
+ecs::Entity resolve_spring_arm_target(
+    ecs::World& world,
+    SpringArmCameraComponent& arm) noexcept {
+    if (arm.target_entity.is_valid() && world.alive(arm.target_entity)) {
+        if (!arm.target_name.empty()) {
+            const auto* nc = world.try_get<NameComponent>(arm.target_entity);
+            if (!nc || nc->name != arm.target_name) {
+                arm.target_entity = ecs::Entity::invalid();
+            }
+        } else if (const auto* nc = world.try_get<NameComponent>(arm.target_entity); nc && !nc->name.empty()) {
+            arm.target_name = nc->name;
+        }
+    } else {
+        arm.target_entity = ecs::Entity::invalid();
+    }
+
+    if (!arm.target_entity.is_valid() && !arm.target_name.empty()) {
+        world.view<NameComponent>().each([&](ecs::Entity e, const NameComponent& nc) {
+            if (!arm.target_entity.is_valid() && nc.name == arm.target_name) {
+                arm.target_entity = e;
+            }
+        });
+    }
+    return (arm.target_entity.is_valid() && world.alive(arm.target_entity))
+               ? arm.target_entity
+               : ecs::Entity::invalid();
+}
+
+bool preview_spring_arm_camera(
+    ecs::World& world,
+    TransformComponent& cam_tf,
+    SpringArmCameraComponent& arm) noexcept {
+    const ecs::Entity target = resolve_spring_arm_target(world, arm);
+    if (!target.is_valid()) {
+        return false;
+    }
+    const auto* target_tf = world.try_get<TransformComponent>(target);
+    if (!target_tf) {
+        return false;
+    }
+    const math::Vec3 world_pos = target_tf->world_matrix.cols[3].xyz();
+    const math::Vec3 target_pos = std::isfinite(world_pos.x) && std::isfinite(world_pos.y) && std::isfinite(world_pos.z)
+                                      ? world_pos
+                                      : target_tf->local.position;
+    const f32 lo_arm = std::max(0.2f, std::min(arm.min_arm_length, arm.max_arm_length));
+    const f32 hi_arm = std::max(lo_arm, arm.max_arm_length);
+    const f32 target_arm_len = std::clamp(arm.arm_length, lo_arm, hi_arm);
+
+    const f32 lo_pitch = std::min(arm.min_pitch_deg, arm.max_pitch_deg);
+    const f32 hi_pitch = std::max(arm.min_pitch_deg, arm.max_pitch_deg);
+    arm.pitch_deg = std::clamp(arm.pitch_deg, lo_pitch, hi_pitch);
+
+    arm.smoothed_pivot = target_pos + arm.target_offset;
+    arm.current_arm_length = target_arm_len;
+    arm.hit_distance = target_arm_len;
+    arm.collision_hit = false;
+    arm.initialized = true;
+
+    const math::Vec3 fwd = arm.forward();
+    const math::Vec3 right = math::normalize_safe(math::cross(fwd, math::Vec3::up()), math::Vec3::right());
+    const math::Vec3 up = math::normalize_safe(math::cross(right, fwd), math::Vec3::up());
+    const math::Vec3 pivot = arm.smoothed_pivot +
+                             right * arm.shoulder_offset.x +
+                             up * arm.shoulder_offset.y +
+                             fwd * arm.shoulder_offset.z;
+
+    cam_tf.local.position = pivot - fwd * arm.current_arm_length;
+    math::Mat3 rot_m{};
+    rot_m.cols[0] = right;
+    rot_m.cols[1] = up;
+    rot_m.cols[2] = -fwd;
+    cam_tf.local.rotation = math::Quat::from_mat3(rot_m).normalize();
+    cam_tf.world_matrix = cam_tf.local.to_mat4();
+    cam_tf.dirty = true;
+
+    if (arm.sync_target_reference_yaw) {
+        if (auto* target_cc = world.try_get<CharacterControllerComponent>(target)) {
+            target_cc->reference_yaw_rad = arm.yaw_rad();
+        }
+    }
+    return true;
 }
 
 void step_character_controller(
@@ -622,8 +793,11 @@ void step_character_controller(
             cc.facing_yaw_rad + math::to_radians(cc.model_yaw_offset_deg)));
     }
 
-    // 同步动画状态机参数
+    // 同步动画状态机参数（若手动挂组件后尚未初始化状态机，自动懒初始化）
     if (cc.drive_animator && anim != nullptr && anim->asset != nullptr) {
+        if (anim->state_machine.states.empty()) {
+            apply_character_locomotion(*anim, cc);
+        }
         auto& sm = anim->state_machine;
         sm.set_float("speed", cc.horizontal_speed);
         sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold);
@@ -651,19 +825,13 @@ void step_spring_arm_camera(
         return;
     }
 
-    // 若目标实体句柄失效但指定了名称，尝试按名称解析
-    if ((!arm.target_entity.is_valid() || !world.alive(arm.target_entity)) && !arm.target_name.empty()) {
-        world.view<NameComponent>().each([&](ecs::Entity e, const NameComponent& nc) {
-            if (!arm.target_entity.is_valid() && nc.name == arm.target_name) {
-                arm.target_entity = e;
-            }
-        });
-    }
-    if (!arm.target_entity.is_valid() || !world.alive(arm.target_entity)) {
+    // 解析并同步目标实体（支持 target_name 修改后自动切换重绑）
+    const ecs::Entity target = resolve_spring_arm_target(world, arm);
+    if (!target.is_valid()) {
         return;
     }
 
-    const auto* target_tf = world.try_get<TransformComponent>(arm.target_entity);
+    const auto* target_tf = world.try_get<TransformComponent>(target);
     if (!target_tf) {
         return;
     }

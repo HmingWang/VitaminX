@@ -10,7 +10,8 @@
 //   SpringArmCameraComponent（add_look_delta/add_zoom_delta/yaw_rad/forward）
 //   make_demo_skinned_humanoid()
 //   resolve_locomotion_clips(), resolve_socket_bone_name()
-//   configure_locomotion_state_machine()
+//   configure_locomotion_state_machine(), apply_character_locomotion()
+//   fit_capsule_to_bounds(), resolve_spring_arm_target(), preview_spring_arm_camera()
 //   step_character_controller(), step_spring_arm_camera()
 // 依赖：vx.core, vx.math, vx.ecs, vx.physics, vx.platform, :components, :animation
 // 用法：
@@ -71,6 +72,13 @@ struct CharacterControllerComponent {
     bool drive_animator{true};
     bool camera_relative_movement{true};
 
+    // 可选手动覆写动作剪辑名称（空串表示按规则自动匹配）
+    std::string idle_clip_name{};
+    std::string walk_clip_name{};
+    std::string run_clip_name{};
+    std::string jump_clip_name{};
+    std::string attack_clip_name{};
+
     // 输入与运行态
     math::Vec2 move_input{0.0f, 0.0f};
     bool sprint_requested{false};
@@ -118,6 +126,7 @@ struct SpringArmCameraComponent {
     f32 zoom_sensitivity{0.55f};
     bool accept_input{true};
     bool sync_target_reference_yaw{true};
+    bool preview_in_editor{true};
 
     // 运行态
     f32 current_arm_length{4.2f};
@@ -161,6 +170,11 @@ SkeletonAsset make_demo_skinned_humanoid();
 // 按名称规则自动匹配骨骼资产中的 Idle/Walk/Run/Jump/Attack 动作剪辑
 LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noexcept;
 
+// 在自动匹配基础上应用 CharacterControllerComponent 中的手动动作名覆写
+LocomotionClipBindings resolve_locomotion_clips(
+    const SkeletonAsset& asset,
+    const CharacterControllerComponent& cc) noexcept;
+
 // 自动解析武器/特效挂点骨骼名（忽略大小写精确优先，其次子串回退）
 std::string resolve_socket_bone_name(
     const SkeletonAsset& asset,
@@ -173,6 +187,28 @@ void configure_locomotion_state_machine(
     const LocomotionClipBindings& bindings,
     f32 walk_threshold = 0.20f,
     f32 run_threshold = 3.6f);
+
+// 根据角色控制器配置（含动作覆写与速度阈值）应用移动状态机
+void apply_character_locomotion(
+    AnimatorComponent& anim,
+    const CharacterControllerComponent& cc);
+
+// 按实体局部包围盒与缩放自动估算胶囊体半径和半高
+bool fit_capsule_to_bounds(
+    CharacterControllerComponent& cc,
+    const math::Aabb& local_bounds,
+    math::Vec3 scale = math::Vec3::one()) noexcept;
+
+// 解析并同步弹簧臂相机的目标实体（支持 target_name 修改后自动切换重绑）
+ecs::Entity resolve_spring_arm_target(
+    ecs::World& world,
+    SpringArmCameraComponent& arm) noexcept;
+
+// 无物理探针的编辑态弹簧臂机位预览（实时更新相机位置/朝向并同步目标参考偏航）
+bool preview_spring_arm_camera(
+    ecs::World& world,
+    TransformComponent& cam_tf,
+    SpringArmCameraComponent& arm) noexcept;
 
 // 推进单个第三人称胶囊体角色控制器并同步动画状态机参数
 void step_character_controller(

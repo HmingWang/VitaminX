@@ -323,12 +323,20 @@ protected:
                     cc.grounded ? vx::math::Color{0.24f, 0.96f, 0.48f, 0.90f}
                                 : vx::math::Color{1.0f, 0.78f, 0.22f, 0.90f});
             });
-        // 编辑态可视化弹簧臂相机枢轴与连线
+        // 编辑态实时预览弹簧臂相机并绘制枢轴与连线
         if (editor_state_ == EditorState::Edit) {
+            bool any_arm_updated = false;
             scene().world().view<vx::engine::TransformComponent, vx::engine::SpringArmCameraComponent>().each(
-                [&](vx::ecs::Entity, const vx::engine::TransformComponent& cam_tf, const vx::engine::SpringArmCameraComponent& arm) {
-                    if (!arm.target_entity.is_valid() || !scene().world().alive(arm.target_entity)) return;
-                    const auto* target_tf = scene().world().try_get<vx::engine::TransformComponent>(arm.target_entity);
+                [&](vx::ecs::Entity, vx::engine::TransformComponent& cam_tf, vx::engine::SpringArmCameraComponent& arm) {
+                    if (!arm.enabled) return;
+                    if (arm.preview_in_editor) {
+                        if (vx::engine::preview_spring_arm_camera(scene().world(), cam_tf, arm)) {
+                            any_arm_updated = true;
+                        }
+                    }
+                    const vx::ecs::Entity target = vx::engine::resolve_spring_arm_target(scene().world(), arm);
+                    if (!target.is_valid()) return;
+                    const auto* target_tf = scene().world().try_get<vx::engine::TransformComponent>(target);
                     if (!target_tf) return;
                     const vx::math::Vec3 pivot = target_tf->world_matrix.cols[3].xyz() + arm.target_offset;
                     const vx::math::Vec3 cam_pos = cam_tf.world_matrix.cols[3].xyz();
@@ -336,6 +344,9 @@ protected:
                     dbg.aabb(vx::math::Aabb::from_center_extents(pivot, {0.10f, 0.10f, 0.10f}),
                              {0.22f, 0.88f, 1.0f, 0.92f});
                 });
+            if (any_arm_updated) {
+                scene().update_transforms();
+            }
         }
         // 可视化 AI 寻路 A* 航点路径
         scene().world().view<vx::engine::NavAgentComponent>().each(
@@ -701,6 +712,165 @@ private:
         selected_ = hero_e;
         set_inspected_entity(selected_);
         vx::log::info("[Editor] 已创建第三人称演示场景 (Phase 28)，点击 Play 即可在 PIE 视口内操控角色（挂点骨骼={}）", socket_bone);
+    }
+
+    void set_unique_primary_camera(vx::ecs::Entity cam_e) {
+        if (!cam_e.is_valid() || !scene().world().alive(cam_e)) return;
+        if (!scene().world().has<vx::engine::CameraComponent>(cam_e)) {
+            scene().world().emplace<vx::engine::CameraComponent>(cam_e, vx::engine::CameraComponent{
+                .fov_y_deg = 58.0f, .near_plane = 0.1f, .far_plane = 200.0f, .primary = true,
+            });
+        }
+        scene().world().view<vx::engine::CameraComponent>().each(
+            [cam_e](vx::ecs::Entity e, vx::engine::CameraComponent& c) {
+                c.primary = (e == cam_e);
+            });
+    }
+
+    vx::ecs::Entity find_first_character_entity() {
+        vx::ecs::Entity found = vx::ecs::Entity::invalid();
+        scene().world().view<vx::engine::CharacterControllerComponent>().each(
+            [&](vx::ecs::Entity e, const vx::engine::CharacterControllerComponent&) {
+                if (!found.is_valid()) found = e;
+            });
+        return found;
+    }
+
+    std::string entity_label_name(vx::ecs::Entity e) {
+        if (!e.is_valid() || !scene().world().alive(e)) return {};
+        if (const auto* nc = scene().world().try_get<vx::engine::NameComponent>(e); nc && !nc->name.empty()) {
+            return nc->name;
+        }
+        return std::format("实体 #{}", e.index());
+    }
+
+    void spawn_third_person_character(vx::math::Vec3 pos) {
+        const auto before = scene().to_json();
+        auto hero_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_humanoid());
+        const auto hero_e = scene().spawn("第三人称角色 (Hero)").with_position(pos).entity();
+
+        vx::engine::AnimatorComponent anim{};
+        anim.asset = hero_asset;
+        anim.asset_path = "procedural:demo_humanoid";
+        vx::engine::CharacterControllerComponent cc{};
+        (void)vx::engine::fit_capsule_to_bounds(cc, hero_asset->bounds, vx::math::Vec3::one());
+        vx::engine::apply_character_locomotion(anim, cc);
+
+        scene().world().emplace<vx::engine::AnimatorComponent>(hero_e, std::move(anim));
+        scene().world().emplace<vx::engine::BoundsComponent>(hero_e, vx::engine::BoundsComponent{
+            .local_bounds = hero_asset->bounds.is_valid()
+                                ? hero_asset->bounds
+                                : vx::math::Aabb::from_center_extents({0.0f, 0.9f, 0.0f}, {0.4f, 0.95f, 0.4f}),
+        });
+        scene().world().emplace<vx::engine::CharacterControllerComponent>(hero_e, std::move(cc));
+
+        scene().update_transforms();
+        selected_ = hero_e;
+        set_inspected_entity(selected_);
+        push_scene_undo("新建第三人称角色", before);
+        vx::log::info("[Editor] 已在当前场景添加第三人称角色（procedural:demo_humanoid）");
+    }
+
+    void spawn_spring_arm_camera(vx::ecs::Entity target = vx::ecs::Entity::invalid()) {
+        const auto before = scene().to_json();
+        if (!target.is_valid() || !scene().world().alive(target)) {
+            target = find_first_character_entity();
+        }
+        const auto cam_e = scene().spawn("弹簧臂主相机 (SpringArm Camera)")
+                               .with_position({0.0f, 2.8f, 6.0f})
+                               .with_camera({.fov_y_deg = 58.0f, .near_plane = 0.1f, .far_plane = 200.0f, .primary = true})
+                               .entity();
+        set_unique_primary_camera(cam_e);
+
+        vx::engine::SpringArmCameraComponent arm{
+            .target_entity = target,
+            .target_name = entity_label_name(target),
+            .target_offset = {0.0f, 1.45f, 0.0f},
+            .shoulder_offset = {0.42f, 0.12f, 0.0f},
+            .yaw_deg = 0.0f,
+            .pitch_deg = -15.0f,
+            .arm_length = 4.4f,
+            .probe_radius = 0.25f,
+            .preview_in_editor = true,
+        };
+        auto& cam_tf = scene().world().get<vx::engine::TransformComponent>(cam_e);
+        (void)vx::engine::preview_spring_arm_camera(scene().world(), cam_tf, arm);
+        scene().world().emplace<vx::engine::SpringArmCameraComponent>(cam_e, std::move(arm));
+
+        scene().update_transforms();
+        selected_ = cam_e;
+        set_inspected_entity(selected_);
+        push_scene_undo("新建第三人称弹簧臂相机", before);
+        vx::log::info("[Editor] 已创建第三人称弹簧臂相机，跟随目标={}",
+                      target.is_valid() ? entity_label_name(target) : "(未绑定)");
+    }
+
+    void setup_entity_as_third_person_hero(vx::ecs::Entity e) {
+        if (!e.is_valid() || !scene().world().alive(e)) return;
+        const auto before = scene().to_json();
+        auto& world = scene().world();
+
+        // 1. 补齐/保留 CharacterControllerComponent 并按包围盒拟合胶囊体
+        if (!world.has<vx::engine::CharacterControllerComponent>(e)) {
+            world.emplace<vx::engine::CharacterControllerComponent>(e, vx::engine::CharacterControllerComponent{});
+        }
+        auto& cc = world.get<vx::engine::CharacterControllerComponent>(e);
+        vx::math::Vec3 scale = vx::math::Vec3::one();
+        if (const auto* tf = world.try_get<vx::engine::TransformComponent>(e)) {
+            scale = tf->local.scale;
+        }
+        if (const auto* bc = world.try_get<vx::engine::BoundsComponent>(e); bc && bc->local_bounds.is_valid()) {
+            (void)vx::engine::fit_capsule_to_bounds(cc, bc->local_bounds, scale);
+        } else if (const auto* anim = world.try_get<vx::engine::AnimatorComponent>(e);
+                   anim && anim->asset && anim->asset->bounds.is_valid()) {
+            (void)vx::engine::fit_capsule_to_bounds(cc, anim->asset->bounds, scale);
+        }
+        if (auto* anim = world.try_get<vx::engine::AnimatorComponent>(e); anim && anim->asset) {
+            vx::engine::apply_character_locomotion(*anim, cc);
+        }
+
+        // 2. 绑定已有弹簧臂相机，否则自动新建唯一主弹簧臂相机
+        const std::string hero_name = entity_label_name(e);
+        vx::ecs::Entity arm_cam = vx::ecs::Entity::invalid();
+        world.view<vx::engine::SpringArmCameraComponent>().each(
+            [&](vx::ecs::Entity ce, vx::engine::SpringArmCameraComponent&) {
+                if (!arm_cam.is_valid()) arm_cam = ce;
+            });
+        if (arm_cam.is_valid()) {
+            auto& arm = world.get<vx::engine::SpringArmCameraComponent>(arm_cam);
+            arm.target_entity = e;
+            arm.target_name = hero_name;
+            set_unique_primary_camera(arm_cam);
+            if (auto* cam_tf = world.try_get<vx::engine::TransformComponent>(arm_cam)) {
+                (void)vx::engine::preview_spring_arm_camera(world, *cam_tf, arm);
+            }
+        } else {
+            arm_cam = scene().spawn("弹簧臂主相机 (SpringArm Camera)")
+                          .with_position({0.0f, 2.8f, 6.0f})
+                          .with_camera({.fov_y_deg = 58.0f, .near_plane = 0.1f, .far_plane = 200.0f, .primary = true})
+                          .entity();
+            set_unique_primary_camera(arm_cam);
+            vx::engine::SpringArmCameraComponent arm{
+                .target_entity = e,
+                .target_name = hero_name,
+                .target_offset = {0.0f, 1.45f, 0.0f},
+                .shoulder_offset = {0.42f, 0.12f, 0.0f},
+                .yaw_deg = 0.0f,
+                .pitch_deg = -15.0f,
+                .arm_length = 4.4f,
+                .probe_radius = 0.25f,
+                .preview_in_editor = true,
+            };
+            auto& cam_tf = world.get<vx::engine::TransformComponent>(arm_cam);
+            (void)vx::engine::preview_spring_arm_camera(world, cam_tf, arm);
+            world.emplace<vx::engine::SpringArmCameraComponent>(arm_cam, std::move(arm));
+        }
+
+        scene().update_transforms();
+        selected_ = e;
+        set_inspected_entity(selected_);
+        push_scene_undo("配置第三人称主角", before);
+        vx::log::info("[Editor] 已将 '{}' 配置为第三人称主角并绑定弹簧臂主相机", hero_name);
     }
 
     vx::ecs::Entity spawn_primitive(
@@ -1414,6 +1584,16 @@ private:
                 push_scene_undo("新建点光源", before);
             }
             ui_ctx.separator();
+            if (ui_ctx.menu_item("新建第三人称角色 (人形)")) {
+                spawn_third_person_character({0.0f, 0.02f, 1.5f});
+            }
+            if (ui_ctx.menu_item("新建第三人称弹簧臂相机")) {
+                spawn_spring_arm_camera(is_selected_valid() ? selected_ : vx::ecs::Entity::invalid());
+            }
+            if (ui_ctx.menu_item("将选中实体配置为第三人称主角", {}, false, is_selected_valid())) {
+                setup_entity_as_third_person_hero(selected_);
+            }
+            ui_ctx.separator();
             if (ui_ctx.menu_item("保存选中为预制体", {}, false, is_selected_valid())) {
                 save_selected_as_prefab(selected_);
             }
@@ -1494,6 +1674,13 @@ private:
         if (ui_ctx.begin_popup_context_item(std::format("hier_item_{}", e.raw()))) {
             selected_ = e;
             set_inspected_entity(selected_);
+            if (ui_ctx.menu_item("设为第三人称主角 (控制器+相机)")) {
+                setup_entity_as_third_person_hero(e);
+            }
+            if (ui_ctx.menu_item("新建弹簧臂相机跟随此实体")) {
+                spawn_spring_arm_camera(e);
+            }
+            ui_ctx.separator();
             if (ui_ctx.menu_item("保存为预制体 (.vxprefab.json)")) {
                 save_selected_as_prefab(e);
             }

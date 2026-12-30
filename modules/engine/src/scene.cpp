@@ -376,6 +376,11 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             cc_obj.set("run_threshold", static_cast<f64>(cc->run_threshold));
             cc_obj.set("drive_animator", cc->drive_animator);
             cc_obj.set("camera_relative_movement", cc->camera_relative_movement);
+            cc_obj.set("idle_clip_name", cc->idle_clip_name);
+            cc_obj.set("walk_clip_name", cc->walk_clip_name);
+            cc_obj.set("run_clip_name", cc->run_clip_name);
+            cc_obj.set("jump_clip_name", cc->jump_clip_name);
+            cc_obj.set("attack_clip_name", cc->attack_clip_name);
             item.set("character_controller", std::move(cc_obj));
         }
 
@@ -401,6 +406,7 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             arm_obj.set("zoom_sensitivity", static_cast<f64>(arm->zoom_sensitivity));
             arm_obj.set("accept_input", arm->accept_input);
             arm_obj.set("sync_target_reference_yaw", arm->sync_target_reference_yaw);
+            arm_obj.set("preview_in_editor", arm->preview_in_editor);
             item.set("spring_arm_camera", std::move(arm_obj));
         }
 
@@ -840,12 +846,20 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_f32("run_threshold", cc.run_threshold);
             load_bool("drive_animator", cc.drive_animator);
             load_bool("camera_relative_movement", cc.camera_relative_movement);
+            auto load_str = [&](std::string_view key, std::string& dst) {
+                if (const auto* jv = cc_val->find(key)) {
+                    if (auto s = jv->as_string()) dst = std::string{*s};
+                }
+            };
+            load_str("idle_clip_name", cc.idle_clip_name);
+            load_str("walk_clip_name", cc.walk_clip_name);
+            load_str("run_clip_name", cc.run_clip_name);
+            load_str("jump_clip_name", cc.jump_clip_name);
+            load_str("attack_clip_name", cc.attack_clip_name);
             if (cc.drive_animator) {
                 if (auto* anim = world.try_get<AnimatorComponent>(e);
                     anim && anim->asset && anim->state_machine.states.empty()) {
-                    configure_locomotion_state_machine(
-                        *anim, resolve_locomotion_clips(*anim->asset),
-                        cc.walk_threshold, cc.run_threshold);
+                    apply_character_locomotion(*anim, cc);
                 }
             }
             world.emplace<CharacterControllerComponent>(e, std::move(cc));
@@ -889,6 +903,7 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_f32("zoom_sensitivity", arm.zoom_sensitivity);
             load_bool("accept_input", arm.accept_input);
             load_bool("sync_target_reference_yaw", arm.sync_target_reference_yaw);
+            load_bool("preview_in_editor", arm.preview_in_editor);
             arm.current_arm_length = arm.arm_length;
             world.emplace<SpringArmCameraComponent>(e, std::move(arm));
         }
@@ -1346,7 +1361,17 @@ void sync_bone_sockets(Scene& scene) {
     world.view<TransformComponent, BoneSocketComponent>().each(
         [&](TransformComponent& tf, BoneSocketComponent& bs) {
             if (!bs.enabled) return;
-            if ((!bs.target_entity.is_valid() || !world.alive(bs.target_entity)) && !bs.target_name.empty()) {
+            if (bs.target_entity.is_valid() && world.alive(bs.target_entity)) {
+                if (!bs.target_name.empty()) {
+                    const auto* nc = world.try_get<NameComponent>(bs.target_entity);
+                    if (!nc || nc->name != bs.target_name) {
+                        bs.target_entity = ecs::Entity::invalid();
+                    }
+                }
+            } else {
+                bs.target_entity = ecs::Entity::invalid();
+            }
+            if (!bs.target_entity.is_valid() && !bs.target_name.empty()) {
                 bs.target_entity = scene.find_by_name(bs.target_name);
             }
             if (!bs.target_entity.is_valid() || !world.alive(bs.target_entity)) return;

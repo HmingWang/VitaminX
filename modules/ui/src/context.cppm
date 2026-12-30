@@ -9,7 +9,7 @@
 //   布局与控件：same_line/collapsing_header/separator/spacing/push_id/pop_id
 //              heading/label/label_wrapped/button/checkbox/toggle_switch
 //              slider_float/slider_int/drag_float/drag_float3/color_edit3/color_edit4
-//              progress_bar/selectable/text_input/plot_lines/show_demo_window
+//              progress_bar/selectable/text_input/begin_combo/end_combo/plot_lines/show_demo_window
 // 依赖：vx.core, vx.math, vx.platform, :draw_data
 // 用法：
 //   import vx.ui;
@@ -95,6 +95,8 @@ public:
     void progress_bar(f32 fraction, std::string_view overlay_text = {}, f32 height = 0.0f, math::Color fill_color = {0.0f, 0.0f, 0.0f, 0.0f});
     bool selectable(std::string_view text, bool selected = false);
     bool text_input(std::string_view text, std::string& value);
+    bool begin_combo(std::string_view label, std::string_view preview_value);
+    void end_combo();
     void plot_lines(
         std::string_view label,
         std::span<const f32> values,

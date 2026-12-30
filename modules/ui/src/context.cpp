@@ -795,6 +795,24 @@ bool UiContext::text_input(std::string_view text, std::string& value) {
         &value);
 }
 
+bool UiContext::begin_combo(std::string_view label, std::string_view preview_value) {
+    if (!impl_->ctx || !impl_->in_frame) {
+        return false;
+    }
+    ImGui::SetCurrentContext(impl_->ctx);
+    const std::string l = to_null_terminated(label);
+    const std::string p = to_null_terminated(preview_value);
+    return ImGui::BeginCombo(l.c_str(), p.c_str());
+}
+
+void UiContext::end_combo() {
+    if (!impl_->ctx || !impl_->in_frame) {
+        return;
+    }
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::EndCombo();
+}
+
 void UiContext::plot_lines(
     std::string_view label,
     std::span<const f32> values,

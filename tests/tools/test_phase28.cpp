@@ -374,4 +374,134 @@ const test::TestRegistrar kPhase28ScaledFloorAndRb{"phase28", "phase28_scaled_fl
     app.shutdown();
 }};
 
+const test::TestRegistrar kPhase28IndependentSetup{"phase28", "phase28_independent_setup_and_custom_clips", [] {
+    // 1. 自定义动作槽位覆写 + apply_character_locomotion()
+    auto asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+    CharacterControllerComponent cc{};
+    cc.idle_clip_name = "Walk";    // 故意覆写为 Walk 验证精确/大小写覆写生效
+    cc.walk_clip_name = "run";     // 小写测试忽略大小写匹配
+    cc.run_clip_name = "Attack";
+    cc.jump_clip_name = "Stand";
+    cc.attack_clip_name = "Jump";
+    cc.walk_threshold = 0.5f;
+    cc.run_threshold = 4.0f;
+
+    const auto binds = resolve_locomotion_clips(*asset, cc);
+    test::expect_eq(binds.idle_clip, usize{1});
+    test::expect_eq(binds.walk_clip, usize{2});
+    test::expect_eq(binds.run_clip, usize{4});
+    test::expect_eq(binds.jump_clip, usize{0});
+    test::expect_eq(binds.attack_clip, usize{3});
+
+    AnimatorComponent anim{};
+    anim.asset = asset;
+    apply_character_locomotion(anim, cc);
+    test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Idle"});
+    test::expect_eq(anim.clip_index, usize{1});
+
+    // 2. step_character_controller 在状态机为空时应自动懒初始化
+    physics::PhysicsWorld phys;
+    phys.create_body({
+        .type = physics::BodyType::Static,
+        .shape = physics::ColliderShape::make_box({10.0f, 0.5f, 10.0f}),
+        .position = {0.0f, -0.5f, 0.0f},
+    });
+    TransformComponent lazy_tf{};
+    lazy_tf.set_position({0.0f, 0.02f, 0.0f});
+    AnimatorComponent lazy_anim{};
+    lazy_anim.asset = asset;
+    CharacterControllerComponent lazy_cc{};
+    step_character_controller(lazy_tf, lazy_cc, &lazy_anim, phys, 1.0f / 60.0f);
+    test::expect_true(!lazy_anim.state_machine.states.empty());
+    test::expect_eq(lazy_anim.state_machine.current_state_name(), std::string_view{"Idle"});
+
+    // 3. fit_capsule_to_bounds 包围盒与缩放拟合
+    CharacterControllerComponent fit_cc{};
+    const bool fitted = fit_capsule_to_bounds(fit_cc, asset->bounds, {1.5f, 1.2f, 1.5f});
+    test::expect_true(fitted);
+    test::expect_true(fit_cc.capsule_radius >= 0.15f && fit_cc.capsule_radius <= 1.5f);
+    test::expect_true(fit_cc.capsule_half_height >= 0.15f && fit_cc.capsule_half_height <= 2.5f);
+
+    // 4. 弹簧臂 target_name 修改后自动重绑 + preview_spring_arm_camera 编辑态预览
+    Scene scene;
+    const auto hero_a = scene.spawn("HeroA").with_position({0.0f, 0.0f, 0.0f}).entity();
+    const auto hero_b = scene.spawn("HeroB").with_position({6.0f, 0.0f, 0.0f}).entity();
+    scene.world().emplace<CharacterControllerComponent>(hero_b, CharacterControllerComponent{});
+    const auto cam_e = scene.spawn("ArmCam").with_camera({.primary = true}).entity();
+    auto& cam_tf = scene.world().get<TransformComponent>(cam_e);
+
+    SpringArmCameraComponent arm{};
+    arm.target_entity = hero_a;
+    arm.target_name = "HeroA";
+    arm.arm_length = 4.0f;
+    arm.yaw_deg = 0.0f;
+    arm.pitch_deg = 0.0f;
+    arm.preview_in_editor = false;
+    scene.update_transforms();
+
+    test::expect_eq(resolve_spring_arm_target(scene.world(), arm), hero_a);
+    arm.target_name = "HeroB";
+    test::expect_eq(resolve_spring_arm_target(scene.world(), arm), hero_b);
+    test::expect_true(preview_spring_arm_camera(scene.world(), cam_tf, arm));
+    test::expect_near(cam_tf.local.position.x, 6.0f, 1e-3f);
+    test::expect_near(cam_tf.local.position.z, 4.0f, 1e-3f);
+
+    // 5. sync_bone_sockets target_name 变更后自动切换目标
+    AnimatorComponent anim_a{};
+    anim_a.asset = asset;
+    advance_animator(anim_a, 0.0f);
+    scene.world().emplace<AnimatorComponent>(hero_a, std::move(anim_a));
+    AnimatorComponent anim_b{};
+    anim_b.asset = asset;
+    advance_animator(anim_b, 0.0f);
+    scene.world().emplace<AnimatorComponent>(hero_b, std::move(anim_b));
+    const auto socket_e = scene.spawn("SocketItem").entity();
+    scene.world().emplace<BoneSocketComponent>(socket_e, BoneSocketComponent{
+        .target_entity = hero_a,
+        .target_name = "HeroB",
+        .bone_name = "RightHand",
+        .enabled = true,
+    });
+    scene.update_transforms();
+    sync_bone_sockets(scene);
+    test::expect_eq(scene.world().get<BoneSocketComponent>(socket_e).target_entity, hero_b);
+    test::expect_true(scene.world().get<TransformComponent>(socket_e).local.position.x > 5.0f);
+
+    // 6. 自定义 5 槽位动作与 preview_in_editor 的 JSON/预制体往返 + 新反射属性读写
+    auto& hero_b_cc = scene.world().get<CharacterControllerComponent>(hero_b);
+    hero_b_cc.idle_clip_name = "Walk";
+    hero_b_cc.walk_clip_name = "Run";
+    hero_b_cc.run_clip_name = "Attack";
+    hero_b_cc.jump_clip_name = "Stand";
+    hero_b_cc.attack_clip_name = "Jump";
+    scene.world().emplace<SpringArmCameraComponent>(cam_e, std::move(arm));
+
+    register_builtin_components();
+    test::expect_ok(ReflectInspector::edit_entity_property(scene, hero_b, "CharacterControllerComponent", "acceleration", "33.5"));
+    test::expect_ok(ReflectInspector::edit_entity_property(scene, hero_b, "CharacterControllerComponent", "idle_clip_name", "Walk"));
+    test::expect_ok(ReflectInspector::edit_entity_property(scene, cam_e, "SpringArmCameraComponent", "mouse_sensitivity", "0.27"));
+    test::expect_near(scene.world().get<CharacterControllerComponent>(hero_b).acceleration, 33.5f, 1e-3f);
+    test::expect_near(scene.world().get<SpringArmCameraComponent>(cam_e).mouse_sensitivity, 0.27f, 1e-3f);
+
+    const std::string json_text = io::dump_json(scene.to_json(), 2);
+    auto parsed = io::parse_json(json_text);
+    test::require_true(parsed.has_value());
+
+    Scene dst;
+    test::expect_ok(dst.from_json(*parsed));
+    const auto dst_hero = dst.find_by_name("HeroB");
+    const auto dst_cam = dst.find_by_name("ArmCam");
+    test::require_true(dst_hero.is_valid() && dst_cam.is_valid());
+    const auto& dst_cc = dst.world().get<CharacterControllerComponent>(dst_hero);
+    test::expect_eq(dst_cc.idle_clip_name, std::string{"Walk"});
+    test::expect_eq(dst_cc.walk_clip_name, std::string{"Run"});
+    test::expect_eq(dst_cc.run_clip_name, std::string{"Attack"});
+    test::expect_eq(dst_cc.jump_clip_name, std::string{"Stand"});
+    test::expect_eq(dst_cc.attack_clip_name, std::string{"Jump"});
+    test::expect_near(dst_cc.acceleration, 33.5f, 1e-3f);
+    const auto& dst_arm = dst.world().get<SpringArmCameraComponent>(dst_cam);
+    test::expect_false(dst_arm.preview_in_editor);
+    test::expect_near(dst_arm.mouse_sensitivity, 0.27f, 1e-3f);
+}};
+
 } // namespace
