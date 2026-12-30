@@ -176,6 +176,26 @@ struct CharacterControllerComponent {
     f32 last_air_duration{0.0f};
     u32 collision_count{0};
 
+    // 保存两个物理步的显示高度，传送时丢弃旧样本。
+    f32 previous_visual_y{};
+    f32 visual_y{};
+    std::optional<f32> last_foot_y{};
+
+    void sample_height(f32 from, f32 to, bool stayed_grounded, f32 dt) noexcept {
+        previous_visual_y = last_foot_y == from ? visual_y : from;
+        last_foot_y = to;
+        visual_y = to;
+        if (stayed_grounded && std::abs(to - from) <= step_height + 0.03f) {
+            const f32 lag = std::clamp(previous_visual_y - to, -0.22f, 0.22f);
+            visual_y += lag * std::exp(-26.0f * dt);
+        }
+    }
+
+    f32 height_offset(f32 foot_y, f32 alpha) const noexcept {
+        if (!enabled || last_foot_y != foot_y) return 0.0f;
+        return std::lerp(previous_visual_y, visual_y, alpha) - foot_y;
+    }
+
     // 脚底原点到胶囊体中心的垂直偏移量
     f32 capsule_center_offset_y() const noexcept {
         return capsule_radius + capsule_half_height;

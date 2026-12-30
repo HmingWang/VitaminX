@@ -1020,7 +1020,7 @@ bool preview_spring_arm_camera(
     if (!target_tf) {
         return false;
     }
-    const math::Vec3 world_pos = target_tf->world_matrix.cols[3].xyz();
+    const math::Vec3 world_pos = target_tf->render_matrix().cols[3].xyz();
     const math::Vec3 target_pos = std::isfinite(world_pos.x) && std::isfinite(world_pos.y) && std::isfinite(world_pos.z)
                                       ? world_pos
                                       : target_tf->local.position;
@@ -1342,8 +1342,7 @@ void step_character_controller(
                 cc.grounded = false;
                 cc.coyote_timer = 0.0f;
                 cc.jump_buffer_timer = 0.0f;
-                // 起飞微抬离地，避免首帧被地面接触判定立即拉回陆行
-                tf.set_position(tf.local.position + math::Vec3{0.0f, 0.25f, 0.0f});
+                // 起飞冲量也经过胶囊碰撞。
                 cc.velocity.y = 3.0f;
             }
         }
@@ -1537,6 +1536,9 @@ void step_character_controller(
         if (total_spd > cc.fly_speed) {
             desired_vel = desired_vel * (cc.fly_speed / total_spd);
         }
+        // 指数平滑升降速度，松键后逐渐悬停。
+        desired_vel.y = std::lerp(cc.velocity.y, desired_vel.y, 1.0f - std::exp(-16.0f * dt));
+        if (std::abs(desired_vel.y) < 0.01f) desired_vel.y = 0.0f;
 
         const auto move_res = physics.move_capsule_free_3d(
             tf.local.position + center_offset,
@@ -1736,6 +1738,8 @@ void step_character_controller(
     tf.set_position(new_foot_pos);
     cc.velocity = move_res.velocity;
     cc.grounded = move_res.grounded;
+    // 沿坡抬升由碰撞解算完成，接地时不把法线投影产生的向上速度带到平台。
+    if (cc.grounded && !jumped_this_step) cc.velocity.y = 0.0f;
     cc.ground_normal = move_res.ground_normal;
     cc.collision_count = move_res.collision_count;
     cc.horizontal_speed = std::hypot(cc.velocity.x, cc.velocity.z);
@@ -1833,7 +1837,7 @@ void step_spring_arm_camera(
         arm.has_prev_target_facing = true;
     }
 
-    const math::Vec3 world_pos = target_tf->world_matrix.cols[3].xyz();
+    const math::Vec3 world_pos = target_tf->render_matrix().cols[3].xyz();
     const math::Vec3 target_pos = std::isfinite(world_pos.x) && std::isfinite(world_pos.y) && std::isfinite(world_pos.z)
                                       ? world_pos
                                       : target_tf->local.position;

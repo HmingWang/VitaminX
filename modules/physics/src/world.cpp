@@ -690,7 +690,9 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
         for (const auto& dh : down_hits) {
             if (!ignore_entity.is_valid() || dh.entity != ignore_entity) {
                 if (dh.normal.y >= max_slope_cos) {
-                    const f32 target_center_y = dh.point.y + radius + half_height;
+                    // 斜面上球心到平面的法向距离应为半径，沿竖直方向需除以法线纵分量。
+                    const f32 clearance = radius / std::max(dh.normal.y, 0.1f);
+                    const f32 target_center_y = dh.point.y + clearance + half_height;
                     if (out.position.y >= target_center_y - 0.02f && out.position.y <= target_center_y + snap_dist) {
                         out.position.y = target_center_y;
                         out.velocity.y = 0.0f;

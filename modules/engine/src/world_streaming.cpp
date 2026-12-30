@@ -456,14 +456,6 @@ StaticLandmarkMesh build_seamless_inn_mesh() {
     append_box(out.mesh_data, {-3.4f, 0.004f, 1.4f}, {-2.9f, 3.394f, 1.9f}, wood);
     append_box(out.mesh_data, { 2.9f, 0.004f, 1.4f}, { 3.4f, 3.394f, 1.9f}, wood);
 
-    // 室内宽楼梯（沿北侧上升：12 级，每级高 0.30m <= step_height 0.42m，侧面与墙/楼板错开零共面）
-    for (i32 s = 0; s < 12; ++s) {
-        const f32 x0 = -3.80f + static_cast<f32>(s) * 0.50f;
-        const f32 x1 = x0 + 0.494f;
-        const f32 y_top = static_cast<f32>(s + 1) * 0.30f;
-        append_box(out.mesh_data, {x0, 0.004f, -4.74f}, {x1, y_top, -2.24f}, wood);
-    }
-
     // 二楼楼板（整层位于 y ∈ [3.40, 3.60]，外沿 6cm 木挑檐与上下灰泥墙错开，顶面严格 y = 3.60f）
     append_box(out.mesh_data, {-6.26f, 3.40f, -2.20f}, {6.26f, 3.60f, 5.26f}, wood);      // 南侧大平台
     append_box(out.mesh_data, {-6.26f, 3.40f, -5.26f}, {-3.804f, 3.60f, -2.204f}, wood);  // 西北平台
@@ -496,8 +488,23 @@ StaticLandmarkMesh build_seamless_inn_mesh() {
         0.28f, roof);
     append_box(out.mesh_data, {-6.92f, 9.48f, -0.22f}, {6.92f, 9.88f, 0.22f}, wood); // 屋脊横梁
 
+    // 楼梯碰撞使用实心楔体，坡面穿过各级踏步中点，避免胶囊反复撞击立面。
+    MeshData collision = out.mesh_data;
+    const auto first = collision.vertices.size();
+    append_box(collision, {-4.05f, -0.10f, -4.74f}, {1.95f, 3.60f, -2.24f}, wood);
+    for (usize i = first; i < collision.vertices.size(); ++i) {
+        auto& p = collision.vertices[i].position;
+        if (p.x < 0.0f && p.y > 0.0f) p.y = 0.0f;
+    }
+    // 补齐最后半级至二楼平台，避免下楼第一步踩空。
+    append_box(collision, {1.95f, 0.004f, -4.74f}, {2.204f, 3.60f, -2.24f}, wood);
+    out.bvh = build_bvh_from_mesh_data(collision);
+    for (i32 s = 0; s < 12; ++s) {
+        const f32 x0 = -3.80f + static_cast<f32>(s) * 0.50f;
+        const f32 y_top = static_cast<f32>(s + 1) * 0.30f;
+        append_box(out.mesh_data, {x0, 0.004f, -4.74f}, {x0 + 0.494f, y_top, -2.24f}, wood);
+    }
     out.mesh_data.recompute_bounds();
-    out.bvh = build_bvh_from_mesh_data(out.mesh_data);
     return out;
 }
 

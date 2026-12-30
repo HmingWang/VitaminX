@@ -237,7 +237,10 @@ void Application::register_builtin_systems() {
                                          }
                                          auto* anim = ctx.world.try_get<AnimatorComponent>(e);
                                          const auto water_sample = seamless_world_.query_water_at(scene_, tf.local.position);
+                                         const f32 from = tf.local.position.y;
+                                         const bool grounded = cc.grounded;
                                          step_character_controller(tf, cc, anim, *physics_, dt, e, &water_sample);
+                                         cc.sample_height(from, tf.local.position.y, grounded && cc.grounded, dt);
                                      });
                              })
             .exclusive();
@@ -245,8 +248,13 @@ void Application::register_builtin_systems() {
 
     // 后置变换传播系统：在逻辑更新后统一刷新世界矩阵
     schedule_.add_system(ecs::Stage::PostUpdate, "engine.propagate_transforms",
-                         [this](ecs::SystemContext&) {
+                         [this](ecs::SystemContext& ctx) {
                              scene_.update_transforms();
+                             const f32 alpha = static_cast<f32>(timer_.interpolation_alpha());
+                             ctx.world.view<TransformComponent, CharacterControllerComponent>().each(
+                                 [alpha](TransformComponent& tf, const CharacterControllerComponent& cc) {
+                                     tf.render_offset_y = cc.height_offset(tf.local.position.y, alpha);
+                                 });
                          })
         .exclusive();
 

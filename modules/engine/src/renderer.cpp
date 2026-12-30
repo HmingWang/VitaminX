@@ -1267,7 +1267,7 @@ Result<RenderStats> SceneRenderer::render_scene(
                 .mr = mr.mr_texture,
                 .emissive = mr.emissive_texture,
                 .normal_scale = mr.normal_scale,
-                .model = tf.world_matrix,
+                .model = tf.render_matrix(),
                 .base_color = combined_color,
                 .material = mr.material,
                 .view_depth = view.transform_point(tf.world_matrix.cols[3].xyz()).z,
@@ -1281,7 +1281,7 @@ Result<RenderStats> SceneRenderer::render_scene(
                 if (const auto* bc = scene.world().try_get<BoundsComponent>(e); bc && bc->local_bounds.is_valid()) {
                     local_bounds = bc->local_bounds;
                 }
-                const math::Aabb world_bounds = local_bounds.transformed(tf.world_matrix);
+                const math::Aabb world_bounds = local_bounds.transformed(item.model);
                 if (world_bounds.is_valid() && !frustum.intersects_aabb(world_bounds)) {
                     ++stats.culled_count;
                     return;
@@ -1316,7 +1316,7 @@ Result<RenderStats> SceneRenderer::render_scene(
                 }
             }
             if (anim.gpu_mesh.index_count > 0 && anim.gpu_mesh.vertex_buffer.is_valid()) {
-                skinned_list.push_back({&anim, tf.world_matrix});
+                skinned_list.push_back({&anim, tf.render_matrix()});
             }
         });
 

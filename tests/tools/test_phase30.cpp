@@ -16,6 +16,53 @@ namespace {
 using namespace vx;
 using namespace vx::engine;
 
+const test::TestRegistrar kPhase30FlightResponse{
+    "phase30", "phase30_flight_height_interpolation", [] {
+        physics::PhysicsWorld physics;
+        TransformComponent tf{};
+        CharacterControllerComponent cc{};
+        cc.flight_toggle_requested = true;
+        cc.vertical_input = 1.0f;
+        constexpr f32 dt = 1.0f / 60.0f;
+        for (int i = 0; i < 60; ++i) {
+            const f32 from = tf.local.position.y;
+            step_character_controller(tf, cc, nullptr, physics, dt);
+            const f32 to = tf.local.position.y;
+            test::expect_true(to > from && to - from <= cc.fly_vertical_speed * dt + 0.0001f);
+            cc.sample_height(from, to, false, dt);
+            test::expect_near(to + cc.height_offset(to, 0.5f), (from + to) * 0.5f, 0.0001f);
+        }
+        test::expect_near(cc.height_offset(100.0f, 0.5f), 0.0f, 0.0001f);
+        cc.vertical_input = 0.0f;
+        step_character_controller(tf, cc, nullptr, physics, dt);
+        test::expect_true(cc.velocity.y > 0.0f && cc.velocity.y < cc.fly_vertical_speed);
+        for (int i = 0; i < 40; ++i) step_character_controller(tf, cc, nullptr, physics, dt);
+        test::expect_near(cc.velocity.y, 0.0f, 0.001f);
+    }};
+
+const test::TestRegistrar kPhase30InnStairs{
+    "phase30", "phase30_inn_stairs_both_directions", [] {
+        physics::PhysicsWorld physics;
+        (void)physics.add_static_mesh(build_seamless_inn_mesh().bvh);
+        for (const bool up : {true, false}) {
+            TransformComponent tf{};
+            CharacterControllerComponent cc{};
+            tf.set_position({up ? -4.8f : 2.9f, up ? 0.0f : 3.6f, -3.5f});
+            cc.facing_yaw_rad = math::to_radians(up ? 90.0f : -90.0f);
+            cc.move_input.y = 1.0f;
+            cc.grounded = true;
+            for (int i = 0; i < 160; ++i) {
+                const auto before = tf.local.position;
+                step_character_controller(tf, cc, nullptr, physics, 1.0f / 60.0f);
+                test::expect_true(cc.grounded, std::format("楼梯离地：上行={}，位置=({}, {})", up,
+                                                           tf.local.position.x, tf.local.position.y));
+                test::expect_true(std::abs(tf.local.position.y - before.y) < 0.13f);
+                if (up ? tf.local.position.x > 2.6f : tf.local.position.x < -4.6f) break;
+            }
+            test::expect_near(tf.local.position.y, up ? 3.6f : 0.0f, 0.03f);
+        }
+    }};
+
 const test::TestRegistrar kPhase30TerrainContinuityAndHoles{
     "phase30", "phase30_terrain_continuity_and_cave_hole", [] {
         TerrainWorldSpec spec{};

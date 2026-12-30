@@ -48,6 +48,14 @@ struct TransformComponent {
     math::Transform local{math::Transform::identity()};
     math::Mat4 world_matrix{math::Mat4::identity()};
     bool dirty{true};
+    // 模型和相机共享显示高度，物理与存档仍用真实变换。
+    f32 render_offset_y{0.0f};
+
+    math::Mat4 render_matrix() const noexcept {
+        auto model = world_matrix;
+        model.cols[3].y += render_offset_y;
+        return model;
+    }
 
     void set_position(math::Vec3 pos) noexcept {
         local.position = pos;
