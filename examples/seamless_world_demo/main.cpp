@@ -16,10 +16,13 @@ import vx.physics;
 import vx.platform;
 import vx.ui;
 import vx.engine;
+import vx.rhi;
 
 namespace {
 
 struct DemoOptions {
+    std::string capture{};
+    std::string view{"inn"};
     bool autoplay{false};
     bool headless{false};
     bool use_null{false};
@@ -47,6 +50,20 @@ protected:
     vx::Status on_init() override {
         handles_ = vx::engine::setup_wow_seamless_world(
             scene(), assets(), physics(), seamless_world(), true);
+
+        if (!options_.capture.empty()) {
+            if (auto st = renderer().ensure_viewport_target(device(), assets(), 960, 540); !st) return st;
+            vx::math::Vec3 eye{-7, 5.4f, 5}, target{-20, 6, -12};
+            if (options_.view == "coast") { eye = {30, 4, 11}; target = {50, 0, 19}; }
+            if (options_.view == "meadow") { eye = {-4, 4.4f, 7}; target = {-12, 4, 14}; }
+            if (options_.view == "reef") { eye = {60, -3, 12}; target = {64, -7, 24}; }
+            vx::engine::CameraComponent cam{};
+            renderer().set_camera_override({.active = true,
+                .view = vx::math::Mat4::look_at_rh(eye, target, vx::math::Vec3::up()),
+                .proj_cull = cam.projection_matrix(16.0f / 9.0f),
+                .proj_draw = cam.projection_matrix(16.0f / 9.0f, true),
+                .position = eye, .fov_y_deg = cam.fov_y_deg, .near_plane = cam.near_plane});
+        }
 
         // 若本地存在 bloodelffemale_hd.glb，可选自动挂载（未存在时无缝使用程序化战斗人形）
 #if defined(VX_PROJECT_ROOT)
@@ -77,6 +94,22 @@ protected:
                       seamless_world().stats().loaded_tiles, physics().static_mesh_count());
         return vx::ok();
     }
+
+    void on_shutdown() override {
+        if (options_.capture.empty()) return;
+        auto pixels = device().read_rgba8(renderer().viewport_color());
+        if (!pixels) { vx::log::error("回读失败：{}", pixels.error().format()); return; }
+        auto png = vx::engine::encode_png({960, 540, std::move(*pixels)});
+        if (!png) { vx::log::error("截图编码失败"); return; }
+        std::ofstream file(options_.capture, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(png->data()), static_cast<std::streamsize>(png->size()));
+        if (!file) vx::log::error("无法保存截图：{}", options_.capture);
+        else captured = true;
+    }
+
+public:
+    bool captured{false};
+protected:
 
     void on_fixed_update(vx::f64 dt) override {
         auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(handles_.hero);
@@ -199,7 +232,9 @@ int main(int argc, char** argv) {
     DemoOptions opts{};
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg{argv[i]};
-        if (arg == "--autoplay") opts.autoplay = true;
+        if (arg.starts_with("--capture=")) opts.capture = arg.substr(10);
+        else if (arg.starts_with("--view=")) opts.view = arg.substr(7);
+        else if (arg == "--autoplay") opts.autoplay = true;
         else if (arg == "--headless") opts.headless = true;
         else if (arg == "--null") {
             opts.use_null = true;
@@ -213,11 +248,16 @@ int main(int argc, char** argv) {
     cfg.app_name = "VitaminX 无缝大世界演示 (Phase 30)";
     cfg.window_width = 1280;
     cfg.window_height = 720;
+    if (!opts.capture.empty()) {
+        opts.headless = true;
+        if (!opts.max_frames) opts.max_frames = 10;
+    }
     cfg.headless = opts.headless;
     cfg.max_frames = opts.max_frames;
     cfg.backend = opts.use_null ? vx::engine::RendererBackend::Null : vx::engine::RendererBackend::Auto;
     vx::engine::apply_default_shader_paths(cfg.renderer, "/shaders");
 
     SeamlessWorldDemoApp app{opts};
-    return app.run(cfg);
+    const int code = app.run(cfg);
+    return code == 0 && !opts.capture.empty() && !app.captured ? 2 : code;
 }

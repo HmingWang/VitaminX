@@ -154,7 +154,7 @@ const test::TestRegistrar kPhase30TerrainContinuityAndHoles{
         const auto tile0 = build_terrain_tile_cpu(spec, {0, -1}); // 覆盖 x in [0, 64], z in [-64, 0]
         test::expect_true(tile0.bvh != nullptr && !tile0.bvh->empty());
         test::expect_true(!tile0.grass.vertices.empty());
-        test::expect_eq(tile0.grass.indices.size(), usize{15});
+        test::expect_eq(tile0.grass.indices.size(), usize{36});
         bool lower = false, upper = false;
         for (usize i = 0; i < tile0.grass.vertices.size(); i += 31) {
             const auto& root = tile0.grass.vertices[i];
@@ -216,7 +216,7 @@ const test::TestRegistrar kPhase30SeamlessStreamingAndHysteresis{
             [&](ecs::Entity e, const MeshRendererComponent& mesh) {
                 if (!mesh.mesh_asset.starts_with("grass_tile_")) return;
                 const auto* gpu = assets.get_mesh(mesh.mesh);
-                test::expect_true(gpu && gpu->grass_instances && gpu->vertex_count > 0 && gpu->index_count == 15);
+                test::expect_true(gpu && gpu->grass_instances && gpu->vertex_count > 0 && gpu->index_count == 36);
                 test::expect_true(scene.world().try_get<MeshColliderComponent>(e) == nullptr);
                 grass_handles.push_back(mesh.mesh);
             });
@@ -233,6 +233,9 @@ const test::TestRegistrar kPhase30SeamlessStreamingAndHysteresis{
                 if (mesh.mesh_asset.starts_with("terrain_tile_")) {
                     ++terrain_count;
                     test::expect_true(mesh.material.terrain_sea_level == cfg.terrain.sea_level);
+                    test::expect_true(mesh.texture.is_valid() && mesh.normal_texture.is_valid());
+                    test::expect_true(mesh.texture == assets.find_texture("world:surface_color_rough"));
+                    test::expect_true(mesh.normal_texture == assets.find_texture("world:surface_normal_ao"));
                 } else {
                     test::expect_true(!mesh.material.terrain_sea_level.has_value());
                 }

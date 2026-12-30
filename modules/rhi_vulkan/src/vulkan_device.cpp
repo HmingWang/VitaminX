@@ -292,6 +292,7 @@ struct VkTextureResource {
     u32 height{0};
     Format format{Format::R8G8B8A8_Srgb};
     vk::ImageLayout current_layout{vk::ImageLayout::eUndefined};
+    bool readable{false};
 };
 
 struct VkSamplerResource {
@@ -730,6 +731,7 @@ public:
             res.width = desc.width;
             res.height = desc.height;
             res.format = desc.format;
+            res.readable = desc.usage.has(TextureUsage::TransferSrc);
             res.current_layout = vk::ImageLayout::eUndefined;
             return textures_.emplace(std::move(res));
         } catch (const vk::SystemError& ex) {
@@ -837,6 +839,61 @@ public:
             return ok();
         } catch (const vk::SystemError& ex) {
             return err(ErrorCode::InternalError, std::format("上传 Vulkan 纹理数据失败: {}", ex.what()));
+        }
+    }
+
+    Result<std::vector<u8>> read_rgba8(TextureHandle handle) override {
+        auto* tex = textures_.get(handle);
+        if (!tex || !tex->readable || tex->current_layout != vk::ImageLayout::eShaderReadOnlyOptimal)
+            return err(ErrorCode::InvalidArgument, "离屏附件尚未完成或未启用回读");
+        const bool bgra = tex->format == Format::B8G8R8A8_Srgb || tex->format == Format::B8G8R8A8_Unorm;
+        if (!bgra && tex->format != Format::R8G8B8A8_Srgb && tex->format != Format::R8G8B8A8_Unorm)
+            return err(ErrorCode::Unsupported, "仅支持四通道八位颜色回读");
+        try {
+            device_.waitIdle();
+            const usize size = static_cast<usize>(tex->width) * tex->height * 4u;
+            vk::raii::DeviceMemory mem{nullptr};
+            vk::raii::Buffer buffer{device_, vk::BufferCreateInfo{{}, size, vk::BufferUsageFlagBits::eTransferDst}};
+            const auto req = buffer.getMemoryRequirements();
+            const auto type = find_memory_type(req.memoryTypeBits,
+                vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+            if (!type) return err(ErrorCode::OutOfMemory, "缺少可回读显存");
+            mem = vk::raii::DeviceMemory{device_, vk::MemoryAllocateInfo{req.size, *type}};
+            buffer.bindMemory(*mem, 0);
+            vk::raii::CommandBuffers cmds{device_, vk::CommandBufferAllocateInfo{*command_pool_, vk::CommandBufferLevel::ePrimary, 1}};
+            auto& cmd = cmds[0];
+            cmd.begin({vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+            vk::ImageMemoryBarrier2 barrier{};
+            barrier.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands;
+            barrier.srcAccessMask = vk::AccessFlagBits2::eMemoryWrite | vk::AccessFlagBits2::eMemoryRead;
+            barrier.dstStageMask = vk::PipelineStageFlagBits2::eTransfer;
+            barrier.dstAccessMask = vk::AccessFlagBits2::eTransferRead;
+            barrier.oldLayout = tex->current_layout;
+            barrier.newLayout = vk::ImageLayout::eTransferSrcOptimal;
+            barrier.image = *tex->image;
+            barrier.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+            cmd.pipelineBarrier2({{}, {}, {}, barrier});
+            vk::BufferImageCopy copy{};
+            copy.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+            copy.imageExtent = vk::Extent3D{tex->width, tex->height, 1};
+            cmd.copyImageToBuffer(*tex->image, barrier.newLayout, *buffer, copy);
+            std::swap(barrier.oldLayout, barrier.newLayout);
+            std::swap(barrier.srcStageMask, barrier.dstStageMask);
+            std::swap(barrier.srcAccessMask, barrier.dstAccessMask);
+            cmd.pipelineBarrier2({{}, {}, {}, barrier});
+            cmd.end();
+            const vk::CommandBuffer raw = *cmd;
+            vk::SubmitInfo submit{};
+            submit.setCommandBuffers(raw);
+            graphics_queue_.submit(submit, {});
+            graphics_queue_.waitIdle();
+            std::vector<u8> pixels(size);
+            std::memcpy(pixels.data(), mem.mapMemory(0, size), size);
+            mem.unmapMemory();
+            if (bgra) for (usize i = 0; i < size; i += 4) std::swap(pixels[i], pixels[i + 2]);
+            return pixels;
+        } catch (const vk::SystemError& ex) {
+            return err(ErrorCode::InternalError, std::format("离屏回读失败：{}", ex.what()));
         }
     }
 

@@ -110,6 +110,44 @@ const test::TestRegistrar kFrustumCullingAndGraph{"engine", "renderer_frustum_cu
     renderer.shutdown(*device);
 }};
 
+const test::TestRegistrar kGrassLod{"engine", "grass_distance_density_and_budget", [] {
+    auto device = rhi::create_null_device("GrassLod");
+    io::VirtualFileSystem vfs;
+    AssetManager assets{*device, vfs};
+    Scene scene;
+    scene.spawn("主相机").with_camera({.primary = true});
+    MeshData roots{};
+    roots.vertices.resize(100);
+    for (u32 i = 0; i < 36; ++i) roots.indices.push_back(i);
+    roots.bounds = math::Aabb::from_center_extents({0,0,0}, {0.4f,0.5f,0.4f});
+    auto mesh = assets.create_mesh("实例预算测试", roots, true);
+    test::require_true(mesh.has_value());
+    const auto patch = scene.spawn("草地").with_mesh(*mesh, math::Color::white(), true, roots.bounds).entity();
+    SceneRenderer renderer;
+    test::expect_ok(renderer.initialize(*device, assets, {}));
+    renderer.post_process().vegetation_distance = 50.0f;
+    const auto check = [&](f32 distance, f32 density, u32 triangles) {
+        auto* tf = scene.world().try_get<TransformComponent>(patch);
+        test::require_true(tf != nullptr);
+        tf->set_position({0,0,-distance});
+        scene.update_transforms();
+        renderer.post_process().vegetation_density = density;
+        auto cmd = device->begin_frame();
+        test::require_true(cmd.has_value());
+        auto stats = renderer.render_scene(*device, assets, scene, *cmd, {640,360});
+        test::expect_ok(device->end_frame());
+        test::require_true(stats.has_value());
+        test::expect_eq(stats->triangle_count, triangles);
+        test::expect_eq(stats->shadow_draw_calls, 0u);
+    };
+    check(5, 1, 1200);
+    check(30, 1, 500);
+    check(42, 0.5f, 150);
+    check(55, 1, 0);
+    check(5, 0, 0);
+    renderer.shutdown(*device);
+}};
+
 const test::TestRegistrar kDebugDrawPrimitives{"engine", "debug_draw_primitives_geometry", [] {
     DebugDraw dbg;
     dbg.line({0, 0, 0}, {1, 0, 0}, math::Color::red());

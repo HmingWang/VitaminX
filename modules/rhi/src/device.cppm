@@ -65,6 +65,10 @@ public:
     virtual void on_resize(u32 width, u32 height) = 0;
 
     // 等待 GPU 所有在途工作完成
+    // 同步读取已完成的离屏颜色附件，返回按行排列的 RGBA8 像素。
+    virtual Result<std::vector<u8>> read_rgba8(TextureHandle) {
+        return err(ErrorCode::Unsupported, "当前后端不支持离屏回读");
+    }
     virtual void wait_idle() = 0;
 };
 

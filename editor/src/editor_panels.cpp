@@ -597,13 +597,24 @@ void VitaminXEditorApp::draw_environment_panel(vx::ui::UiContext& ui_ctx) {
         ui_ctx.slider_float("最大阴影距离", cfg.shadow_max_distance, 15.0f, 120.0f);
         ui_ctx.toggle_switch("级联调试着色 (绿/黄/红)", pp.visualize_csm_cascades);
     }
-    if (ui_ctx.collapsing_header("SSAO 与 FXAA 抗锯齿", true)) {
+    if (ui_ctx.collapsing_header("环境遮蔽、抗锯齿与大世界画质", true)) {
         ui_ctx.toggle_switch("启用 SSAO 环境光遮蔽", pp.enable_ssao);
         ui_ctx.slider_float("SSAO 半径", pp.ssao_radius, 0.15f, 2.0f);
         ui_ctx.slider_float("SSAO 偏移", pp.ssao_bias, 0.005f, 0.12f);
         ui_ctx.slider_float("SSAO 强度", pp.ssao_intensity, 0.2f, 3.0f);
         ui_ctx.separator();
         ui_ctx.toggle_switch("启用 FXAA 3.11 抗锯齿", pp.enable_fxaa);
+        ui_ctx.toggle_switch("时域抗锯齿", pp.enable_taa);
+        ui_ctx.toggle_switch("接触阴影", pp.enable_contact_shadows);
+        ui_ctx.toggle_switch("水面反射与折射", pp.enable_water_optics);
+        ui_ctx.slider_float("体积雾密度", pp.fog_density, 0.0f, 0.025f);
+        ui_ctx.slider_float("云量", pp.cloud_cover, 0.0f, 1.0f);
+        ui_ctx.slider_float("日照周期（秒，零为固定）", pp.sun_cycle_seconds, 0.0f, 1200.0f);
+        ui_ctx.slider_float("对焦距离（米）", pp.focus_distance, 0.5f, 150.0f);
+        ui_ctx.slider_float("景深强度", pp.aperture, 0.0f, 1.0f);
+        ui_ctx.slider_float("饱和度", pp.saturation, 0.0f, 2.0f);
+        ui_ctx.slider_float("植被距离（米）", pp.vegetation_distance, 12.0f, 120.0f);
+        ui_ctx.slider_float("植被密度", pp.vegetation_density, 0.0f, 1.0f);
         ui_ctx.slider_float("亚像素平滑", pp.fxaa_subpix_quality, 0.0f, 1.0f);
     }
     if (ui_ctx.collapsing_header("Bloom 辉光", true)) {

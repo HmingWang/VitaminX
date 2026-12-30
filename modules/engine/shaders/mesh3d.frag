@@ -225,8 +225,35 @@ void shade_ground(vec3 p, float sea, inout vec3 color, inout float rough, inout 
     n = normalize(n - slope * (1.0 - smoothstep(0.08, 0.45, span)) / max(1.0, length(slope) * 2.0));
 }
 
+// 在世界空间混合草、土、岩和砂，按屏幕覆盖范围滤掉图集高频。
+void sample_ground(vec3 p, float sea, inout vec3 color, inout float rough, inout float ao, inout vec3 n) {
+    vec2 q = p.xz + vec2(0.38, -0.6) * p.y;
+    vec2 uv = fract(q * 0.28) * (255.0 / 512.0) + vec2(0.5 / 512.0);
+    float footprint = length(fwidth(q));
+    float detail = 1.0 - smoothstep(0.018, 0.105, footprint);
+    float h = p.y - sea;
+    float patches = ground_noise(q * 0.36, footprint * 0.36) + 0.45 * ground_noise(q * 2.7, footprint * 2.7);
+    float rock = max(1.0 - smoothstep(0.70, 0.92, n.y + 0.19 * patches), smoothstep(12.0, 18.0, h));
+    float sand = 1.0 - smoothstep(1.6, 3.5, h + patches);
+    float earth = smoothstep(0.04, 0.47, patches);
+    vec4 weights = vec4((1.0-earth)*(1.0-sand),earth*(1.0-sand),0.0,sand) * (1.0-rock);
+    weights.z = rock;
+    vec4 base = vec4(0), surface = vec4(0);
+    for (int i=0; i<4; ++i) {
+        vec2 t = uv + vec2(i%2,i/2) * 0.5;
+        base += texture(u_albedo,t) * weights[i];
+        surface += texture(u_normal_map,t) * weights[i];
+    }
+    float fade = detail * (1.0 - smoothstep(18.0, 23.0, h));
+    vec3 grad = vec3(surface.r*2.0-1.0,0.0,surface.g*2.0-1.0);
+    n = normalize(n + (grad - n*dot(n,grad))*fade);
+    ao *= mix(1.0,surface.w,fade);
+    color = mix(color,base.rgb * (0.76 + 0.24*smoothstep(0.0,1.15,h)),fade*0.74);
+    rough = mix(rough,base.a,fade*smoothstep(0.15,1.2,h)*0.8);
+}
+
 void main() {
-    vec4 tex = texture(u_albedo, in_uv);
+    vec4 tex = in_extra_params.y > 1.5 ? vec4(1) : texture(u_albedo, in_uv);
     vec3 albedo = tex.rgb * in_color.rgb;
     float alpha = tex.a * in_color.a;
     if (alpha < 0.02) {
@@ -241,9 +268,33 @@ void main() {
     vec3 emissive_col = texture(u_emissive_map, in_uv).rgb * albedo * emissive;
 
     vec3 geom_n = normalize(in_world_normal);
-    vec3 N = perturb_normal(in_world_pos, geom_n, in_uv, in_extra_params.x);
+    vec3 N = in_extra_params.y > 1.5 ? geom_n : perturb_normal(in_world_pos, geom_n, in_uv, in_extra_params.x);
     if (in_extra_params.y > 0.5) {
         shade_ground(in_world_pos, in_extra_params.z, albedo, roughness, N);
+        if (in_extra_params.y > 1.5) sample_ground(in_world_pos, in_extra_params.z, albedo, roughness, ao, N);
+    }
+    // 旅店木纹、石灰抹面与屋瓦按表面方向投射。
+    if (in_extra_params.w == -2.0) {
+        vec3 p = in_world_pos;
+        vec2 q = abs(N.x)>0.7 ? p.zy : p.xy;
+        if (abs(N.y)>0.7) q = p.xz;
+        float footprint = length(fwidth(q));
+        float grain = ground_noise(q*vec2(23.0,2.1),footprint*12.0);
+        float plaster = ground_noise(q*6.0,footprint*6.0);
+        if (albedo.r > 0.9) {
+            float gleam = 0.5+0.5*sin(q.x*1.7+q.y*2.6);
+            roughness = 0.21;
+            albedo = mix(vec3(0.085,0.135,0.165),vec3(0.27,0.35,0.41),gleam);
+            emissive_col += vec3(1.0,0.51,0.15)*(0.21+0.46*gleam);
+        } else if (albedo.g < 0.19 && albedo.r > 0.3 && abs(N.y)>0.75) {
+            float row = floor(q.y*2.4);
+            vec2 tile = fract(vec2(q.x*3.5+row*0.5,q.y*2.4));
+            albedo *= 0.64 + 0.32*smoothstep(0.0,0.095,min(tile.x,tile.y)) + 0.18*plaster;
+        } else if (albedo.r > albedo.g*1.24) {
+            albedo *= 0.83 + 0.55*grain + 0.22*plaster;
+        } else {
+            albedo *= 0.90 + 0.24*plaster + 0.15*grain;
+        }
     }
     vec3 V = normalize(u_scene.camera_pos_light_count.xyz - in_world_pos);
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
@@ -298,7 +349,21 @@ void main() {
                    F_env * prefiltered * env_strength * spec_fade * 0.65) * ao;
     }
 
-    vec3 color = ambient + Lo + emissive_col;
+    // 林间透光及窄叶背光。昼夜变化同步衰减间接光。
+    if (in_extra_params.w > 0.0)
+        Lo += albedo * dir_rad * 0.15 * pow(max(dot(-V,Ld),0.0),3.0) * shadow;
+    vec3 color = ambient * mix(0.22,1.0,smoothstep(-0.16,0.25,Ld.y)) + Lo + emissive_col;
+    if ((in_extra_params.y > 0.5 || in_extra_params.w == -3.0) && in_world_pos.y < in_extra_params.z) {
+        float depth = in_extra_params.z - in_world_pos.y;
+        vec2 q = (in_world_pos.xz + Ld.xz * depth) * 3.7;
+        float t = u_scene.sky_zenith.w;
+        q += 0.93*sin(q.yx*0.29+t*0.4) + 1.33*cos(q.xy*0.19-t*0.55);
+        float a = sin(q.x + sin(q.y + t)) + cos(q.y * 1.36 - t);
+        float b = sin(q.x * 1.52 - q.y + t * 0.7) + cos(q.x + q.y * 0.65 + t);
+        float caustic = exp(-13.0 * abs(a*b)) * smoothstep(0.0,0.6,depth) * exp(-0.12*depth);
+        color *= exp(-vec3(0.18,0.065,0.028)*depth);
+        color += vec3(0.24,0.55,0.48) * caustic * shadow * max(Ld.y,0.0);
+    }
     if (u_scene.cascade_splits.w > 0.5) {
         vec3 tint = (cascade_idx == 0) ? vec3(0.2, 1.0, 0.3)
                   : (cascade_idx == 1) ? vec3(1.0, 0.9, 0.2)

@@ -157,7 +157,7 @@ void main() {
 
     // 基于相机相对局部波面高度做连续过渡，彻底消除 !gl_FrontFacing 与硬阈值切换闪烁
     float cam_above = u_scene.camera_pos_light_count.y - in_world_pos.y;
-    float under_blend = smoothstep(0.22, -0.22, cam_above);
+    float under_blend = 1.0 - smoothstep(-0.22, 0.22, cam_above);
 
     vec3 above_col = vec3(0.0);
     float above_alpha = 0.0;

@@ -6,6 +6,7 @@ import vx.math;
 import vx.async;
 import vx.ecs;
 import vx.physics;
+import vx.rhi;
 
 namespace vx::engine {
 
@@ -29,6 +30,52 @@ f32 smoothstep_range(f32 edge0, f32 edge1, f32 x) noexcept {
     }
     return smoothstep01((x - edge0) / (edge1 - edge0));
 }
+
+// 四象限可平铺地表图集。颜色图的透明通道存粗糙度，法线图的透明通道存微遮蔽。
+struct GroundAtlas {
+    static constexpr u32 side = 512;
+    std::vector<u8> color, normal;
+    GroundAtlas() {
+        constexpr i32 n = side / 2;
+        color.resize(side * side * 4);
+        normal.resize(color.size());
+        const auto pack = [](f32 v) { return static_cast<u8>(math::saturate(v) * 255.0f + 0.5f); };
+        constexpr math::Vec3 palette[]{{0.125f,0.24f,0.044f}, {0.21f,0.113f,0.054f},
+                                      {0.28f,0.265f,0.24f}, {0.63f,0.48f,0.285f}};
+        for (u32 layer = 0; layer < 4; ++layer) {
+            std::vector<f32> height(n*n);
+            const auto at = [&](i32 x, i32 y) -> f32& { return height[((y+n)%n)*n + (x+n)%n]; };
+            for (i32 y = 0; y < n; ++y) for (i32 x = 0; x < n; ++x) {
+                f32 value = 0.0f;
+                for (i32 step = 1; step <= 32; step *= 2) {
+                    const i32 w = layer == 0 ? std::min(step * 4, 64) : step;
+                    const auto h = [&](i32 i, i32 j) {
+                        return hash2d_01(i % (n / step), j % (n / w), layer*739u + static_cast<u32>(step));
+                    };
+                    const f32 u = smoothstep01(static_cast<f32>(x%step) / static_cast<f32>(step));
+                    const f32 v = smoothstep01(static_cast<f32>(y%w) / static_cast<f32>(w));
+                    const i32 i = x/step, j = y/w;
+                    const f32 a = math::lerp(h(i,j), h(i+1,j), u);
+                    const f32 b = math::lerp(h(i,j+1), h(i+1,j+1), u);
+                    value += (math::lerp(a,b,v) - 0.5f) * (layer == 2 && step >= 8 ? 0.32f : 0.18f);
+                }
+                if (layer == 2) value -= 0.19f * (1.0f - smoothstep_range(0.0f,0.038f,std::abs(value)));
+                if (layer == 3) value = 0.38f * value + 0.045f * std::sin(static_cast<f32>(y)*0.392699f + value);
+                at(x,y) = value;
+            }
+            for (i32 y = 0; y < n; ++y) for (i32 x = 0; x < n; ++x) {
+                const auto k = ((static_cast<u32>(y)+layer/2*n)*side + static_cast<u32>(x)+layer%2*n)*4;
+                const f32 h = at(x,y);
+                const auto c = palette[layer] * (1.0f + h * 1.65f);
+                const auto d = math::normalize_safe({at(x-1,y)-at(x+1,y),0.58f,at(x,y-1)-at(x,y+1)},math::Vec3::up());
+                color[k]=pack(c.x); color[k+1]=pack(c.y); color[k+2]=pack(c.z);
+                color[k+3]=pack((layer == 2 ? 0.69f : 0.87f) - h * 0.35f);
+                normal[k]=pack(0.5f+0.5f*d.x); normal[k+1]=pack(0.5f+0.5f*d.z);
+                normal[k+2]=pack(d.y); normal[k+3]=pack(0.95f+h*0.55f);
+            }
+        }
+    }
+};
 
 f32 value_noise2d(f32 x, f32 z, u32 seed) noexcept {
     const f32 fx = std::floor(x);
@@ -77,9 +124,8 @@ std::shared_ptr<physics::TriangleMeshBvh> build_bvh_from_mesh_data(const MeshDat
 }
 
 // 树干和五层错开的枝裙共享网格。根部下沉，避免斜坡上露出树底。
-MeshData make_world_pine() {
+MeshData make_world_pine(u32 sides) {
     MeshData md{};
-    constexpr u32 sides = 24;
     for (u32 layer = 0; layer <= 5; ++layer) {
         const bool trunk = layer == 0;
         const f32 t = static_cast<f32>(layer);
@@ -111,6 +157,8 @@ MeshData make_world_pine() {
         }
     }
     md.recompute_bounds();
+    md.bounds.min -= math::Vec3{0.14f, 0.0f, 0.14f};
+    md.bounds.max += math::Vec3{0.14f, 0.0f, 0.14f};
     return md;
 }
 
@@ -449,29 +497,39 @@ TerrainTileMeshResult build_terrain_tile_cpu(
             }
         }
         if (!grass.vertices.empty()) {
-            // 五片双面叶，每片三个顶点，顶点编号供着色器展开。
-            for (u32 i = 0; i < 15; ++i) grass.indices.push_back(i);
+            // 每丛最多十二个双面三角形，按距离缩减提交的索引数量。
+            for (u32 i = 0; i < 36; ++i) grass.indices.push_back(i);
+            // 打散行序，使按预算提交的任意前缀仍覆盖整个地块。
+            u32 state = spec.seed ^ 0x9e3779b9u;
+            for (usize i = grass.vertices.size(); i > 1; --i) {
+                state = state * 1664525u + 1013904223u;
+                const usize j = static_cast<usize>((static_cast<u64>(state) * i) >> 32u);
+                std::swap(grass.vertices[i-1], grass.vertices[j]);
+            }
             grass.recompute_bounds();
-            grass.bounds.min -= math::Vec3{0.45f, 0.20f, 0.45f};
-            grass.bounds.max += math::Vec3{0.45f, 0.55f, 0.45f};
+            grass.bounds.min -= math::Vec3{0.85f, 0.44f, 0.85f};
+            grass.bounds.max += math::Vec3{0.85f, 1.30f, 0.85f};
         }
     }
 
     // 确定性点缀树木坐标（避开海面、陡坡、洞口、旅店与出生广场）
-    for (u32 tz = 0; tz < 2u; ++tz) {
-        for (u32 tx = 0; tx < 2u; ++tx) {
-            const f32 rx = hash2d_01(coord.x * 2 + static_cast<i32>(tx), coord.z * 2 + static_cast<i32>(tz), spec.seed + 777u);
-            const f32 rz = hash2d_01(coord.x * 2 + static_cast<i32>(tx) + 19, coord.z * 2 + static_cast<i32>(tz) + 31, spec.seed + 999u);
-            const f32 wx = origin_x + (static_cast<f32>(tx) + 0.2f + rx * 0.6f) * (tile_sz * 0.5f);
-            const f32 wz = origin_z + (static_cast<f32>(tz) + 0.2f + rz * 0.6f) * (tile_sz * 0.5f);
+    for (u32 tz = 0; tz < 4u; ++tz) {
+        for (u32 tx = 0; tx < 4u; ++tx) {
+            const f32 rx = hash2d_01(coord.x * 4 + static_cast<i32>(tx), coord.z * 4 + static_cast<i32>(tz), spec.seed + 777u);
+            const f32 rz = hash2d_01(coord.x * 4 + static_cast<i32>(tx) + 19, coord.z * 4 + static_cast<i32>(tz) + 31, spec.seed + 999u);
+            const f32 wx = origin_x + (static_cast<f32>(tx) + 0.2f + rx * 0.6f) * (tile_sz * 0.25f);
+            const f32 wz = origin_z + (static_cast<f32>(tz) + 0.2f + rz * 0.6f) * (tile_sz * 0.25f);
             if (is_terrain_hole(spec, wx, wz)) continue;
             const f32 wy = evaluate_terrain_height(spec, wx, wz);
             if (wy < spec.sea_level + 1.8f || wy > spec.sea_level + 16.0f) continue;
             if (spec.enable_wow_landmarks) {
                 if (std::hypot(wx - WowLandmarkLayout::kHeroSpawn.x, wz - WowLandmarkLayout::kHeroSpawn.z) < 10.5f) continue;
                 if (std::hypot(wx - WowLandmarkLayout::kInnOrigin.x, wz - WowLandmarkLayout::kInnOrigin.z) < 12.5f) continue;
+                if (std::hypot(wx + 7.0f, wz + 6.0f) < 3.0f || std::hypot(wx - 12.0f, wz - 8.0f) < 3.0f) continue;
                 if (std::hypot(wx - 21.0f, wz - (-19.0f)) < 11.5f) continue;
             }
+            if (std::abs(evaluate_terrain_height(spec, wx + 1.0f, wz) - wy) > 0.65f ||
+                std::abs(evaluate_terrain_height(spec, wx, wz + 1.0f) - wy) > 0.65f) continue;
             out.tree_positions.push_back({wx, wy, wz});
             out.tree_scales.push_back(0.85f + rx * 0.55f);
         }
@@ -553,6 +611,57 @@ StaticLandmarkMesh build_seamless_inn_mesh() {
     // 补齐最后半级至二楼平台，避免下楼第一步踩空。
     append_box(collision, {1.95f, 0.004f, -4.74f}, {2.204f, 3.60f, -2.24f}, wood);
     out.bvh = build_bvh_from_mesh_data(collision);
+    // 外立面装饰不改变门洞、楼梯与平台碰撞。
+    const math::Color oak{0.115f,0.052f,0.024f,1};
+    const math::Color glass{0.94f,0.49f,0.12f,1};
+    const math::Color slate{0.28f,0.26f,0.235f,1};
+    auto trim = [&](f32 x, f32 y, f32 z, f32 w, f32 h, f32 d, math::Color col) {
+        append_box(out.mesh_data, {x-w,y-h,z-d}, {x+w,y+h,z+d}, col);
+    };
+    for (const f32 sign : {-1.0f,1.0f}) {
+        for (const f32 x : {1.78f,3.95f,6.13f}) {
+            trim(sign*x,3.45f,5.23f,0.105f,3.46f,0.145f,oak);
+            trim(sign*x,0.35f,5.23f,0.19f,0.36f,0.205f,slate);
+        }
+        for (const f32 y : {0.18f,3.52f,6.88f}) {
+            trim(6.22f*sign,y,0,0.10f,0.125f,5.29f,oak);
+            trim(4.01f*sign,y,5.21f,2.199f,0.12f,0.108f,oak);
+        }
+        for (const f32 y : {1.9f,5.25f}) {
+            for (const f32 z : {-3.45f,0.0f,3.45f}) {
+                trim(6.22f*sign,y,z,0.07f,0.94f,0.76f,oak);
+                trim(6.31f*sign,y-0.95f,z,0.18f,0.072f,0.89f,slate);
+                for (const f32 u : {-0.32f,0.32f}) for (const f32 v : {-0.39f,0.39f})
+                    trim(6.296f*sign,y+v,z+u,0.014f,0.345f,0.277f,glass);
+            }
+        }
+        for (const f32 x : {2.83f,5.0f}) {
+            trim(x*sign,1.85f,5.25f,0.75f,0.92f,0.08f,oak);
+            trim(x*sign,0.92f,5.32f,0.88f,0.07f,0.19f,slate);
+            for (const f32 u : {-0.32f,0.32f}) for (const f32 v : {-0.39f,0.39f})
+                trim(x*sign+u,1.85f+v,5.34f,0.27f,0.35f,0.019f,glass);
+        }
+        for (i32 i = 0; i < 12; ++i)
+            trim(sign*(0.25f+0.5f*static_cast<f32>(i)),4.29f,5.32f,0.048f,0.62f,0.075f,oak);
+        const f32 gable = sign*6.13f;
+        append_quad(out.mesh_data,{gable,6.95f,-5.18f},{gable,6.95f,5.18f},
+                    {gable,9.49f,0.04f},{gable,9.49f,-0.04f},plaster);
+        trim(sign*6.16f,8.1f,0,0.07f,1.22f,0.085f,oak);
+        // 山墙斜撑。
+        for (const f32 end : {-1.0f,1.0f}) {
+            const f32 x = sign*6.24f;
+            append_quad(out.mesh_data,{x,7.0f,4.78f*end},{x,7.0f,4.42f*end},
+                        {x,9.18f,0.0f},{x,9.36f,0.0f},oak);
+        }
+    }
+    trim(0,4.9f,5.32f,6.32f,0.085f,0.105f,oak);
+    trim(0,6.9f,5.31f,6.65f,0.145f,0.145f,oak);
+    trim(-3.68f,9.1f,-1.45f,0.56f,1.6f,0.5f,slate);
+    trim(-3.68f,10.68f,-1.45f,0.68f,0.13f,0.62f,oak);
+    for (i32 row = 0; row < 14; ++row) {
+        const f32 z = (static_cast<f32>(row)+0.5f)*0.415f;
+        trim(0,9.76f-z*0.465f,z,6.86f,0.036f,0.06f,oak);
+    }
     for (i32 s = 0; s < 12; ++s) {
         const f32 x0 = -3.80f + static_cast<f32>(s) * 0.50f;
         const f32 y_top = static_cast<f32>(s + 1) * 0.30f;
@@ -640,6 +749,15 @@ StaticLandmarkMesh build_underwater_ruins_mesh() {
     // 顶部横梁拱门
     append_box(out.mesh_data, {-5.6f, 6.2f, -5.4f}, {5.6f, 7.2f, -3.6f}, marble);
     append_box(out.mesh_data, {-5.6f, 6.2f,  3.6f}, {5.6f, 7.2f,  5.4f}, marble);
+    // 柱脚、柱冠及环箍，保留中央通道。
+    for (const f32 x : {-4.5f,4.5f}) for (const f32 z : {-4.5f,4.5f}) {
+        for (const f32 y : {0.41f,5.99f})
+            append_box_center(out.mesh_data,{x,y,z},{1.02f,0.153f,1.02f},marble);
+        for (const f32 y : {0.7f,1.02f,5.42f,5.71f})
+            append_box_center(out.mesh_data,{x,y,z},{0.83f,0.085f,0.83f}, {0.28f,0.46f,0.41f,1.0f});
+        for (const f32 s : {-1.0f,1.0f})
+            append_box_center(out.mesh_data,{x+s*0.71f,3.24f,z},{0.024f,2.08f,0.09f},pearl);
+    }
     // 祭坛与珍珠
     append_box_center(out.mesh_data, {0.0f, 0.85f, 0.0f}, {1.2f, 0.6f, 1.2f}, marble);
     append_box_center(out.mesh_data, {0.0f, 2.0f, 0.0f}, {0.55f, 0.55f, 0.55f}, pearl);
@@ -765,9 +883,16 @@ void SeamlessWorldManager::upload_tile(
         return;
     }
 
+    static const GroundAtlas atlas{};
+    const auto albedo = assets.get_or_create_texture("world:surface_color_rough", atlas.side, atlas.side,
+        std::as_bytes(std::span{atlas.color}), rhi::Format::R8G8B8A8_Unorm);
+    const auto normal = assets.get_or_create_texture("world:surface_normal_ao", atlas.side, atlas.side,
+        std::as_bytes(std::span{atlas.normal}), rhi::Format::R8G8B8A8_Unorm);
     const ecs::Entity e = scene.spawn(std::format("地形块 ({},{})", tile.coord.x, tile.coord.z)).entity();
     scene.world().emplace<MeshRendererComponent>(e, MeshRendererComponent{
         .mesh = *mesh_res,
+        .texture = albedo && normal ? *albedo : TextureAssetHandle::invalid(),
+        .normal_texture = albedo && normal ? *normal : TextureAssetHandle::invalid(),
         .mesh_asset = mesh_key,
         .tint = math::Color::white(),
         .visible = true,
@@ -796,7 +921,9 @@ void SeamlessWorldManager::upload_tile(
 
     // 生成轻量树木点缀作为地块子实体（卸载地块时自动连带清理）
     if (!tile.tree_positions.empty()) {
-        static const MeshData pine = make_world_pine();
+        static const MeshData pine = make_world_pine(32);
+        static const MeshData distant = make_world_pine(8);
+        (void)assets.get_or_create_mesh("world:pine_far", distant);
         if (auto mesh = assets.get_or_create_mesh("world:pine", pine)) {
             for (usize i = 0; i < tile.tree_positions.size(); ++i) {
                 const auto pos = tile.tree_positions[i];

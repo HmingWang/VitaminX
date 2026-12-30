@@ -134,6 +134,17 @@ struct PostProcessConfig {
     bool enable_bloom{true};
     bool enable_ssao{true};
     bool enable_fxaa{true};
+    bool enable_taa{true};
+    bool enable_water_optics{true};
+    bool enable_contact_shadows{true};
+    f32 fog_density{0.0045f};
+    f32 cloud_cover{0.46f};
+    f32 focus_distance{16.0f};
+    f32 aperture{0.045f};
+    f32 saturation{1.07f};
+    f32 vegetation_distance{54.0f};
+    f32 vegetation_density{1.0f};
+    f32 sun_cycle_seconds{0.0f}; // 零值保留场景设置的日照方向
     bool visualize_csm_cascades{false};
     f32 exposure{1.05f};
     f32 bloom_threshold{0.95f};
@@ -277,6 +288,7 @@ public:
         return offscreen_color_.is_valid() && offscreen_depth_.is_valid() &&
                offscreen_size_.x > 0 && offscreen_size_.y > 0;
     }
+    rhi::TextureHandle viewport_color() const noexcept { return offscreen_color_; }
     u64 viewport_texture_id() const noexcept { return kViewportTextureId; }
     math::Vec2u viewport_target_size() const noexcept { return offscreen_size_; }
 
@@ -397,6 +409,13 @@ private:
     rhi::TextureHandle bloom_b_{rhi::TextureHandle::invalid()};
     rhi::TextureHandle ssao_a_{rhi::TextureHandle::invalid()};
     rhi::TextureHandle ssao_b_{rhi::TextureHandle::invalid()};
+    // 历史帧与当前帧交替读写，透明通道记录线性深度。
+    math::Mat4 previous_vp_{math::Mat4::identity()};
+    u32 temporal_frame_{0};
+    bool history_valid_{false};
+    rhi::TextureHandle history_color_{rhi::TextureHandle::invalid()};
+    rhi::BindGroupHandle history_tonemap_{rhi::BindGroupHandle::invalid()};
+    rhi::BindGroupHandle history_fxaa_{rhi::BindGroupHandle::invalid()};
     rhi::TextureHandle ldr_color_{rhi::TextureHandle::invalid()};
     math::Vec2u hdr_size_{0, 0};
     math::Vec2u bloom_size_{0, 0};
