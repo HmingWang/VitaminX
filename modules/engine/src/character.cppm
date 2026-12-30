@@ -11,7 +11,8 @@
 //   make_demo_skinned_humanoid()
 //   resolve_locomotion_clips(), resolve_socket_bone_name()
 //   configure_locomotion_state_machine(), apply_character_locomotion()
-//   fit_capsule_to_bounds(), resolve_spring_arm_target(), preview_spring_arm_camera()
+//   fit_capsule_to_bounds(), estimate_model_yaw_offset_deg(), apply_character_rotation()
+//   resolve_spring_arm_target(), preview_spring_arm_camera()
 //   step_character_controller(), step_spring_arm_camera()
 // 依赖：vx.core, vx.math, vx.ecs, vx.physics, vx.platform, :components, :animation
 // 用法：
@@ -198,6 +199,14 @@ bool fit_capsule_to_bounds(
     CharacterControllerComponent& cc,
     const math::Aabb& local_bounds,
     math::Vec3 scale = math::Vec3::one()) noexcept;
+
+// 根据骨骼静息姿态自动估算将模型局部正前方对齐到 +Z 所需的绕 Y 轴偏航修正角度（度）
+f32 estimate_model_yaw_offset_deg(const SkeletonAsset& asset) noexcept;
+
+// 将角色控制器的面向偏航角与模型偏航修正角同步至实体变换旋转
+void apply_character_rotation(
+    TransformComponent& tf,
+    const CharacterControllerComponent& cc) noexcept;
 
 // 解析并同步弹簧臂相机的目标实体（支持 target_name 修改后自动切换重绑）
 ecs::Entity resolve_spring_arm_target(

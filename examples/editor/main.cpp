@@ -647,7 +647,12 @@ private:
                                 ? hero_asset->bounds
                                 : vx::math::Aabb::from_center_extents({0.0f, 0.9f, 0.0f}, {0.4f, 0.95f, 0.4f}),
         });
-        scene().world().emplace<vx::engine::CharacterControllerComponent>(hero_e, vx::engine::CharacterControllerComponent{});
+        vx::engine::CharacterControllerComponent hero_cc{};
+        hero_cc.model_yaw_offset_deg = vx::engine::estimate_model_yaw_offset_deg(*hero_asset);
+        hero_cc.facing_yaw_rad = vx::math::kPi;
+        vx::engine::apply_character_rotation(
+            scene().world().get<vx::engine::TransformComponent>(hero_e), hero_cc);
+        scene().world().emplace<vx::engine::CharacterControllerComponent>(hero_e, std::move(hero_cc));
 
         // 3. 右手骨骼挂点武器 + 剑尖 HDR 粒子
         const auto weapon_e = spawn_primitive(
@@ -753,8 +758,11 @@ private:
         anim.asset = hero_asset;
         anim.asset_path = "procedural:demo_humanoid";
         vx::engine::CharacterControllerComponent cc{};
+        cc.model_yaw_offset_deg = vx::engine::estimate_model_yaw_offset_deg(*hero_asset);
         (void)vx::engine::fit_capsule_to_bounds(cc, hero_asset->bounds, vx::math::Vec3::one());
         vx::engine::apply_character_locomotion(anim, cc);
+        vx::engine::apply_character_rotation(
+            scene().world().get<vx::engine::TransformComponent>(hero_e), cc);
 
         scene().world().emplace<vx::engine::AnimatorComponent>(hero_e, std::move(anim));
         scene().world().emplace<vx::engine::BoundsComponent>(hero_e, vx::engine::BoundsComponent{
@@ -826,6 +834,7 @@ private:
             (void)vx::engine::fit_capsule_to_bounds(cc, anim->asset->bounds, scale);
         }
         if (auto* anim = world.try_get<vx::engine::AnimatorComponent>(e); anim && anim->asset) {
+            cc.model_yaw_offset_deg = vx::engine::estimate_model_yaw_offset_deg(*anim->asset);
             vx::engine::apply_character_locomotion(*anim, cc);
         }
 
@@ -836,6 +845,7 @@ private:
             [&](vx::ecs::Entity ce, vx::engine::SpringArmCameraComponent&) {
                 if (!arm_cam.is_valid()) arm_cam = ce;
             });
+        vx::math::Vec3 arm_fwd = vx::math::Vec3::forward();
         if (arm_cam.is_valid()) {
             auto& arm = world.get<vx::engine::SpringArmCameraComponent>(arm_cam);
             arm.target_entity = e;
@@ -844,6 +854,7 @@ private:
             if (auto* cam_tf = world.try_get<vx::engine::TransformComponent>(arm_cam)) {
                 (void)vx::engine::preview_spring_arm_camera(world, *cam_tf, arm);
             }
+            arm_fwd = arm.forward();
         } else {
             arm_cam = scene().spawn("弹簧臂主相机 (SpringArm Camera)")
                           .with_position({0.0f, 2.8f, 6.0f})
@@ -863,7 +874,14 @@ private:
             };
             auto& cam_tf = world.get<vx::engine::TransformComponent>(arm_cam);
             (void)vx::engine::preview_spring_arm_camera(world, cam_tf, arm);
+            arm_fwd = arm.forward();
             world.emplace<vx::engine::SpringArmCameraComponent>(arm_cam, std::move(arm));
+        }
+
+        // 对齐角色初始面向至弹簧臂相机正前方（背对过肩镜头）并应用模型偏航修正
+        cc.facing_yaw_rad = std::atan2(arm_fwd.x, arm_fwd.z);
+        if (auto* hero_tf = world.try_get<vx::engine::TransformComponent>(e)) {
+            vx::engine::apply_character_rotation(*hero_tf, cc);
         }
 
         scene().update_transforms();
@@ -1096,7 +1114,12 @@ private:
             }
 
             const auto before = scene().to_json();
+            const vx::f32 auto_yaw_offset = vx::engine::estimate_model_yaw_offset_deg(*skel_asset);
             auto root_builder = scene().spawn(base_name).with_position(pos);
+            if (std::abs(auto_yaw_offset) > 1e-3f) {
+                root_builder.with_rotation(vx::math::Quat::from_axis_angle(
+                    vx::math::Vec3::up(), vx::math::to_radians(auto_yaw_offset)));
+            }
             if (parent.is_valid() && scene().world().alive(parent)) {
                 root_builder.with_parent(parent);
             }
@@ -1120,13 +1143,14 @@ private:
             selected_ = e;
             set_inspected_entity(selected_);
             push_scene_undo("导入 glTF 骨骼动画角色", before);
-            vx::log::info("[Editor] 已导入骨骼动画角色: {} | 骨骼={} | 动作={} | 子网格={} | 顶点={} | 默认动作={}",
+            vx::log::info("[Editor] 已导入骨骼动画角色: {} | 骨骼={} | 动作={} | 子网格={} | 顶点={} | 默认动作={} | 自动朝向修正={:.0f}°",
                           base_name,
                           skel_asset->skeleton.joints.size(),
                           skel_asset->clips.size(),
                           skel_asset->submeshes.size(),
                           skel_asset->vertices.size(),
-                          skel_asset->clips.empty() ? "(无)" : skel_asset->clips[skel_asset->default_clip_index].name);
+                          skel_asset->clips.empty() ? "(无)" : skel_asset->clips[skel_asset->default_clip_index].name,
+                          auto_yaw_offset);
             return;
         }
 

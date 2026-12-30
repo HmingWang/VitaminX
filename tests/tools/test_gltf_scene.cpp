@@ -220,6 +220,7 @@ const test::TestRegistrar kRealBloodElfGlb{"tools", "gltf_scene_bloodelffemale_h
     test::expect_eq(sk.indices.size() / 3u, usize{7669});
     test::expect_eq(sk.submeshes.size(), usize{4});
     test::expect_true(sk.clips[sk.default_clip_index].name.starts_with("Stand"));
+    test::expect_near(estimate_model_yaw_offset_deg(sk), -90.0, 1e-3);
 
     // 静息绑定姿态下，全部 245 根骨骼的 global * inverse_bind_matrix 必须近似单位矩阵
     std::array<math::Mat4, kMaxSkinJoints> bind_pal{};

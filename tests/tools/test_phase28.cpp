@@ -504,4 +504,83 @@ const test::TestRegistrar kPhase28IndependentSetup{"phase28", "phase28_independe
     test::expect_near(dst_arm.mouse_sensitivity, 0.27f, 1e-3f);
 }};
 
+const test::TestRegistrar kPhase28YawEstimation{"phase28", "phase28_model_yaw_offset_estimation_and_rotation", [] {
+    auto make_lr_asset = [](math::Vec3 left_pos, math::Vec3 right_pos, std::string l_name, std::string r_name) {
+        SkeletonAsset asset{};
+        Joint root{.name = "Root", .parent_index = -1};
+        Joint jl{.name = std::move(l_name), .parent_index = 0};
+        jl.rest_local.position = left_pos;
+        Joint jr{.name = std::move(r_name), .parent_index = 0};
+        jr.rest_local.position = right_pos;
+        asset.skeleton.joints.push_back(std::move(root));
+        asset.skeleton.joints.push_back(std::move(jl));
+        asset.skeleton.joints.push_back(std::move(jr));
+        return asset;
+    };
+
+    // 标准 +Z 前向（右侧 -X、左侧 +X）-> 0°
+    test::expect_near(estimate_model_yaw_offset_deg(make_lr_asset({0.4f, 1.0f, 0.0f}, {-0.4f, 1.0f, 0.0f}, "LeftHand", "RightHand")), 0.0, 1e-3);
+    // WoW +X 前向（右侧 +Z、左侧 -Z，驼峰命名 bone_HandL / bone_HandR）-> -90°
+    test::expect_near(estimate_model_yaw_offset_deg(make_lr_asset({0.0f, 1.0f, -0.45f}, {0.0f, 1.0f, 0.45f}, "bone_HandL", "bone_HandR")), -90.0, 1e-3);
+    // 反向 -Z 前向（右侧 +X、左侧 -X）-> 180°
+    test::expect_near(estimate_model_yaw_offset_deg(make_lr_asset({-0.4f, 1.0f, 0.0f}, {0.4f, 1.0f, 0.0f}, "hand_l", "hand_r")), 180.0, 1e-3);
+    // 左侧 -X 前向（右侧 -Z、左侧 +Z）-> 90°
+    test::expect_near(estimate_model_yaw_offset_deg(make_lr_asset({0.0f, 1.0f, 0.4f}, {0.0f, 1.0f, -0.4f}, "bone_EXP_L1_Eye1", "bone_EXP_R1_Eye1")), 90.0, 1e-3);
+
+    // 无对称左右对时回退到 Head -> Eye 方向（朝 +X）-> -90°
+    {
+        SkeletonAsset face_only{};
+        Joint head{.name = "Head", .parent_index = -1};
+        head.rest_local.position = {0.0f, 1.7f, 0.0f};
+        Joint eye{.name = "EyeCenter", .parent_index = 0};
+        eye.rest_local.position = {0.1f, 0.05f, 0.0f};
+        face_only.skeleton.joints.push_back(std::move(head));
+        face_only.skeleton.joints.push_back(std::move(eye));
+        test::expect_near(estimate_model_yaw_offset_deg(face_only), -90.0, 1e-3);
+    }
+
+    // 程序化 13 骨骼人形（LeftHand x=-0.26, RightHand x=+0.26，面朝 -Z）-> 180°
+    const auto demo = make_demo_skinned_humanoid();
+    test::expect_near(estimate_model_yaw_offset_deg(demo), 180.0, 1e-3);
+
+    // 验证 step_character_controller 在静止与移动下均正确同步 model_yaw_offset_deg = -90°
+    physics::PhysicsWorld phys;
+    phys.create_body({
+        .type = physics::BodyType::Static,
+        .shape = physics::ColliderShape::make_box({15.0f, 0.5f, 15.0f}),
+        .position = {0.0f, -0.5f, 0.0f},
+    });
+    TransformComponent tf{};
+    tf.set_position({0.0f, 0.05f, 0.0f});
+    CharacterControllerComponent cc{};
+    cc.model_yaw_offset_deg = -90.0f;
+    cc.facing_yaw_rad = math::kPi;
+    cc.reference_yaw_rad = 0.0f;
+    cc.turn_speed_rad = 30.0f;
+
+    // 静止帧应立即同步旋转，使模型局部前向 (+X) 指向世界 (0, 0, -1)
+    step_character_controller(tf, cc, nullptr, phys, 1.0f / 60.0f);
+    math::Vec3 fwd = tf.local.rotation.rotate({1.0f, 0.0f, 0.0f});
+    test::expect_near(fwd.x, 0.0, 1e-3);
+    test::expect_near(fwd.z, -1.0, 1e-3);
+
+    // 向前输入（move_input = {0, 1}, reference_yaw_rad = 0）后仍指向 (0, 0, -1)
+    cc.move_input = {0.0f, 1.0f};
+    for (int i = 0; i < 10; ++i) {
+        step_character_controller(tf, cc, nullptr, phys, 1.0f / 60.0f);
+    }
+    fwd = tf.local.rotation.rotate({1.0f, 0.0f, 0.0f});
+    test::expect_near(fwd.x, 0.0, 1e-3);
+    test::expect_near(fwd.z, -1.0, 1e-3);
+
+    // 向右输入（move_input = {1, 0}）充分转向后指向 (+1, 0, 0)
+    cc.move_input = {1.0f, 0.0f};
+    for (int i = 0; i < 20; ++i) {
+        step_character_controller(tf, cc, nullptr, phys, 1.0f / 60.0f);
+    }
+    fwd = tf.local.rotation.rotate({1.0f, 0.0f, 0.0f});
+    test::expect_near(fwd.x, 1.0, 1e-3);
+    test::expect_near(fwd.z, 0.0, 1e-3);
+}};
+
 } // namespace

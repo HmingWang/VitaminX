@@ -26,6 +26,118 @@ f32 wrap_angle_rad(f32 a) noexcept {
     return a;
 }
 
+f32 wrap_angle_deg_signed(f32 deg) noexcept {
+    while (deg > 180.0f) deg -= 360.0f;
+    while (deg <= -180.0f) deg += 360.0f;
+    if (std::abs(deg + 180.0f) < 1e-4f) deg = 180.0f;
+    return deg;
+}
+
+bool is_ascii_lower(char c) noexcept {
+    return c >= 'a' && c <= 'z';
+}
+
+bool is_ascii_upper(char c) noexcept {
+    return c >= 'A' && c <= 'Z';
+}
+
+bool is_ascii_digit(char c) noexcept {
+    return c >= '0' && c <= '9';
+}
+
+bool is_ascii_alpha(char c) noexcept {
+    return is_ascii_lower(c) || is_ascii_upper(c);
+}
+
+struct SymmetricSideInfo {
+    char side{0}; // 'L' 或 'R'
+    std::string stem{};
+};
+
+bool contains_any(std::string_view lower, std::span<const std::string_view> tokens) noexcept {
+    for (const auto tok : tokens) {
+        if (lower.find(tok) != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<SymmetricSideInfo> parse_symmetric_bone_side(std::string_view name) {
+    if (name.size() < 2) {
+        return std::nullopt;
+    }
+    const std::string lower = to_lower_ascii(name);
+    static constexpr std::array<std::string_view, 15> kBodyKeywords{
+        "shoulder", "arm", "hand", "foot", "leg", "thigh", "calf", "knee",
+        "hip", "eye", "ear", "clavicle", "elbow", "wrist", "ankle",
+    };
+    if (!contains_any(lower, kBodyKeywords)) {
+        return std::nullopt;
+    }
+
+    auto make_stem = [&](usize start, usize len) {
+        std::string stem;
+        stem.reserve(lower.size() - len + 1u);
+        stem.append(lower.data(), start);
+        stem.push_back('#');
+        stem.append(lower.data() + start + len, lower.size() - start - len);
+        return stem;
+    };
+
+    // 1. 单词级 left / right（兼容 LeftHand、hand_left、bone_RightFoot、myLeftHand）
+    auto try_word = [&](std::string_view tok, char side) -> std::optional<SymmetricSideInfo> {
+        usize pos = 0;
+        while ((pos = lower.find(tok, pos)) != std::string::npos) {
+            const usize end = pos + tok.size();
+            const bool left_ok = (pos == 0) || !is_ascii_alpha(name[pos - 1u]) ||
+                                 (is_ascii_upper(name[pos]) && pos + 1u < name.size() && is_ascii_lower(name[pos + 1u]));
+            const bool right_ok = (end == name.size()) || !is_ascii_alpha(name[end]) || is_ascii_upper(name[end]);
+            if (left_ok && right_ok) {
+                return SymmetricSideInfo{side, make_stem(pos, tok.size())};
+            }
+            pos = end;
+        }
+        return std::nullopt;
+    };
+    if (auto s = try_word("left", 'L')) return s;
+    if (auto s = try_word("right", 'R')) return s;
+
+    // 2. 分隔符后缀 _l / _r、.l / .r、-l / -r、" l" / " r"
+    if (lower.size() >= 3) {
+        const char sep = lower[lower.size() - 2u];
+        const char last = lower[lower.size() - 1u];
+        if ((sep == '_' || sep == '.' || sep == '-' || sep == ' ') && (last == 'l' || last == 'r')) {
+            return SymmetricSideInfo{last == 'l' ? 'L' : 'R', make_stem(lower.size() - 1u, 1u)};
+        }
+    }
+
+    // 3. 驼峰单字母大写后缀（如 bone_HandL / bone_ShoulderR / bone_FootL）
+    {
+        const char prev = name[name.size() - 2u];
+        const char last = name[name.size() - 1u];
+        if ((is_ascii_lower(prev) || is_ascii_digit(prev)) && (last == 'L' || last == 'R')) {
+            return SymmetricSideInfo{last, make_stem(lower.size() - 1u, 1u)};
+        }
+    }
+
+    // 4. 中段标记 _l_ / _r_ 或 _l1_ / _r1_（如 bone_EXP_L1_Eye1 / bone_EXP_R1_Eye1）
+    for (usize i = 0; i + 2u < lower.size(); ++i) {
+        if (lower[i] != '_') continue;
+        const char ch = lower[i + 1u];
+        if (ch != 'l' && ch != 'r') continue;
+        usize j = i + 2u;
+        while (j < lower.size() && is_ascii_digit(lower[j])) {
+            ++j;
+        }
+        if (j < lower.size() && lower[j] == '_') {
+            return SymmetricSideInfo{ch == 'l' ? 'L' : 'R', make_stem(i + 1u, 1u)};
+        }
+    }
+
+    return std::nullopt;
+}
+
 math::Vec2 move_towards_vec2(math::Vec2 current, math::Vec2 target, f32 max_delta) noexcept {
     const math::Vec2 diff = target - current;
     const f32 dist_sq = math::length_sq(diff);
@@ -132,15 +244,6 @@ AnimationChannel make_pos_channel(
     ch.pos_times.assign(times.begin(), times.end());
     ch.positions.assign(positions.begin(), positions.end());
     return ch;
-}
-
-bool contains_any(std::string_view lower, std::span<const std::string_view> tokens) noexcept {
-    for (const auto tok : tokens) {
-        if (lower.find(tok) != std::string_view::npos) {
-            return true;
-        }
-    }
-    return false;
 }
 
 bool equals_ignore_case_ascii(std::string_view a, std::string_view b) noexcept {
@@ -685,6 +788,163 @@ bool preview_spring_arm_camera(
     return true;
 }
 
+f32 estimate_model_yaw_offset_deg(const SkeletonAsset& asset) noexcept {
+    const auto& joints = asset.skeleton.joints;
+    const usize n = joints.size();
+    if (n == 0) {
+        return 0.0f;
+    }
+
+    // 1. 记忆化计算全部骨骼在静息姿态下的全局坐标（兼容乱序父子索引与防循环）
+    std::vector<math::Mat4> globals(n, math::Mat4::identity());
+    std::vector<u8> state(n, 0); // 0=未计算, 1=计算中, 2=已完成
+
+    auto eval_global = [&](auto& self, usize idx) -> const math::Mat4& {
+        if (state[idx] == 2) {
+            return globals[idx];
+        }
+        if (state[idx] == 1) {
+            return globals[idx];
+        }
+        state[idx] = 1;
+        const math::Mat4 local = joints[idx].pre_transform * joints[idx].rest_local.to_mat4();
+        const i32 p = joints[idx].parent_index;
+        if (p >= 0 && static_cast<usize>(p) < n && static_cast<usize>(p) != idx) {
+            globals[idx] = self(self, static_cast<usize>(p)) * local;
+        } else {
+            globals[idx] = local;
+        }
+        state[idx] = 2;
+        return globals[idx];
+    };
+
+    std::vector<math::Vec3> positions(n, math::Vec3::zero());
+    for (usize i = 0; i < n; ++i) {
+        positions[i] = eval_global(eval_global, i).cols[3].xyz();
+    }
+
+    // 2. 主信号：左右对称骨骼对指向局部右向 (+Right)，由 Up × Right 得局部正前方
+    struct SidePair {
+        bool has_l{false};
+        bool has_r{false};
+        math::Vec3 pos_l{math::Vec3::zero()};
+        math::Vec3 pos_r{math::Vec3::zero()};
+    };
+    std::unordered_map<std::string, SidePair> pairs;
+    for (usize i = 0; i < n; ++i) {
+        const auto info = parse_symmetric_bone_side(joints[i].name);
+        if (!info) continue;
+        auto& pair = pairs[info->stem];
+        if (info->side == 'L' && !pair.has_l) {
+            pair.has_l = true;
+            pair.pos_l = positions[i];
+        } else if (info->side == 'R' && !pair.has_r) {
+            pair.has_r = true;
+            pair.pos_r = positions[i];
+        }
+    }
+
+    math::Vec3 right_sum = math::Vec3::zero();
+    for (const auto& [stem, pair] : pairs) {
+        (void)stem;
+        if (!pair.has_l || !pair.has_r) continue;
+        const f32 dx = pair.pos_r.x - pair.pos_l.x;
+        const f32 dz = pair.pos_r.z - pair.pos_l.z;
+        const f32 dist = std::hypot(dx, dz);
+        if (dist > 0.02f) {
+            right_sum.x += dx / dist;
+            right_sum.z += dz / dist;
+        }
+    }
+
+    math::Vec3 local_fwd = math::Vec3::zero();
+    const f32 right_len = std::hypot(right_sum.x, right_sum.z);
+    if (right_len > 1e-4f) {
+        const f32 rx = right_sum.x / right_len;
+        const f32 rz = right_sum.z / right_len;
+        // 右手 Y-up：forward = Up × right = (right.z, 0, -right.x)
+        local_fwd = {rz, 0.0f, -rx};
+    } else {
+        // 3. 回退信号：头部 -> 面部骨骼，或后背骨骼 -> 胸/脊柱骨骼
+        bool has_head = false;
+        math::Vec3 head_pos = math::Vec3::zero();
+        math::Vec3 face_sum = math::Vec3::zero();
+        u32 face_count = 0;
+
+        math::Vec3 chest_sum = math::Vec3::zero();
+        u32 chest_count = 0;
+        math::Vec3 back_sum = math::Vec3::zero();
+        u32 back_count = 0;
+
+        static constexpr std::array<std::string_view, 4> kFaceTokens{"eye", "nose", "jaw", "face"};
+        static constexpr std::array<std::string_view, 3> kBackTokens{"cape", "back", "loinbk"};
+        for (usize i = 0; i < n; ++i) {
+            const std::string lower = to_lower_ascii(joints[i].name);
+            if (!has_head && lower.find("head") != std::string::npos) {
+                has_head = true;
+                head_pos = positions[i];
+            }
+            if (contains_any(lower, kFaceTokens)) {
+                face_sum += positions[i];
+                ++face_count;
+            }
+            if (lower.find("chest") != std::string::npos || lower.find("spine") != std::string::npos) {
+                chest_sum += positions[i];
+                ++chest_count;
+            }
+            if (contains_any(lower, kBackTokens)) {
+                back_sum += positions[i];
+                ++back_count;
+            }
+        }
+
+        if (has_head && face_count > 0) {
+            const math::Vec3 face_avg = face_sum / static_cast<f32>(face_count);
+            const f32 fx = face_avg.x - head_pos.x;
+            const f32 fz = face_avg.z - head_pos.z;
+            const f32 flen = std::hypot(fx, fz);
+            if (flen > 1e-3f) {
+                local_fwd = {fx / flen, 0.0f, fz / flen};
+            }
+        } else if (chest_count > 0 && back_count > 0) {
+            const math::Vec3 chest_avg = chest_sum / static_cast<f32>(chest_count);
+            const math::Vec3 back_avg = back_sum / static_cast<f32>(back_count);
+            const f32 fx = chest_avg.x - back_avg.x;
+            const f32 fz = chest_avg.z - back_avg.z;
+            const f32 flen = std::hypot(fx, fz);
+            if (flen > 1e-3f) {
+                local_fwd = {fx / flen, 0.0f, fz / flen};
+            }
+        }
+    }
+
+    const f32 fwd_len = std::hypot(local_fwd.x, local_fwd.z);
+    if (fwd_len <= 1e-4f) {
+        return 0.0f;
+    }
+
+    const f32 current_yaw_deg = math::to_degrees(std::atan2(local_fwd.x, local_fwd.z));
+    f32 offset_deg = wrap_angle_deg_signed(-current_yaw_deg);
+
+    // 接近标准 90° 倍数时吸附到精确正交角
+    static constexpr std::array<f32, 4> kSnaps{0.0f, 90.0f, -90.0f, 180.0f};
+    for (const f32 snap : kSnaps) {
+        if (std::abs(wrap_angle_deg_signed(offset_deg - snap)) < 15.0f) {
+            offset_deg = snap;
+            break;
+        }
+    }
+    return offset_deg;
+}
+
+void apply_character_rotation(
+    TransformComponent& tf,
+    const CharacterControllerComponent& cc) noexcept {
+    tf.set_rotation(math::Quat::from_axis_angle(
+        math::Vec3::up(),
+        cc.facing_yaw_rad + math::to_radians(cc.model_yaw_offset_deg)));
+}
+
 void step_character_controller(
     TransformComponent& tf,
     CharacterControllerComponent& cc,
@@ -778,7 +1038,7 @@ void step_character_controller(
         cc.air_time += dt;
     }
 
-    // 有移动输入时平滑转向角色面向方向
+    // 有移动输入时平滑转向角色面向方向，并始终同步模型偏航修正
     if (move_len_sq > 1e-4f) {
         const f32 target_yaw = std::atan2(move_dir.x, move_dir.z);
         const f32 delta = wrap_angle_rad(target_yaw - cc.facing_yaw_rad);
@@ -788,10 +1048,8 @@ void step_character_controller(
         } else {
             cc.facing_yaw_rad = wrap_angle_rad(cc.facing_yaw_rad + (delta > 0.0f ? max_step : -max_step));
         }
-        tf.set_rotation(math::Quat::from_axis_angle(
-            math::Vec3::up(),
-            cc.facing_yaw_rad + math::to_radians(cc.model_yaw_offset_deg)));
     }
+    apply_character_rotation(tf, cc);
 
     // 同步动画状态机参数（若手动挂组件后尚未初始化状态机，自动懒初始化）
     if (cc.drive_animator && anim != nullptr && anim->asset != nullptr) {

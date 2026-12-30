@@ -885,6 +885,24 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
     ui.same_line();
     ui.checkbox("驱动动画", cc->drive_animator);
 
+    auto* anim = world.try_get<AnimatorComponent>(selected_entity);
+    auto sync_char_rot = [&]() {
+        if (auto* tf = world.try_get<TransformComponent>(selected_entity)) {
+            apply_character_rotation(*tf, *cc);
+            scene.update_transforms();
+        }
+    };
+    if (ui.slider_float("模型偏航修正°", cc->model_yaw_offset_deg, -180.0f, 180.0f)) {
+        sync_char_rot();
+    }
+    if (anim && anim->asset) {
+        ui.same_line();
+        if (ui.button("自动检测朝向")) {
+            cc->model_yaw_offset_deg = estimate_model_yaw_offset_deg(*anim->asset);
+            sync_char_rot();
+        }
+    }
+
     if (ui.collapsing_header("移动手感参数", false)) {
         ui.slider_float("步行速度", cc->walk_speed, 0.0f, 20.0f);
         ui.slider_float("奔跑速度", cc->run_speed, 0.0f, 25.0f);
@@ -895,7 +913,6 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
         ui.slider_float("土狼时间 (s)", cc->coyote_time_sec, 0.0f, 0.4f);
         ui.slider_float("跳跃缓冲 (s)", cc->jump_buffer_sec, 0.0f, 0.4f);
         ui.slider_float("转向速度 (rad/s)", cc->turn_speed_rad, 0.5f, 30.0f);
-        ui.slider_float("模型偏航修正°", cc->model_yaw_offset_deg, -180.0f, 180.0f);
     }
 
     if (ui.collapsing_header("胶囊体与地形", false)) {
@@ -906,8 +923,6 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
             (void)try_fit_entity_capsule(world, selected_entity, *cc);
         }
     }
-
-    auto* anim = world.try_get<AnimatorComponent>(selected_entity);
     if (ui.collapsing_header("动画状态机配置", true)) {
         bool need_rebuild = false;
         if (ui.slider_float("步行阈值 (m/s)", cc->walk_threshold, 0.05f, 5.0f)) {
@@ -955,6 +970,23 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
         ui.same_line();
         if (ui.button("初始化状态机")) {
             apply_character_locomotion(*anim, *cc);
+        }
+    }
+    if (anim && anim->asset) {
+        const f32 suggested_yaw = estimate_model_yaw_offset_deg(*anim->asset);
+        f32 yaw_diff = cc->model_yaw_offset_deg - suggested_yaw;
+        while (yaw_diff > 180.0f) yaw_diff -= 360.0f;
+        while (yaw_diff <= -180.0f) yaw_diff += 360.0f;
+        if (std::abs(yaw_diff) > 5.0f) {
+            all_ok = false;
+            ui.label(std::format("⚠ 模型偏航修正建议 {:.0f}°（当前 {:.0f}°），否则移动会侧身/反向",
+                                 suggested_yaw, cc->model_yaw_offset_deg),
+                     {1.0f, 0.80f, 0.32f, 1.0f});
+            ui.same_line();
+            if (ui.button("一键修正朝向")) {
+                cc->model_yaw_offset_deg = suggested_yaw;
+                sync_char_rot();
+            }
         }
     }
     if (!scene_has_static_ground(world)) {
@@ -1482,9 +1514,14 @@ void ReflectInspector::draw_entity_inspector(
                 CharacterControllerComponent cc{};
                 (void)try_fit_entity_capsule(world, selected_entity, cc);
                 if (auto* anim = world.try_get<AnimatorComponent>(selected_entity); anim && anim->asset) {
+                    cc.model_yaw_offset_deg = estimate_model_yaw_offset_deg(*anim->asset);
                     apply_character_locomotion(*anim, cc);
                 }
+                if (auto* tf = world.try_get<TransformComponent>(selected_entity)) {
+                    apply_character_rotation(*tf, cc);
+                }
                 world.emplace<CharacterControllerComponent>(selected_entity, std::move(cc));
+                scene.update_transforms();
             }
         } else if (ui.button("- 移除 CharacterController", {-1.0f, 0.0f})) {
             world.remove<CharacterControllerComponent>(selected_entity);

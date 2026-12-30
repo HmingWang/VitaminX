@@ -174,6 +174,10 @@ protected:
         cc.run_speed = 6.0f;
         cc.jump_speed = 6.4f;
         cc.drive_animator = true;
+        cc.model_yaw_offset_deg = vx::engine::estimate_model_yaw_offset_deg(*hero_asset);
+        cc.facing_yaw_rad = vx::math::kPi;
+        vx::engine::apply_character_rotation(
+            scene().world().get<vx::engine::TransformComponent>(hero_entity_), cc);
         scene().world().emplace<vx::engine::CharacterControllerComponent>(hero_entity_, cc);
 
         // 6. 右手骨骼挂点武器（程序化发光能量剑 + 护手 + 剑尖 HDR 粒子与附魔光源）
