@@ -14,6 +14,9 @@ endif ()
 
 option(VX_BUILD_TESTS "Build VitaminX unit tests" ON)
 option(VX_BUILD_EXAMPLES "Build VitaminX example applications" ON)
+option(VX_BUILD_EDITOR "Build VitaminX visual editor workbench" ON)
+option(VX_BUILD_TOOLS "Build VitaminX official CLI tools (vx_cook)" ON)
+option(VX_BUILD_RUNTIME "Build VitaminX standalone game player runtime (vx_player)" ON)
 option(VX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(VX_ENABLE_GLFW "启用内置静态 GLFW 3.4 跨平台窗口后端" ON)
 option(VX_ENABLE_VULKAN "启用 Vulkan C++ (Vulkan-Hpp) 后端" ON)
@@ -190,6 +193,18 @@ if (VX_HAS_VULKAN)
 endif ()
 add_subdirectory(modules/engine)
 add_subdirectory(modules/test)
+
+if (VX_BUILD_RUNTIME)
+    add_subdirectory(runtime)
+endif ()
+
+if (VX_BUILD_TOOLS)
+    add_subdirectory(tools)
+endif ()
+
+if (VX_BUILD_EDITOR)
+    add_subdirectory(editor)
+endif ()
 
 if (VX_BUILD_TESTS AND BUILD_TESTING)
     add_subdirectory(tests)

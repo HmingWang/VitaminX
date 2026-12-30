@@ -1653,7 +1653,7 @@ void ReflectInspector::draw_entity_inspector(
         if (!world.has<ScriptComponent>(selected_entity)) {
             if (ui.button("+ 添加 Lua 脚本 (Script)", {-1.0f, 0.0f})) {
                 world.emplace<ScriptComponent>(selected_entity, ScriptComponent{
-                    .script_path = "/workspace/examples/editor/demo_pulse.lua",
+                    .script_path = "/workspace/editor/demo_pulse.lua",
                     .enabled = true,
                 });
             }

@@ -71,11 +71,11 @@ const vx::test::TestRegistrar t_path_rewrite{"phase27", "rewrite_scene_asset_pat
             {
                 "name": "Hero",
                 "mesh_renderer": {
-                    "mesh_asset": "/workspace/examples/editor/assets/hero.glb#sub=0",
-                    "albedo_asset": "/workspace/examples/editor/assets/hero.glb#img=2"
+                    "mesh_asset": "/workspace/editor/assets/hero.glb#sub=0",
+                    "albedo_asset": "/workspace/editor/assets/hero.glb#img=2"
                 },
                 "script": {
-                    "script_path": "/workspace/examples/editor/demo_pulse.lua"
+                    "script_path": "/workspace/editor/demo_pulse.lua"
                 }
             },
             {
@@ -90,8 +90,8 @@ const vx::test::TestRegistrar t_path_rewrite{"phase27", "rewrite_scene_asset_pat
     vx::test::require_true(json_res.has_value());
 
     const std::array<vx::engine::PathRewriteRule, 2> rules = {{
-        {"/workspace/examples/editor/assets/", "/assets/"},
-        {"/workspace/examples/editor/", "/scripts/"},
+        {"/workspace/editor/assets/", "/assets/"},
+        {"/workspace/editor/", "/scripts/"},
     }};
     const vx::usize rewritten = vx::engine::rewrite_scene_asset_paths(*json_res, rules);
     vx::test::expect_eq(rewritten, vx::usize{3});

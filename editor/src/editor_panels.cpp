@@ -1,0 +1,789 @@
+module vx.editor.app;
+
+import std;
+import vx.core;
+import vx.math;
+import vx.ecs;
+import vx.physics;
+import vx.audio;
+import vx.platform;
+import vx.ui;
+import vx.engine;
+
+namespace vx::editor_app {
+
+void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
+    if (!ui_ctx.begin_main_menu_bar()) return;
+
+    if (ui_ctx.begin_menu("文件")) {
+        if (ui_ctx.menu_item("新建默认场景")) {
+            stop_play_mode();
+            build_default_scene();
+        }
+        if (ui_ctx.menu_item("新建第三人称演示场景 (Phase 28)")) {
+            stop_play_mode();
+            build_third_person_scene();
+        }
+        if (ui_ctx.menu_item("保存场景", "Ctrl+S")) save_scene(kDefaultScenePath);
+        if (ui_ctx.menu_item("加载场景 (editor_scene.json)")) {
+            stop_play_mode();
+            load_scene(kDefaultScenePath);
+        }
+        ui_ctx.separator();
+        if (ui_ctx.menu_item("保存选中为预制体 (.vxprefab.json)", {}, false, is_selected_valid())) {
+            save_selected_as_prefab(selected_);
+        }
+        if (ui_ctx.menu_item("导出 LuaLS 智能补全 (vx_api.lua)")) {
+            const std::string api_path = std::string{kEditorRootDir} + "/vx_api.lua";
+            if (auto st = vx::engine::export_luals_definitions(scripts(), vfs(), api_path); st) {
+                vx::log::info("[Editor] 已导出 LuaLS 智能补全定义: {} (共 {} 个 API)",
+                              api_path, scripts().documented_functions().size());
+                refresh_asset_entries();
+            } else {
+                vx::log::error("[Editor] 导出 LuaLS 定义失败: {}", st.error().format());
+            }
+        }
+        if (ui_ctx.menu_item("打包发布资产包 (.vxpak)")) {
+            pack_editor_project_pak();
+        }
+        if (ui_ctx.menu_item("一键导出独立游戏 (dist/VitaminXGame)")) {
+            export_standalone_game();
+        }
+        ui_ctx.separator();
+        if (ui_ctx.menu_item("退出")) request_quit();
+        ui_ctx.end_menu();
+    }
+
+    if (ui_ctx.begin_menu("编辑")) {
+        if (ui_ctx.menu_item("撤销", "Ctrl+Z", false, undo_stack_.can_undo())) perform_undo();
+        if (ui_ctx.menu_item("重做", "Ctrl+Y", false, undo_stack_.can_redo())) perform_redo();
+        ui_ctx.end_menu();
+    }
+
+    if (ui_ctx.begin_menu("实体")) {
+        const vx::ecs::Entity parent = is_selected_valid() ? selected_ : vx::ecs::Entity::invalid();
+        if (ui_ctx.menu_item("新建立方体")) {
+            const auto before = scene().to_json();
+            selected_ = spawn_primitive("立方体", "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
+                                        {0.0f, 1.5f, 0.0f}, {1.0f, 1.0f, 1.0f},
+                                        {0.75f, 0.80f, 0.88f, 1.0f}, 0.1f, 0.5f, 0.0f,
+                                        false, vx::physics::BodyType::Dynamic, parent);
+            push_scene_undo("新建立方体", before);
+        }
+        if (ui_ctx.menu_item("新建球体")) {
+            const auto before = scene().to_json();
+            selected_ = spawn_primitive("球体", "primitive:sphere", vx::engine::TextureAssetHandle::invalid(),
+                                        {0.0f, 1.8f, 0.0f}, {1.0f, 1.0f, 1.0f},
+                                        {0.35f, 0.82f, 0.96f, 1.0f}, 0.8f, 0.25f, 0.0f,
+                                        false, vx::physics::BodyType::Dynamic, parent);
+            push_scene_undo("新建球体", before);
+        }
+        if (ui_ctx.menu_item("新建粒子发射器")) {
+            const auto before = scene().to_json();
+            selected_ = scene().spawn("粒子发射器").with_position({0.0f, 0.6f, 0.0f}).entity();
+            scene().world().emplace<vx::engine::ParticleEmitterComponent>(selected_, vx::engine::ParticleEmitterComponent{});
+            push_scene_undo("新建粒子发射器", before);
+        }
+        if (ui_ctx.menu_item("新建音源实体 (AudioSource)")) {
+            const auto before = scene().to_json();
+            selected_ = scene().spawn("音源实体").with_position({0.0f, 1.2f, 0.0f}).entity();
+            const std::string wav_path = std::string{kEditorAssetsDir} + "/chime.wav";
+            scene().world().emplace<vx::engine::AudioSourceComponent>(selected_, vx::engine::AudioSourceComponent{
+                .clip_asset = vfs().exists(wav_path) ? wav_path : std::string{"procedural:chime"},
+                .volume = 0.7f,
+                .spatial = true,
+                .play_on_start = false,
+            });
+            push_scene_undo("新建音源实体", before);
+        }
+        if (ui_ctx.menu_item("新建点光源")) {
+            const auto before = scene().to_json();
+            selected_ = scene().spawn("点光源")
+                            .with_position({0.0f, 3.0f, 0.0f})
+                            .with_parent(parent)
+                            .with<vx::engine::PointLightComponent>(vx::engine::PointLightComponent{
+                                .color = {1.0f, 0.92f, 0.75f, 1.0f},
+                                .intensity = 5.0f,
+                                .range = 10.0f,
+                            })
+                            .entity();
+            push_scene_undo("新建点光源", before);
+        }
+        ui_ctx.separator();
+        if (ui_ctx.menu_item("新建第三人称角色 (人形)")) {
+            spawn_third_person_character({0.0f, 0.02f, 1.5f});
+        }
+        if (ui_ctx.menu_item("新建敌对怪物 (AI + 战斗)")) {
+            spawn_combat_enemy({0.0f, 0.02f, -2.5f});
+        }
+        if (ui_ctx.menu_item("新建第三人称弹簧臂相机")) {
+            spawn_spring_arm_camera(is_selected_valid() ? selected_ : vx::ecs::Entity::invalid());
+        }
+        if (ui_ctx.menu_item("将选中实体配置为第三人称主角", {}, false, is_selected_valid())) {
+            setup_entity_as_third_person_hero(selected_);
+        }
+        ui_ctx.separator();
+        if (ui_ctx.menu_item("保存选中为预制体", {}, false, is_selected_valid())) {
+            save_selected_as_prefab(selected_);
+        }
+        if (ui_ctx.menu_item("删除选中实体", "Del", false, is_selected_valid())) {
+            delete_entity_with_undo(selected_);
+        }
+        ui_ctx.end_menu();
+    }
+
+    if (ui_ctx.begin_menu("视图")) {
+        if (ui_ctx.menu_item("场景层级树", {}, show_hierarchy_)) show_hierarchy_ = !show_hierarchy_;
+        if (ui_ctx.menu_item("3D 视口", {}, show_viewport_)) show_viewport_ = !show_viewport_;
+        if (ui_ctx.menu_item("属性检查器", {}, show_inspector_)) show_inspector_ = !show_inspector_;
+        if (ui_ctx.menu_item("环境与后处理", {}, show_environment_)) show_environment_ = !show_environment_;
+        if (ui_ctx.menu_item("性能剖析", {}, show_profiler_)) show_profiler_ = !show_profiler_;
+        if (ui_ctx.menu_item("控制台", {}, show_console_)) show_console_ = !show_console_;
+        if (ui_ctx.menu_item("资产浏览器", {}, show_assets_)) show_assets_ = !show_assets_;
+        ui_ctx.separator();
+        if (ui_ctx.menu_item("参考网格", {}, show_grid_)) show_grid_ = !show_grid_;
+        if (ui_ctx.menu_item("ImGui Demo 窗口", {}, show_imgui_demo_)) show_imgui_demo_ = !show_imgui_demo_;
+        ui_ctx.end_menu();
+    }
+
+    ui_ctx.same_line(290.0f);
+    const bool is_playing = (editor_state_ == EditorState::Play);
+    const bool is_paused = (editor_state_ == EditorState::Pause);
+    if (is_playing) ui_ctx.push_button_colors({0.16f, 0.56f, 0.30f, 1.0f}, {0.20f, 0.66f, 0.36f, 1.0f}, {0.14f, 0.48f, 0.26f, 1.0f});
+    if (ui_ctx.button("播放")) enter_play_mode();
+    if (is_playing) ui_ctx.pop_button_colors();
+    ui_ctx.same_line(0.0f, 4.0f);
+    if (is_paused) ui_ctx.push_button_colors({0.68f, 0.48f, 0.14f, 1.0f}, {0.78f, 0.56f, 0.18f, 1.0f}, {0.58f, 0.40f, 0.12f, 1.0f});
+    if (ui_ctx.button("暂停")) toggle_pause_mode();
+    if (is_paused) ui_ctx.pop_button_colors();
+    ui_ctx.same_line(0.0f, 4.0f);
+    if (ui_ctx.button("停止")) stop_play_mode();
+
+    ui_ctx.same_line(0.0f, 16.0f);
+    auto gizmo_btn = [&](const char* label, vx::engine::GizmoMode mode) {
+        const bool active = (gizmo_.mode() == mode);
+        if (active) ui_ctx.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+        if (ui_ctx.button(label)) gizmo_.set_mode(mode);
+        if (active) ui_ctx.pop_button_colors();
+        ui_ctx.same_line(0.0f, 4.0f);
+    };
+    gizmo_btn("移动[W]", vx::engine::GizmoMode::Translate);
+    gizmo_btn("旋转[E]", vx::engine::GizmoMode::Rotate);
+    gizmo_btn("缩放[R]", vx::engine::GizmoMode::Scale);
+
+    ui_ctx.same_line(0.0f, 12.0f);
+    const char* mode_tag = is_playing ? "运行中" : (is_paused ? "已暂停" : "编辑态");
+    ui_ctx.label(std::format("{} | {:.0f} FPS | 音频:{} | HDR:{} | Undo:{}",
+                             mode_tag,
+                             timer().fps(),
+                             vx::audio::to_string(audio().active_backend()),
+                             renderer().has_hdr_pipelines() && renderer().post_process().enable_hdr ? "开" : "关",
+                             undo_stack_.undo_count()),
+                 {0.62f, 0.72f, 0.84f, 1.0f});
+    ui_ctx.end_main_menu_bar();
+}
+
+void VitaminXEditorApp::draw_hierarchy_node(vx::ui::UiContext& ui_ctx, vx::ecs::Entity e) {
+    if (!scene().world().alive(e)) return;
+    std::string display_name = "未命名实体";
+    if (const auto* nc = scene().world().try_get<vx::engine::NameComponent>(e); nc && !nc->name.empty()) {
+        display_name = nc->name;
+    }
+    const std::string label = std::format("{}##{}", display_name, e.raw());
+
+    bool has_children = false;
+    const auto* h = scene().world().try_get<vx::engine::HierarchyComponent>(e);
+    if (h && !h->children.empty()) has_children = true;
+
+    const bool opened = ui_ctx.tree_node_ex(label, !has_children, e == selected_, true);
+    if (ui_ctx.is_item_clicked(0)) {
+        selected_ = e;
+        set_inspected_entity(selected_);
+    }
+    if (ui_ctx.begin_popup_context_item(std::format("hier_item_{}", e.raw()))) {
+        selected_ = e;
+        set_inspected_entity(selected_);
+        if (ui_ctx.menu_item("设为第三人称主角 (控制器+相机)")) {
+            setup_entity_as_third_person_hero(e);
+        }
+        if (ui_ctx.menu_item("新建弹簧臂相机跟随此实体")) {
+            spawn_spring_arm_camera(e);
+        }
+        ui_ctx.separator();
+        if (ui_ctx.menu_item("保存为预制体 (.vxprefab.json)")) {
+            save_selected_as_prefab(e);
+        }
+        if (ui_ctx.menu_item("解除父级", {}, false, h && h->parent.is_valid())) {
+            reparent_with_undo(e, vx::ecs::Entity::invalid());
+        }
+        ui_ctx.separator();
+        if (ui_ctx.menu_item("删除实体", "Del")) {
+            delete_entity_with_undo(e);
+        }
+        ui_ctx.end_popup();
+    }
+    // 拖放源：拖动实体节点
+    if (ui_ctx.begin_drag_drop_source()) {
+        ui_ctx.set_drag_drop_payload_u64(kHierarchyPayload, e.raw());
+        ui_ctx.label(display_name);
+        ui_ctx.end_drag_drop_source();
+    }
+    // 拖放目标：接收子节点重挂或预制体/glTF/资产绑定
+    if (ui_ctx.begin_drag_drop_target()) {
+        if (auto dragged_raw = ui_ctx.accept_drag_drop_payload_u64(kHierarchyPayload)) {
+            const vx::ecs::Entity dragged = vx::ecs::Entity::from_raw(*dragged_raw);
+            if (dragged != e) {
+                reparent_with_undo(dragged, e);
+            }
+        }
+        if (auto asset_path = ui_ctx.accept_drag_drop_payload_string(vx::engine::kAssetDragDropPayload)) {
+            if (is_prefab_file(*asset_path)) {
+                instantiate_prefab_from_vfs(*asset_path, e);
+            } else {
+                std::string ext;
+                const auto ev = file_extension_lower(*asset_path, ext);
+                if (ev == ".gltf" || ev == ".glb") {
+                    spawn_gltf_from_vfs(*asset_path, e);
+                } else {
+                    apply_asset_to_entity(*asset_path, e);
+                }
+            }
+        }
+        ui_ctx.end_drag_drop_target();
+    }
+
+    if (opened && has_children) {
+        const auto children = h->children;
+        for (vx::ecs::Entity c : children) draw_hierarchy_node(ui_ctx, c);
+        ui_ctx.tree_pop();
+    }
+}
+
+void VitaminXEditorApp::draw_hierarchy_panel(vx::ui::UiContext& ui_ctx) {
+    if (!ui_ctx.begin_window(kWinHierarchy, {10.0f, 30.0f}, {260.0f, 480.0f}, &show_hierarchy_)) return;
+
+    if (ui_ctx.button("+ 立方体")) {
+        const auto before = scene().to_json();
+        selected_ = spawn_primitive("立方体", "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
+                                    {0.0f, 1.2f, 0.0f}, {1.0f, 1.0f, 1.0f},
+                                    {0.80f, 0.84f, 0.90f, 1.0f}, 0.1f, 0.5f, 0.0f,
+                                    false, vx::physics::BodyType::Dynamic);
+        push_scene_undo("新建立方体", before);
+    }
+    ui_ctx.same_line();
+    if (ui_ctx.button("+ 球体")) {
+        const auto before = scene().to_json();
+        selected_ = spawn_primitive("球体", "primitive:sphere", vx::engine::TextureAssetHandle::invalid(),
+                                    {0.0f, 1.5f, 0.0f}, {1.0f, 1.0f, 1.0f},
+                                    {0.35f, 0.82f, 0.96f, 1.0f}, 0.8f, 0.25f, 0.0f,
+                                    false, vx::physics::BodyType::Dynamic);
+        push_scene_undo("新建球体", before);
+    }
+    ui_ctx.same_line();
+    if (ui_ctx.button("+ 粒子")) {
+        const auto before = scene().to_json();
+        selected_ = scene().spawn("粒子发射器").with_position({0.0f, 0.6f, 0.0f}).entity();
+        scene().world().emplace<vx::engine::ParticleEmitterComponent>(selected_, vx::engine::ParticleEmitterComponent{});
+        push_scene_undo("新建粒子发射器", before);
+    }
+    ui_ctx.separator();
+
+    if (ui_ctx.begin_child("hierarchy_tree_area", {0.0f, 0.0f}, false)) {
+        std::vector<vx::ecs::Entity> roots;
+        if (const auto* tf_pool = scene().world().find_pool<vx::engine::TransformComponent>()) {
+            for (vx::u32 idx : tf_pool->dense_indices()) {
+                const vx::ecs::Entity e = scene().world().entity_from_index(idx);
+                if (!e.is_valid()) continue;
+                const auto* h = scene().world().try_get<vx::engine::HierarchyComponent>(e);
+                if (!h || !h->parent.is_valid() || !scene().world().alive(h->parent)) {
+                    roots.push_back(e);
+                }
+            }
+        }
+        for (vx::ecs::Entity root : roots) draw_hierarchy_node(ui_ctx, root);
+        ui_ctx.end_child();
+    }
+    // 拖放至空白区解除父子关系或实例化根预制体
+    if (ui_ctx.begin_drag_drop_target()) {
+        if (auto dragged_raw = ui_ctx.accept_drag_drop_payload_u64(kHierarchyPayload)) {
+            reparent_with_undo(vx::ecs::Entity::from_raw(*dragged_raw), vx::ecs::Entity::invalid());
+        }
+        if (auto asset_path = ui_ctx.accept_drag_drop_payload_string(vx::engine::kAssetDragDropPayload)) {
+            if (is_prefab_file(*asset_path)) {
+                instantiate_prefab_from_vfs(*asset_path);
+            } else {
+                std::string ext;
+                const auto ev = file_extension_lower(*asset_path, ext);
+                if (ev == ".gltf" || ev == ".glb") {
+                    spawn_gltf_from_vfs(*asset_path);
+                }
+            }
+        }
+        ui_ctx.end_drag_drop_target();
+    }
+
+    if (ui_ctx.begin_popup_context_window("hierarchy_ctx")) {
+        if (ui_ctx.menu_item("保存选中为预制体", {}, false, is_selected_valid())) {
+            save_selected_as_prefab(selected_);
+        }
+        if (ui_ctx.menu_item("解除父级", {}, false, is_selected_valid())) {
+            reparent_with_undo(selected_, vx::ecs::Entity::invalid());
+        }
+        if (ui_ctx.menu_item("删除选中", "Del", false, is_selected_valid())) {
+            delete_entity_with_undo(selected_);
+        }
+        ui_ctx.end_popup();
+    }
+    ui_ctx.end_window();
+}
+
+void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
+    if (!ui_ctx.begin_window_no_padding(kWinViewport, &show_viewport_)) {
+        viewport_hovered_ = false;
+        return;
+    }
+    const vx::math::Vec2 avail = ui_ctx.content_region_avail();
+    const vx::math::Vec2 origin = ui_ctx.cursor_screen_pos();
+    const vx::f32 vw = std::max(64.0f, avail.x);
+    const vx::f32 vh = std::max(64.0f, avail.y);
+    desired_vp_size_ = {static_cast<vx::u32>(vw), static_cast<vx::u32>(vh)};
+
+    if (renderer().has_viewport_target()) {
+        ui_ctx.image(renderer().viewport_texture_id(), {vw, vh});
+    } else {
+        ui_ctx.label("离屏视口未就绪");
+    }
+    viewport_hovered_ = ui_ctx.is_window_hovered();
+
+    // 视口拖放目标：接收资产浏览器拖入的 Prefab / glTF / 贴图 / Lua / WAV
+    if (ui_ctx.begin_drag_drop_target()) {
+        if (auto asset_path = ui_ctx.accept_drag_drop_payload_string(vx::engine::kAssetDragDropPayload)) {
+            const vx::f32 aspect = vw / vh;
+            const vx::math::Vec2 mp = ui_ctx.mouse_pos();
+            const vx::math::Vec2 uv{
+                std::clamp((mp.x - origin.x) / vw, 0.0f, 1.0f),
+                std::clamp((mp.y - origin.y) / vh, 0.0f, 1.0f),
+            };
+            if (is_prefab_file(*asset_path)) {
+                const auto drop_pos = compute_viewport_drop_position(uv, aspect);
+                instantiate_prefab_from_vfs(*asset_path, vx::ecs::Entity::invalid(), drop_pos);
+            } else {
+                std::string ext;
+                const auto ev = file_extension_lower(*asset_path, ext);
+                if (ev == ".gltf" || ev == ".glb") {
+                    spawn_gltf_from_vfs(*asset_path, vx::ecs::Entity::invalid(), compute_viewport_drop_position(uv, aspect));
+                } else if (ev == ".hdr") {
+                    if (auto st = renderer().load_environment_hdr(device(), vfs(), *asset_path); !st) {
+                        vx::log::error("[Editor] 加载 HDR 环境图失败: {}", st.error().format());
+                    }
+                } else if (ev == ".json") {
+                    stop_play_mode();
+                    load_scene(*asset_path);
+                } else {
+                    const auto ray = editor_cam_.screen_point_to_ray(uv, aspect);
+                    const auto hit = vx::engine::pick_entity_by_ray(scene(), ray);
+                    const vx::ecs::Entity target = hit ? hit->entity : selected_;
+                    apply_asset_to_entity(*asset_path, target);
+                }
+            }
+        }
+        ui_ctx.end_drag_drop_target();
+    }
+
+    if (editor_state_ == EditorState::Edit) {
+        const vx::f32 aspect = vw / vh;
+        const auto view = editor_cam_.view_matrix();
+        const auto proj_vk = editor_cam_.projection_matrix(aspect, true);
+
+        const bool was_using = gizmo_.is_using();
+        if (gizmo_.draw_and_interact(ui_ctx, scene(), selected_, editor_cam_.position, view, proj_vk, origin, {vw, vh})) {
+            scene().update_transforms();
+            gizmo_dirty_ = true;
+        }
+        if (!was_using && gizmo_.is_using() && is_selected_valid()) {
+            gizmo_before_tf_ = scene().world().get<vx::engine::TransformComponent>(selected_).local;
+            gizmo_entity_ = selected_;
+            gizmo_dirty_ = false;
+        }
+        if (was_using && !gizmo_.is_using() && gizmo_dirty_ && gizmo_entity_.is_valid() && scene().world().alive(gizmo_entity_)) {
+            const auto after_tf = scene().world().get<vx::engine::TransformComponent>(gizmo_entity_).local;
+            const auto before_tf = gizmo_before_tf_;
+            const auto target = gizmo_entity_;
+            undo_stack_.push(vx::engine::UndoAction{
+                .label = "变换实体",
+                .undo = [this, target, before_tf]() {
+                    if (auto* tf = scene().world().try_get<vx::engine::TransformComponent>(target)) {
+                        tf->local = before_tf;
+                        tf->dirty = true;
+                        scene().update_transforms();
+                    }
+                },
+                .redo = [this, target, after_tf]() {
+                    if (auto* tf = scene().world().try_get<vx::engine::TransformComponent>(target)) {
+                        tf->local = after_tf;
+                        tf->dirty = true;
+                        scene().update_transforms();
+                    }
+                },
+            });
+            gizmo_dirty_ = false;
+        }
+
+        if (viewport_hovered_ && !gizmo_.is_using() && !gizmo_.is_hovered() && ui_ctx.is_mouse_clicked(0)) {
+            const vx::math::Vec2 mp = ui_ctx.mouse_pos();
+            const vx::math::Vec2 uv{(mp.x - origin.x) / vw, (mp.y - origin.y) / vh};
+            if (uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f) {
+                const auto ray = editor_cam_.screen_point_to_ray(uv, aspect);
+                if (const auto hit = vx::engine::pick_entity_by_ray(scene(), ray)) selected_ = hit->entity;
+                else selected_ = vx::ecs::Entity::invalid();
+                set_inspected_entity(selected_);
+            }
+        }
+
+        ui_ctx.draw_text_at(
+            {origin.x + 10.0f, origin.y + 8.0f},
+            "右键+WASD/QE 漫游 | 滚轮缩放 | 左键拾取 | W/E/R Gizmo | 支持拖入预制体/贴图/脚本/音频",
+            {0.92f, 0.95f, 1.0f, 0.88f});
+    } else {
+        const bool paused = (editor_state_ == EditorState::Pause);
+        const auto player_e = find_first_character_entity();
+        const bool has_character = player_e.is_valid();
+
+        if (has_character) {
+            (void)vx::engine::render_wow_combat_hud(
+                ui_ctx, scene(), player_e, combat_state(), origin, {vw, vh});
+
+            // PIE 左键单击射线选中战斗目标
+            if (viewport_hovered_ && ui_ctx.is_mouse_clicked(0)) {
+                pie_lmb_down_pos_ = ui_ctx.mouse_pos();
+            }
+            if (viewport_hovered_ && !ui_ctx.is_mouse_down(0) &&
+                window() && window()->input().is_mouse_released(vx::platform::MouseButton::Left)) {
+                const vx::math::Vec2 diff = ui_ctx.mouse_pos() - pie_lmb_down_pos_;
+                if (vx::math::length(diff) < 5.0f && vw > 1.0f && vh > 1.0f) {
+                    const vx::math::Vec2 uv{
+                        (ui_ctx.mouse_pos().x - origin.x) / vw,
+                        (ui_ctx.mouse_pos().y - origin.y) / vh,
+                    };
+                    if (uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f) {
+                        const vx::f32 aspect = vw / vh;
+                        if (const auto vp_mat = vx::engine::compute_primary_camera_view_proj(scene(), aspect)) {
+                            if (auto inv_vp = vp_mat->inverse()) {
+                                const vx::f32 nx = uv.x * 2.0f - 1.0f;
+                                const vx::f32 ny = 1.0f - uv.y * 2.0f;
+                                auto unproj = [&](vx::f32 nz) -> vx::math::Vec3 {
+                                    const vx::math::Vec4 p = (*inv_vp) * vx::math::Vec4{nx, ny, nz, 1.0f};
+                                    return std::abs(p.w) > 1e-6f ? p.xyz() * (1.0f / p.w) : p.xyz();
+                                };
+                                const vx::math::Vec3 p0 = unproj(0.0f);
+                                const vx::math::Vec3 p1 = unproj(1.0f);
+                                const vx::math::Ray ray{p0, vx::math::normalize_safe(p1 - p0, vx::math::Vec3::forward())};
+                                (void)vx::engine::pick_combat_target_by_ray(scene(), player_e, ray);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        const char* hint = paused
+                               ? "● 已暂停 (PIE) — 点击停止自动回滚编辑态快照"
+                               : (has_character
+                                      ? "● 运行中 (PIE) — Tab 切目标 | 1-4 技能 | Space 跳跃 | 右键转向 | 滚轮缩放"
+                                      : "● 运行中 (PIE) — 点击停止自动回滚编辑态快照");
+        ui_ctx.draw_text_at(
+            {origin.x + 12.0f, origin.y + 6.0f},
+            hint,
+            paused ? vx::math::Color{1.0f, 0.82f, 0.28f, 0.96f}
+                   : vx::math::Color{0.34f, 0.96f, 0.56f, 0.96f});
+    }
+    ui_ctx.end_window();
+}
+
+void VitaminXEditorApp::draw_inspector_panel(vx::ui::UiContext& ui_ctx) {
+    if (!ui_ctx.begin_window(kWinInspector, {960.0f, 30.0f}, {310.0f, 480.0f}, &show_inspector_)) return;
+    vx::engine::ReflectInspector::draw_entity_inspector(ui_ctx, scene(), selected_, &assets(), &audio(), &vfs());
+    ui_ctx.end_window();
+}
+
+void VitaminXEditorApp::draw_environment_panel(vx::ui::UiContext& ui_ctx) {
+    if (!ui_ctx.begin_window(kWinEnvironment, {640.0f, 60.0f}, {320.0f, 480.0f}, &show_environment_)) return;
+    auto& cfg = renderer().mutable_config();
+    auto& pp = renderer().post_process();
+
+    if (ui_ctx.collapsing_header("HDR 与真实 IBL", true)) {
+        ui_ctx.toggle_switch("启用 HDR 管线", pp.enable_hdr);
+        ui_ctx.slider_float("曝光度", pp.exposure, 0.2f, 3.0f);
+        ui_ctx.slider_float("IBL 环境强度", pp.env_intensity, 0.0f, 2.0f);
+        const std::string_view hdr_src = renderer().active_hdr_path();
+        ui_ctx.label(std::format("当前环境: {}", hdr_src.empty() ? "程序化天空 IBL" : hdr_src),
+                     {0.62f, 0.78f, 0.92f, 1.0f});
+        if (ui_ctx.begin_drag_drop_target()) {
+            if (auto path = ui_ctx.accept_drag_drop_payload_string(vx::engine::kAssetDragDropPayload)) {
+                if (to_lower_copy(*path).ends_with(".hdr")) {
+                    if (auto st = renderer().load_environment_hdr(device(), vfs(), *path); !st) {
+                        vx::log::error("[Editor] 加载 HDR 环境图失败: {}", st.error().format());
+                    }
+                }
+            }
+            ui_ctx.end_drag_drop_target();
+        }
+        if (ui_ctx.button("加载示例 HDR")) {
+            const std::string demo_hdr = std::string{kEditorAssetsDir} + "/studio_sunset.hdr";
+            if (auto st = renderer().load_environment_hdr(device(), vfs(), demo_hdr); !st) {
+                vx::log::error("[Editor] 加载示例 HDR 失败: {}", st.error().format());
+            }
+        }
+        ui_ctx.same_line();
+        if (ui_ctx.button("重烘焙程序化天空")) {
+            pp.use_hdr_skybox = false;
+            (void)renderer().rebuild_procedural_ibl(device());
+        }
+    }
+    if (ui_ctx.collapsing_header("CSM 级联阴影", true)) {
+        ui_ctx.toggle_switch("启用 3 级联阴影", cfg.enable_shadows);
+        ui_ctx.slider_float("最大阴影距离", cfg.shadow_max_distance, 15.0f, 120.0f);
+        ui_ctx.toggle_switch("级联调试着色 (绿/黄/红)", pp.visualize_csm_cascades);
+    }
+    if (ui_ctx.collapsing_header("SSAO 与 FXAA 抗锯齿", true)) {
+        ui_ctx.toggle_switch("启用 SSAO 环境光遮蔽", pp.enable_ssao);
+        ui_ctx.slider_float("SSAO 半径", pp.ssao_radius, 0.15f, 2.0f);
+        ui_ctx.slider_float("SSAO 偏移", pp.ssao_bias, 0.005f, 0.12f);
+        ui_ctx.slider_float("SSAO 强度", pp.ssao_intensity, 0.2f, 3.0f);
+        ui_ctx.separator();
+        ui_ctx.toggle_switch("启用 FXAA 3.11 抗锯齿", pp.enable_fxaa);
+        ui_ctx.slider_float("亚像素平滑", pp.fxaa_subpix_quality, 0.0f, 1.0f);
+    }
+    if (ui_ctx.collapsing_header("Bloom 辉光", true)) {
+        ui_ctx.toggle_switch("启用 Bloom", pp.enable_bloom);
+        ui_ctx.slider_float("亮度阈值", pp.bloom_threshold, 0.2f, 3.0f);
+        ui_ctx.slider_float("辉光强度", pp.bloom_intensity, 0.0f, 1.5f);
+    }
+    if (ui_ctx.collapsing_header("天空盒与太阳光", true)) {
+        ui_ctx.toggle_switch("显示天空盒", pp.enable_skybox);
+        ui_ctx.toggle_switch("使用 HDR 全景背景", pp.use_hdr_skybox);
+        ui_ctx.drag_float3("太阳方向", cfg.light_direction, 0.02f, -1.0f, 1.0f);
+        ui_ctx.slider_float("太阳强度", cfg.dir_light_intensity, 0.0f, 8.0f);
+        ui_ctx.color_edit3("天顶颜色", pp.sky_zenith);
+        ui_ctx.color_edit3("地平线颜色", pp.sky_horizon);
+        ui_ctx.color_edit3("地面颜色", pp.sky_ground);
+    }
+    ui_ctx.end_window();
+}
+
+void VitaminXEditorApp::draw_profiler_panel(vx::ui::UiContext& ui_ctx) {
+    if (!ui_ctx.begin_window(kWinProfiler, {320.0f, 60.0f}, {360.0f, 280.0f}, &show_profiler_)) return;
+    const auto cur_fps = static_cast<vx::f32>(timer().fps());
+    ui_ctx.label(std::format("FPS: {:.1f}  |  DrawCall: {}  |  蒙皮: {}  |  粒子: {}",
+                             cur_fps,
+                             last_render_stats().visible_draw_calls,
+                             last_render_stats().skinned_draw_calls,
+                             last_render_stats().particle_count));
+    ui_ctx.plot_lines("FPS", fps_history_, 0.0f, 144.0f, {0.0f, 52.0f}, std::format("{:.0f} FPS", cur_fps));
+    ui_ctx.separator();
+
+    const auto entries = vx::time::Profiler::global().snapshot();
+    for (const auto& e : entries) {
+        const double avg_ms = e.average().milliseconds();
+        ui_ctx.progress_bar(
+            static_cast<vx::f32>(avg_ms / 16.67),
+            std::format("{}  {:.2f} ms ({}次)", e.name, avg_ms, e.call_count),
+            18.0f);
+    }
+    if (ui_ctx.button("重置采样")) {
+        vx::time::Profiler::global().reset();
+    }
+    ui_ctx.end_window();
+}
+
+void VitaminXEditorApp::draw_console_panel(vx::ui::UiContext& ui_ctx) {
+    if (!ui_ctx.begin_window(kWinConsole, {10.0f, 520.0f}, {1260.0f, 180.0f}, &show_console_)) return;
+    if (ui_ctx.button("清空")) log_buffer_.clear();
+    ui_ctx.same_line();
+    ui_ctx.checkbox("Info", console_show_info_);
+    ui_ctx.same_line();
+    ui_ctx.checkbox("Warn", console_show_warn_);
+    ui_ctx.same_line();
+    ui_ctx.checkbox("Error", console_show_error_);
+    ui_ctx.same_line();
+    ui_ctx.set_next_item_width(220.0f);
+    ui_ctx.text_input("筛选", console_filter_);
+    ui_ctx.separator();
+
+    if (ui_ctx.begin_child("console_scroll", {0.0f, 0.0f}, false)) {
+        for (const auto& rec : log_buffer_.records()) {
+            if (rec.level == vx::log::Level::Info && !console_show_info_) continue;
+            if (rec.level == vx::log::Level::Warn && !console_show_warn_) continue;
+            if ((rec.level == vx::log::Level::Error || rec.level == vx::log::Level::Fatal) && !console_show_error_) continue;
+            if (rec.level == vx::log::Level::Trace || rec.level == vx::log::Level::Debug) continue;
+            if (!console_filter_.empty() &&
+                rec.message.find(console_filter_) == std::string::npos &&
+                rec.category.find(console_filter_) == std::string::npos) continue;
+            vx::math::Color col{0.84f, 0.89f, 0.96f, 1.0f};
+            if (rec.level == vx::log::Level::Warn) col = {0.98f, 0.82f, 0.28f, 1.0f};
+            else if (rec.level >= vx::log::Level::Error) col = {1.0f, 0.36f, 0.34f, 1.0f};
+            ui_ctx.label(std::format("[{}] [{}] {}", vx::log::level_name(rec.level), rec.category, rec.message), col);
+        }
+        ui_ctx.end_child();
+    }
+    ui_ctx.end_window();
+}
+
+void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
+    if (!ui_ctx.begin_window(kWinAssets, {10.0f, 520.0f}, {1260.0f, 180.0f}, &show_assets_)) return;
+
+    // 顶部导航工具栏
+    if (ui_ctx.button("刷新")) refresh_asset_entries();
+    ui_ctx.same_line();
+    if (ui_ctx.button("示例资产")) {
+        asset_dir_ = vfs().stat(kEditorAssetsDir).is_directory
+                         ? std::string{kEditorAssetsDir}
+                         : std::string{kEditorRootDir};
+        refresh_asset_entries();
+    }
+    ui_ctx.same_line();
+    if (ui_ctx.button("根目录")) {
+        asset_dir_ = "/workspace";
+        refresh_asset_entries();
+    }
+    ui_ctx.same_line();
+    if (is_selected_valid()) {
+        if (ui_ctx.button("保存选中为预制体")) {
+            save_selected_as_prefab(selected_);
+        }
+        ui_ctx.same_line();
+    }
+    if (preview_voice_.is_valid() && audio().is_playing(preview_voice_)) {
+        if (ui_ctx.button("■ 停止试听")) {
+            (void)audio().stop(preview_voice_);
+            preview_voice_ = vx::audio::VoiceHandle::invalid();
+        }
+        ui_ctx.same_line();
+    }
+
+    // 面包屑路径导航
+    ui_ctx.label("路径:", {0.62f, 0.72f, 0.84f, 1.0f});
+    std::string accum;
+    vx::usize pos = 1;
+    while (pos <= asset_dir_.size()) {
+        const auto next = asset_dir_.find('/', pos);
+        const std::string seg = asset_dir_.substr(pos, next == std::string::npos ? std::string::npos : next - pos);
+        if (!seg.empty()) {
+            accum += "/" + seg;
+            ui_ctx.same_line(0.0f, 3.0f);
+            const std::string target_dir = accum;
+            ui_ctx.push_id(target_dir);
+            if (ui_ctx.button(seg)) {
+                asset_dir_ = target_dir;
+                refresh_asset_entries();
+                ui_ctx.pop_id();
+                break;
+            }
+            ui_ctx.pop_id();
+            if (next != std::string::npos) {
+                ui_ctx.same_line(0.0f, 2.0f);
+                ui_ctx.label(">", {0.50f, 0.58f, 0.68f, 1.0f});
+            }
+        }
+        if (next == std::string::npos) break;
+        pos = next + 1;
+    }
+
+    // 第二行：类型筛选与搜索
+    auto filter_btn = [&](const char* label, AssetFilter f) {
+        const bool active = (asset_filter_ == f);
+        if (active) ui_ctx.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+        if (ui_ctx.button(label)) asset_filter_ = f;
+        if (active) ui_ctx.pop_button_colors();
+        ui_ctx.same_line(0.0f, 4.0f);
+    };
+    filter_btn("全部", AssetFilter::All);
+    filter_btn("预制体", AssetFilter::Prefab);
+    filter_btn("场景", AssetFilter::Scene);
+    filter_btn("模型", AssetFilter::Model);
+    filter_btn("贴图", AssetFilter::Texture);
+    filter_btn("脚本", AssetFilter::Script);
+    filter_btn("音频", AssetFilter::Audio);
+    ui_ctx.set_next_item_width(180.0f);
+    ui_ctx.text_input("搜索", asset_search_);
+    ui_ctx.same_line(0.0f, 12.0f);
+    ui_ctx.label(std::format("音频后端: {}", vx::audio::to_string(audio().active_backend())),
+                 {0.62f, 0.78f, 0.92f, 1.0f});
+    ui_ctx.separator();
+
+    // 资产卡片网格（支持拖拽至 3D 视口 / 层级树 / 检查器）
+    if (ui_ctx.begin_child("assets_grid", {0.0f, 0.0f}, false)) {
+        const vx::f32 avail_w = std::max(220.0f, ui_ctx.content_region_avail().x);
+        constexpr vx::f32 kCardW = 190.0f;
+        constexpr vx::f32 kGap = 8.0f;
+        const int cols = std::max(1, static_cast<int>((avail_w + kGap) / (kCardW + kGap)));
+        const std::string search_lower = to_lower_copy(asset_search_);
+
+        int col = 0;
+        for (const auto& name : asset_entries_) {
+            if (!search_lower.empty() && to_lower_copy(name).find(search_lower) == std::string::npos) {
+                continue;
+            }
+            const std::string full = asset_dir_ == "/" ? ("/" + name) : (asset_dir_ + "/" + name);
+            const auto st = vfs().stat(full);
+            if (!matches_asset_filter(name, st.is_directory, asset_filter_)) {
+                continue;
+            }
+
+            if (col > 0) ui_ctx.same_line(0.0f, kGap);
+            const auto [badge, badge_col] = asset_badge(name, st.is_directory);
+            std::string short_label = name.size() > 16 ? (name.substr(0, 15) + "…") : name;
+            ui_ctx.push_id(full);
+            ui_ctx.push_button_colors(
+                {badge_col.r * 0.22f, badge_col.g * 0.22f, badge_col.b * 0.22f, 0.95f},
+                {badge_col.r * 0.34f, badge_col.g * 0.34f, badge_col.b * 0.34f, 0.98f},
+                {badge_col.r * 0.42f, badge_col.g * 0.42f, badge_col.b * 0.42f, 1.0f});
+            (void)ui_ctx.button(std::format("[{}] {}", badge, short_label), {kCardW, 38.0f});
+            ui_ctx.pop_button_colors();
+
+            if (ui_ctx.is_item_hovered()) {
+                ui_ctx.set_tooltip(st.is_directory
+                                       ? std::format("目录: {}\n双击打开", full)
+                                       : std::format("文件: {}\n大小: {} 字节\n双击打开/试听/实例化，或拖入视口/检查器", full, st.size));
+            }
+            if (ui_ctx.begin_drag_drop_source()) {
+                ui_ctx.set_drag_drop_payload_string(vx::engine::kAssetDragDropPayload, full);
+                ui_ctx.label(std::format("[{}] {}", badge, name), badge_col);
+                ui_ctx.end_drag_drop_source();
+            }
+            if (ui_ctx.is_item_double_clicked(0)) {
+                if (st.is_directory) {
+                    asset_dir_ = full;
+                    refresh_asset_entries();
+                    ui_ctx.pop_id();
+                    break;
+                } else if (is_prefab_file(name)) {
+                    instantiate_prefab_from_vfs(full);
+                } else {
+                    std::string ext;
+                    const auto ev = file_extension_lower(name, ext);
+                    if (ev == ".json") {
+                        stop_play_mode();
+                        load_scene(full);
+                    } else if (ev == ".gltf" || ev == ".glb") {
+                        spawn_gltf_from_vfs(full);
+                    } else if (ev == ".hdr") {
+                        if (auto hdr_st = renderer().load_environment_hdr(device(), vfs(), full); !hdr_st) {
+                            vx::log::error("[Editor] 加载 HDR 环境图失败: {}", hdr_st.error().format());
+                        }
+                    } else if (ev == ".wav") {
+                        audition_audio_from_vfs(full);
+                    } else if ((ev == ".lua" || ev == ".png" || ev == ".tga" || ev == ".bmp") && is_selected_valid()) {
+                        apply_asset_to_entity(full, selected_);
+                    }
+                }
+            }
+            ui_ctx.pop_id();
+            col = (col + 1) % cols;
+        }
+        ui_ctx.end_child();
+    }
+    ui_ctx.end_window();
+}
+
+} // namespace vx::editor_app

@@ -168,9 +168,12 @@ const test::TestRegistrar kSyntheticMultipartGlb{"tools", "gltf_scene_multipart_
 }};
 
 const test::TestRegistrar kRealBloodElfGlb{"tools", "gltf_scene_bloodelffemale_hd_regression", [] {
-    const std::filesystem::path glb_path =
-        std::filesystem::path{"e:/Gits/VitaminX/examples/editor/assets/bloodelffemale_hd.glb"};
+    std::filesystem::path glb_path =
+        std::filesystem::path{"e:/Gits/VitaminX/editor/assets/bloodelffemale_hd.glb"};
     std::error_code ec;
+    if (!std::filesystem::exists(glb_path, ec)) {
+        glb_path = std::filesystem::path{"e:/Gits/VitaminX/examples/editor/assets/bloodelffemale_hd.glb"};
+    }
     if (!std::filesystem::exists(glb_path, ec)) {
         return; // CI/精简环境不含本地测试模型时自动跳过
     }

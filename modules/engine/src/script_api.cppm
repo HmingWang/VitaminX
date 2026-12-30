@@ -79,7 +79,7 @@ std::string generate_luals_definitions(
     const script::ScriptEngine& engine,
     const reflect::TypeRegistry& registry = reflect::TypeRegistry::global());
 
-// 生成 LuaLS 智能补全定义并写入 VFS 虚拟路径（如 "/workspace/examples/editor/vx_api.lua"）
+// 生成 LuaLS 智能补全定义并写入 VFS 虚拟路径（如 "/workspace/editor/vx_api.lua"）
 Status export_luals_definitions(
     const script::ScriptEngine& engine,
     io::VirtualFileSystem& vfs,

@@ -66,13 +66,18 @@
   - `:renderer` — `SceneRenderer`（592 B 场景 UBO、多贴图 PBR + 真实 **Split-Sum IBL**、`.hdr`/程序化天空盒、**3 级联 PSSM CSM** `D32_Float` 阴影图集 + 3×3 PCF、**SSAO + 5×5 双边滤波**、HDR `R16G16B16A16_Float` + 半分辨率 Bloom + ACES Filmic 色调映射 + **FXAA 3.11 抗锯齿**多 Pass `RenderGraph`）。
   - **`vx.script`**（可插拔后端的热重载脚本系统，默认内置 **Lua 5.4.8**）：定义纯 C++23 `IScriptBackend` 抽象与 `ScriptFunctionDoc` 元数据，严格零 `lua.h` 泄漏，支持自定义 VM 后端注入与 FNV-1a VFS 自动热重载。
   - `:script_api` — 完整引擎脚本 API 绑定（实体/变换/反射属性/输入/物理射线/音频/骨骼动画/粒子/AI 寻路/`ScriptEventBus` 自定义事件队列），并基于 `TypeRegistry` + 函数文档元数据一键生成 VS Code **LuaLS（`---@meta` `vx_api.lua`）** 智能补全定义文件。
-  - `:packager` — 项目资产打包、清单（`manifest.json` 含 `GameLaunchConfig` 启动配置）生成/解析、场景路径重写、`.vxpak` 完整性校验/解包及 `export_standalone_release` 一键独立发布；配套独立 CLI **`vx_cook`**（`pack` / `release` / `list` / `verify` / `unpack` / `--self-test`）、独立游戏播放器 **`vx_player`**（零开发路径依赖，直接挂载同目录 `game.vxpak` 并从归档 `/shaders/` 加载 SPIR-V）及编辑器一键导出。
+  - `:packager` — 项目资产打包、清单（`manifest.json` 含 `GameLaunchConfig` 启动配置）生成/解析、场景路径重写、`.vxpak` 完整性校验/解包及 `export_standalone_release` 一键独立发布；正式工具链已独立移入项目主体：**`tools/cook/`**（`vx_cook`：`pack` / `release` / `list` / `verify` / `unpack` / `--self-test`）、**`runtime/player/`**（`vx_player`：零开发路径依赖，直接挂载同目录 `game.vxpak` 并从归档 `/shaders/` 加载 SPIR-V）及 **`editor/`**（一键导出）。
   - `:hot_reload` — `AssetHotReloader`（基于 FNV-1a 内容哈希的跨平台 VFS 热重载监听，支持纹理/glTF 原位重载、自动刷新 `BindGroup` 缓存及自定义回调）。
   - `:inspector` — `ReflectInspector`（基于 `vx.reflect` 的组件/实体属性快照、字符串实时编辑及 JSON 导出）。
   - `:overlay` — `DebugOverlay`（内置 `160×60` 防渗色 ASCII `8×8` 位图字体图集，复用 `Renderer2D` 绘制实时性能/Profiler HUD 与反射属性检查器面板）。
   - `:editor` — `EditorCamera`、`pick_entity_by_ray`、`TransformGizmo`（平移/旋转/缩放）、`PlaySessionSnapshot`（PIE 运行态快照与精确回滚）、`UndoStack` 与 `EditorLogBuffer`。
   - `:application` — `Application` 主循环与子系统生命周期框架（支持 `set_simulation_paused` 与 `on_pre_render` 钩子；统一整合 `JobSystem` / VFS / 窗口 / RHI / `Scene` / `Schedule` / `SceneRenderer` / `FrameTimer`，Vulkan 后端按构建选项自动桥接或回退 Null）。
-  - 示例：`examples/engine_sandbox/`（3D 沙盒）、`examples/editor/`（**`vx_editor` 可视化编辑器四联 Docking 工作台**：离屏 3D 视口、层级树、射线拾取、3D Gizmo、检查器增删组件与音效试听、实时控制台、带筛选/搜索/拖放的资产浏览器、Prefab 导出/实例化及完整 PIE 快照回滚）。
+  - 主体工程目录（独立于 `VX_BUILD_EXAMPLES`，统一输出至 `build/<preset>/bin/`）：
+    - **`editor/`**（`vx_editor`，`VX_BUILD_EDITOR=ON`，拆分为纯 C++23 模块 `vx.editor.app`）：可视化编辑器四联 Docking 工作台（离屏 3D 视口、层级树、射线拾取、3D Gizmo、检查器增删组件与音效试听、实时控制台、带筛选/搜索/拖放的资产浏览器、Prefab 导出/实例化及完整 PIE 快照回滚）。
+    - **`tools/cook/`**（`vx_cook`，`VX_BUILD_TOOLS=ON`）：独立资产打包、校验、解包与独立发布 CLI。
+    - **`runtime/player/`**（`vx_player`，`VX_BUILD_RUNTIME=ON`）：零开发路径依赖的独立游戏播放器运行时。
+    - **`modules/engine/shaders/`**（`vx_engine_shaders`）：由引擎层统一编译导出的 21 个共享 SPIR-V 着色器。
+  - 示例目录：`examples/engine_sandbox/`（3D 沙盒）、`examples/arena_game/`（实战 Demo）、`examples/third_person_demo/`（第三人称战斗演示）、`examples/benchmarks/`（性能基准）。
 - **`vx.test`**（零宏单元测试框架）：
   - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **25 项** CTest：19 套单元测试 + `vx_arena_game_smoke` + `vx_editor_smoke` + `vx_benchmarks_smoke` + `vx_cook_smoke` + `vx_player_smoke` + `vx_third_person_demo_smoke`）。
 - **实战 Demo 游戏与基准套件（Phase 13）**：

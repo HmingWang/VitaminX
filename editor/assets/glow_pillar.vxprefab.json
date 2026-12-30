@@ -26,7 +26,7 @@
         }
       },
       "audio_source": {
-        "clip_asset": "/workspace/examples/editor/assets/chime.wav",
+        "clip_asset": "/workspace/editor/assets/chime.wav",
         "bus": 1,
         "volume": 0.55,
         "pitch": 1.0,

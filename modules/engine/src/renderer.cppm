@@ -17,7 +17,7 @@
 //       :scene, :debug_draw, :renderer2d, :ui_renderer, :animation, :particles
 // 用法：
 //   import vx.engine;
-//   renderer.load_environment_hdr(device, vfs, "/workspace/examples/editor/assets/studio_sunset.hdr");
+//   renderer.load_environment_hdr(device, vfs, "/workspace/editor/assets/studio_sunset.hdr");
 //   auto stats = renderer.render_scene(device, assets, scene, cmd, {1280, 720});
 // ============================================================================
 export module vx.engine:renderer;

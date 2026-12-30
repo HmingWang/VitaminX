@@ -1,0 +1,53 @@
+// ============================================================================
+// 程序入口：vx_editor（VitaminX 可视化引擎编辑器工作台）
+// 功能：解析命令行参数、配置默认 SPIR-V 着色器路径并启动 VitaminXEditorApp 主循环。
+// ============================================================================
+import std;
+import vx.core;
+import vx.text;
+import vx.engine;
+import vx.editor.app;
+
+int main(int argc, char** argv) {
+    vx::engine::EngineConfig cfg{};
+    cfg.app_name = "VitaminX - Visual Editor";
+    cfg.window_width = 1280;
+    cfg.window_height = 720;
+    cfg.backend = vx::engine::RendererBackend::Auto;
+    cfg.overlay.show_perf_hud = false;
+    cfg.overlay.show_inspector_hud = false;
+
+    vx::editor_app::EditorOptions opts{};
+    if (argc > 0 && argv[0]) {
+        std::error_code ec;
+        const auto abs_exe = std::filesystem::weakly_canonical(std::filesystem::path{argv[0]}, ec);
+        opts.exe_dir = (!ec && abs_exe.has_parent_path())
+                           ? abs_exe.parent_path()
+                           : std::filesystem::path{argv[0]}.parent_path();
+    }
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg{argv[i]};
+        if (arg == "--headless") {
+            cfg.headless = true;
+            opts.headless = true;
+        } else if (arg == "--null") {
+            cfg.headless = true;
+            opts.headless = true;
+            cfg.backend = vx::engine::RendererBackend::Null;
+        } else if (arg.starts_with("--frames=")) {
+            if (auto parsed = vx::text::parse_u64(arg.substr(9)); parsed) {
+                cfg.max_frames = *parsed;
+            }
+        }
+    }
+
+#if defined(VX_ENGINE_SHADER_DIR)
+    if (cfg.backend != vx::engine::RendererBackend::Null && vx::engine::has_vulkan_backend()) {
+        vx::engine::apply_default_shader_paths(cfg.renderer, "/shaders");
+    }
+#endif
+
+    vx::log::default_logger().set_level(vx::log::Level::Info);
+    vx::editor_app::VitaminXEditorApp app{std::move(opts)};
+    return app.run(cfg);
+}

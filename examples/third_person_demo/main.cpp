@@ -21,6 +21,11 @@ struct DemoOptions {
 std::filesystem::path find_default_bloodelf_glb() {
     std::error_code ec;
 #if defined(VX_PROJECT_ROOT)
+    const std::filesystem::path editor_cand =
+        std::filesystem::path{VX_PROJECT_ROOT} / "editor/assets/bloodelffemale_hd.glb";
+    if (std::filesystem::exists(editor_cand, ec)) {
+        return editor_cand;
+    }
     const std::filesystem::path root_cand =
         std::filesystem::path{VX_PROJECT_ROOT} / "examples/editor/assets/bloodelffemale_hd.glb";
     if (std::filesystem::exists(root_cand, ec)) {

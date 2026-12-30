@@ -262,11 +262,11 @@ if (VX_HAS_VULKAN)
         )
     endif ()
 
-    if (VX_BUILD_EXAMPLES AND TARGET vx_engine_sandbox)
-        add_dependencies(vx_rhi_vulkan_tests vx_engine_sandbox)
+    if (TARGET vx_engine_shaders)
+        add_dependencies(vx_rhi_vulkan_tests vx_engine_shaders)
         target_compile_definitions(vx_rhi_vulkan_tests
             PRIVATE
-                VX_TEST_ENGINE_SHADER_DIR="${CMAKE_BINARY_DIR}/examples/engine_sandbox_shaders"
+                VX_TEST_ENGINE_SHADER_DIR="${VX_ENGINE_SHADER_DIR}"
         )
     endif ()
 

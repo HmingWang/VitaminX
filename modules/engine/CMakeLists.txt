@@ -83,3 +83,48 @@ target_sources(vx_engine
         src/application.cpp
         ${_vx_engine_backend_src}
 )
+
+# 引擎内置共享着色器编译目标（供编辑器、运行时播放器、示例与测试统一复用）
+if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
+    set(_eng_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+    file(MAKE_DIRECTORY "${_eng_shader_dir}")
+
+    set(_eng_shaders
+        mesh3d.vert
+        mesh3d.frag
+        skinned_mesh3d.vert
+        shadow_depth.vert
+        debug_line.vert
+        debug_line.frag
+        sprite2d.vert
+        sprite2d.frag
+        imgui.vert
+        imgui.frag
+        fullscreen.vert
+        skybox.vert
+        skybox.frag
+        post_bright.frag
+        post_blur.frag
+        post_ssao.frag
+        post_ssao_blur.frag
+        post_tonemap.frag
+        post_fxaa.frag
+        particle.vert
+        particle.frag
+    )
+    set(_eng_spv_files "")
+    foreach (_sh IN LISTS _eng_shaders)
+        set(_sh_in "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_sh}")
+        set(_sh_spv "${_eng_shader_dir}/${_sh}.spv")
+        add_custom_command(
+            OUTPUT "${_sh_spv}"
+            COMMAND Vulkan::glslc "${_sh_in}" -o "${_sh_spv}"
+            DEPENDS "${_sh_in}"
+            COMMENT "正在编译引擎着色器 ${_sh} -> SPIR-V"
+            VERBATIM
+        )
+        list(APPEND _eng_spv_files "${_sh_spv}")
+    endforeach ()
+    add_custom_target(vx_engine_shaders DEPENDS ${_eng_spv_files})
+    set(VX_ENGINE_SHADER_DIR "${_eng_shader_dir}" CACHE INTERNAL "VitaminX 引擎内置 SPIR-V 着色器输出目录")
+endif ()
