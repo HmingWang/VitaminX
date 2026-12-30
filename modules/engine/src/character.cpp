@@ -519,10 +519,22 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
         out.run_clip = out.has_walk ? out.walk_clip : out.idle_clip;
     }
 
+    const std::array<std::string_view, 6> back_exact{
+        "walkbackwards", "walk_backwards", "walkback", "walk_back", "runbackwards", "backpedal"};
+    const std::array<std::string_view, 4> back_prefix{"walkback", "walk_back", "runback", "backpedal"};
+    const std::array<std::string_view, 4> back_sub{"walkback", "walk_back", "runback", "backpedal"};
+    if (auto idx = find_clip_by_priority(lower_names, back_exact, back_prefix, back_sub, {})) {
+        out.backward_clip = *idx;
+        out.has_backward = true;
+    } else {
+        out.backward_clip = out.walk_clip;
+    }
+
     const std::array<std::string_view, 4> jump_exact{"jump", "jumpstart", "jump_start", "fall"};
     const std::array<std::string_view, 2> jump_prefix{"jump", "fall"};
     const std::array<std::string_view, 2> jump_sub{"jump", "fall"};
-    if (auto idx = find_clip_by_priority(lower_names, jump_exact, jump_prefix, jump_sub, {})) {
+    const std::array<std::string_view, 3> jump_excl{"end", "land", "double"};
+    if (auto idx = find_clip_by_priority(lower_names, jump_exact, jump_prefix, jump_sub, jump_excl)) {
         out.jump_clip = *idx;
         out.has_jump = true;
     } else {
@@ -560,6 +572,10 @@ LocomotionClipBindings resolve_locomotion_clips(
     if (auto idx = find_clip_by_name(asset, cc.run_clip_name)) {
         out.run_clip = *idx;
         out.has_run = true;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.backward_clip_name)) {
+        out.backward_clip = *idx;
+        out.has_backward = true;
     }
     if (auto idx = find_clip_by_name(asset, cc.jump_clip_name)) {
         out.jump_clip = *idx;
@@ -643,6 +659,7 @@ void configure_locomotion_state_machine(
     sm.add_state({"Idle", bindings.idle_clip, 1.0f, true});
     sm.add_state({"Walk", bindings.walk_clip, 1.0f, true});
     sm.add_state({"Run", bindings.run_clip, 1.0f, true});
+    sm.add_state({"WalkBack", bindings.has_backward ? bindings.backward_clip : bindings.walk_clip, 1.0f, true});
     sm.add_state({"Jump", bindings.jump_clip, 1.0f, true});
     sm.add_state({"Attack", bindings.attack_clip, 1.0f, false});
 
@@ -653,7 +670,14 @@ void configure_locomotion_state_machine(
     sm.add_transition({"Idle", "Jump", "grounded", false, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
     sm.add_transition({"Walk", "Jump", "grounded", false, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
     sm.add_transition({"Run", "Jump", "grounded", false, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
+    sm.add_transition({"WalkBack", "Jump", "grounded", false, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
     sm.add_transition({"Jump", "Idle", "grounded", true, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
+
+    // 倒退移动优先级高于速度融合，避免按 S 误进 Walk/Run
+    sm.add_transition({"Idle", "WalkBack", "backward", true, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
+    sm.add_transition({"Walk", "WalkBack", "backward", true, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
+    sm.add_transition({"Run", "WalkBack", "backward", true, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
+    sm.add_transition({"WalkBack", "Idle", "backward", false, false, 0.16f, TransitionCompare::BoolOrTrigger, 0.0f});
 
     // 速度阈值驱动的 Idle <-> Walk <-> Run 移动融合（更严格的 Run->Idle 须优先于 Run->Walk）
     sm.add_transition({"Idle", "Walk", "speed", true, false, 0.18f, TransitionCompare::FloatGreaterEqual, walk_threshold});
@@ -665,6 +689,7 @@ void configure_locomotion_state_machine(
     sm.set_float("speed", 0.0f);
     sm.set_bool("moving", false);
     sm.set_bool("running", false);
+    sm.set_bool("backward", false);
     sm.set_bool("grounded", true);
     sm.set_bool("falling", false);
 
@@ -945,6 +970,65 @@ void apply_character_rotation(
         cc.facing_yaw_rad + math::to_radians(cc.model_yaw_offset_deg)));
 }
 
+void apply_wow_character_preset(CharacterControllerComponent& cc) noexcept {
+    cc.control_mode = CharacterControlMode::WowMmo;
+    cc.walk_speed = 2.5f;
+    cc.run_speed = 7.0f;
+    cc.backward_speed = 4.5f;
+    cc.strafe_speed = 7.0f;
+    cc.acceleration = 65.0f;
+    cc.deceleration = 75.0f;
+    cc.air_control = 0.0f;
+    cc.jump_speed = 7.9555f;
+    cc.gravity_scale = 1.9665f;
+    cc.coyote_time_sec = 0.08f;
+    cc.jump_buffer_sec = 0.10f;
+    cc.key_turn_speed_deg = 180.0f;
+    cc.walk_threshold = 0.20f;
+    cc.run_threshold = 4.8f;
+    cc.default_run = true;
+    cc.lock_air_momentum = true;
+}
+
+void apply_action_character_preset(CharacterControllerComponent& cc) noexcept {
+    cc.control_mode = CharacterControlMode::ActionOrbit;
+    cc.walk_speed = 2.6f;
+    cc.run_speed = 5.8f;
+    cc.acceleration = 22.0f;
+    cc.deceleration = 26.0f;
+    cc.air_control = 0.35f;
+    cc.jump_speed = 6.2f;
+    cc.gravity_scale = 1.0f;
+    cc.coyote_time_sec = 0.12f;
+    cc.jump_buffer_sec = 0.12f;
+    cc.turn_speed_rad = 11.0f;
+    cc.walk_threshold = 0.20f;
+    cc.run_threshold = 3.6f;
+    cc.lock_air_momentum = false;
+}
+
+void apply_wow_camera_preset(SpringArmCameraComponent& arm) noexcept {
+    arm.wow_camera_mode = true;
+    arm.auto_follow_behind = true;
+    arm.auto_follow_speed = 6.5f;
+    arm.zoom_smooth_speed = 14.0f;
+    arm.target_offset = {0.0f, 1.50f, 0.0f};
+    arm.shoulder_offset = {0.0f, 0.0f, 0.0f};
+    arm.pitch_deg = -18.0f;
+    arm.min_pitch_deg = -82.0f;
+    arm.max_pitch_deg = 70.0f;
+    arm.arm_length = 6.8f;
+    arm.min_arm_length = 0.6f;
+    arm.max_arm_length = 24.0f;
+    arm.follow_stiffness = 24.0f;
+    arm.retract_speed = 36.0f;
+    arm.recover_speed = 8.5f;
+    arm.zoom_sensitivity = 1.15f;
+    arm.smoothed_target_arm_length = arm.arm_length;
+    arm.current_arm_length = arm.arm_length;
+    arm.hit_distance = arm.arm_length;
+}
+
 void step_character_controller(
     TransformComponent& tf,
     CharacterControllerComponent& cc,
@@ -956,39 +1040,8 @@ void step_character_controller(
         return;
     }
 
-    math::Vec2 in = cc.move_input;
-    const f32 in_len_sq = math::length_sq(in);
-    if (in_len_sq > 1.0f) {
-        const f32 inv = 1.0f / std::sqrt(in_len_sq);
-        in.x *= inv;
-        in.y *= inv;
-    }
-    const f32 input_mag = std::min(1.0f, math::length(in));
-
-    math::Vec3 move_dir = math::Vec3::zero();
-    if (cc.camera_relative_movement) {
-        const f32 sy = std::sin(cc.reference_yaw_rad);
-        const f32 cy = std::cos(cc.reference_yaw_rad);
-        const math::Vec3 cam_fwd{-sy, 0.0f, -cy};
-        const math::Vec3 cam_right{cy, 0.0f, -sy};
-        move_dir = cam_right * in.x + cam_fwd * in.y;
-    } else {
-        move_dir = {in.x, 0.0f, -in.y};
-    }
-
-    const f32 move_len_sq = math::length_sq(move_dir);
-    if (move_len_sq > 1e-6f) {
-        move_dir = move_dir * (1.0f / std::sqrt(move_len_sq));
-    } else {
-        move_dir = math::Vec3::zero();
-    }
-
-    const f32 target_speed = (cc.sprint_requested ? cc.run_speed : cc.walk_speed) * input_mag;
-    const math::Vec2 desired_horiz{move_dir.x * target_speed, move_dir.z * target_speed};
-    const math::Vec2 cur_horiz{cc.velocity.x, cc.velocity.z};
-    const f32 rate = (input_mag > 1e-3f ? cc.acceleration : cc.deceleration) *
-                     (cc.grounded ? 1.0f : cc.air_control);
-    const math::Vec2 new_horiz = move_towards_vec2(cur_horiz, desired_horiz, std::max(rate, 0.0f) * dt);
+    const bool was_grounded = cc.grounded;
+    const f32 prev_air_time = cc.air_time;
 
     // 跳跃缓冲与土狼时间处理
     if (cc.jump_requested) {
@@ -1010,7 +1063,116 @@ void step_character_controller(
         cc.grounded = false;
         cc.coyote_timer = 0.0f;
         cc.jump_buffer_timer = 0.0f;
+        cc.jump_start_y = tf.local.position.y;
+        cc.last_jump_peak_height = 0.0f;
         jumped_this_step = true;
+    }
+
+    math::Vec2 new_horiz{cc.velocity.x, cc.velocity.z};
+    const math::Vec2 cur_horiz{cc.velocity.x, cc.velocity.z};
+
+    if (cc.control_mode == CharacterControlMode::WowMmo) {
+        // WoW 键盘原地转向（未按住鼠标右键转向时生效，空中同样允许转向但不改变惯性轨迹）
+        if (!cc.mouse_steer_active && std::abs(cc.turn_input) > 1e-4f) {
+            cc.facing_yaw_rad = wrap_angle_rad(
+                cc.facing_yaw_rad + cc.turn_input * math::to_radians(cc.key_turn_speed_deg) * dt);
+        }
+
+        const f32 sy = std::sin(cc.facing_yaw_rad);
+        const f32 cy = std::cos(cc.facing_yaw_rad);
+        const math::Vec3 char_fwd{sy, 0.0f, cy};
+        const math::Vec3 char_right{-cy, 0.0f, sy};
+
+        f32 fwd_in = std::clamp(cc.move_input.y, -1.0f, 1.0f);
+        if (fwd_in < -0.1f) {
+            cc.auto_run = false;
+        } else if (cc.auto_run) {
+            fwd_in = 1.0f;
+        }
+        const f32 strafe_in = std::clamp(cc.strafe_input, -1.0f, 1.0f);
+        const f32 input_mag = std::min(1.0f, std::hypot(fwd_in, strafe_in));
+
+        math::Vec3 move_dir = char_fwd * fwd_in + char_right * strafe_in;
+        const f32 move_len_sq = math::length_sq(move_dir);
+        if (move_len_sq > 1e-6f) {
+            move_dir = move_dir * (1.0f / std::sqrt(move_len_sq));
+        } else {
+            move_dir = math::Vec3::zero();
+        }
+
+        const f32 base_speed = (cc.walk_toggle || !cc.default_run) ? cc.walk_speed : cc.run_speed;
+        f32 target_speed = base_speed;
+        if (fwd_in < -0.1f) {
+            target_speed = std::min(cc.backward_speed, base_speed);
+        } else if (std::abs(fwd_in) <= 0.1f && std::abs(strafe_in) > 0.1f) {
+            target_speed = std::min(cc.strafe_speed, base_speed);
+        }
+        target_speed *= input_mag;
+        const math::Vec2 desired_horiz{move_dir.x * target_speed, move_dir.z * target_speed};
+        cc.moving_backward = (fwd_in < -0.1f && input_mag > 0.1f);
+
+        if (jumped_this_step) {
+            // 起跳瞬间锁定水平动量（若当帧有输入则按当帧期望速度起跳，避免零速起跳延迟）
+            cc.air_launch_velocity = (input_mag > 1e-3f) ? desired_horiz : cur_horiz;
+            new_horiz = cc.air_launch_velocity;
+        } else if (was_grounded) {
+            const f32 rate = (input_mag > 1e-3f) ? cc.acceleration : cc.deceleration;
+            new_horiz = move_towards_vec2(cur_horiz, desired_horiz, std::max(rate, 0.0f) * dt);
+            cc.air_launch_velocity = new_horiz;
+        } else if (cc.lock_air_momentum && cc.air_control <= 1e-4f) {
+            new_horiz = cc.air_launch_velocity;
+        } else {
+            const f32 rate = (input_mag > 1e-3f ? cc.acceleration : cc.deceleration) *
+                             std::max(cc.air_control, 0.0f);
+            cc.air_launch_velocity = move_towards_vec2(cc.air_launch_velocity, desired_horiz, rate * dt);
+            new_horiz = cc.air_launch_velocity;
+        }
+    } else {
+        // 自由动作模式（相机相对移动 + 平滑转向）
+        cc.moving_backward = false;
+        math::Vec2 in = cc.move_input;
+        const f32 in_len_sq = math::length_sq(in);
+        if (in_len_sq > 1.0f) {
+            const f32 inv = 1.0f / std::sqrt(in_len_sq);
+            in.x *= inv;
+            in.y *= inv;
+        }
+        const f32 input_mag = std::min(1.0f, math::length(in));
+
+        math::Vec3 move_dir = math::Vec3::zero();
+        if (cc.camera_relative_movement) {
+            const f32 sy = std::sin(cc.reference_yaw_rad);
+            const f32 cy = std::cos(cc.reference_yaw_rad);
+            const math::Vec3 cam_fwd{-sy, 0.0f, -cy};
+            const math::Vec3 cam_right{cy, 0.0f, -sy};
+            move_dir = cam_right * in.x + cam_fwd * in.y;
+        } else {
+            move_dir = {in.x, 0.0f, -in.y};
+        }
+
+        const f32 move_len_sq = math::length_sq(move_dir);
+        if (move_len_sq > 1e-6f) {
+            move_dir = move_dir * (1.0f / std::sqrt(move_len_sq));
+        } else {
+            move_dir = math::Vec3::zero();
+        }
+
+        const f32 target_speed = (cc.sprint_requested ? cc.run_speed : cc.walk_speed) * input_mag;
+        const math::Vec2 desired_horiz{move_dir.x * target_speed, move_dir.z * target_speed};
+        const f32 rate = (input_mag > 1e-3f ? cc.acceleration : cc.deceleration) *
+                         (was_grounded ? 1.0f : cc.air_control);
+        new_horiz = move_towards_vec2(cur_horiz, desired_horiz, std::max(rate, 0.0f) * dt);
+
+        if (move_len_sq > 1e-4f) {
+            const f32 target_yaw = std::atan2(move_dir.x, move_dir.z);
+            const f32 delta = wrap_angle_rad(target_yaw - cc.facing_yaw_rad);
+            const f32 max_step = std::max(cc.turn_speed_rad, 0.0f) * dt;
+            if (std::abs(delta) <= max_step) {
+                cc.facing_yaw_rad = target_yaw;
+            } else {
+                cc.facing_yaw_rad = wrap_angle_rad(cc.facing_yaw_rad + (delta > 0.0f ? max_step : -max_step));
+            }
+        }
     }
 
     const math::Vec3 center_offset{0.0f, cc.capsule_center_offset_y(), 0.0f};
@@ -1024,31 +1186,32 @@ void step_character_controller(
         dt,
         cc.collision_layer_mask,
         cc.max_slope_cos,
-        ignore_entity);
+        ignore_entity,
+        cc.gravity_scale);
 
-    tf.set_position(move_res.position - center_offset);
+    const math::Vec3 new_foot_pos = move_res.position - center_offset;
+    tf.set_position(new_foot_pos);
     cc.velocity = move_res.velocity;
     cc.grounded = move_res.grounded;
     cc.ground_normal = move_res.ground_normal;
     cc.collision_count = move_res.collision_count;
     cc.horizontal_speed = std::hypot(cc.velocity.x, cc.velocity.z);
+
     if (cc.grounded) {
+        if (!was_grounded && prev_air_time > 0.0f) {
+            cc.last_air_duration = prev_air_time + dt;
+        }
         cc.air_time = 0.0f;
+        cc.air_launch_velocity = {cc.velocity.x, cc.velocity.z};
     } else {
         cc.air_time += dt;
-    }
-
-    // 有移动输入时平滑转向角色面向方向，并始终同步模型偏航修正
-    if (move_len_sq > 1e-4f) {
-        const f32 target_yaw = std::atan2(move_dir.x, move_dir.z);
-        const f32 delta = wrap_angle_rad(target_yaw - cc.facing_yaw_rad);
-        const f32 max_step = std::max(cc.turn_speed_rad, 0.0f) * dt;
-        if (std::abs(delta) <= max_step) {
-            cc.facing_yaw_rad = target_yaw;
-        } else {
-            cc.facing_yaw_rad = wrap_angle_rad(cc.facing_yaw_rad + (delta > 0.0f ? max_step : -max_step));
+        cc.air_launch_velocity = {cc.velocity.x, cc.velocity.z};
+        const f32 rel_h = new_foot_pos.y - cc.jump_start_y;
+        if (rel_h > cc.last_jump_peak_height) {
+            cc.last_jump_peak_height = rel_h;
         }
     }
+
     apply_character_rotation(tf, cc);
 
     // 同步动画状态机参数（若手动挂组件后尚未初始化状态机，自动懒初始化）
@@ -1060,6 +1223,7 @@ void step_character_controller(
         sm.set_float("speed", cc.horizontal_speed);
         sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold);
         sm.set_bool("running", cc.horizontal_speed >= cc.run_threshold);
+        sm.set_bool("backward", cc.moving_backward);
         sm.set_bool("grounded", cc.grounded);
         sm.set_bool("falling", !cc.grounded && cc.velocity.y < -0.25f);
         if (jumped_this_step) {
@@ -1089,9 +1253,41 @@ void step_spring_arm_camera(
         return;
     }
 
-    const auto* target_tf = world.try_get<TransformComponent>(target);
+    auto* target_tf = world.try_get<TransformComponent>(target);
     if (!target_tf) {
         return;
+    }
+
+    // WoW 经典相机联动：右键转向角色 / 左键自由环绕 / 角色转向跟转 / 移动时自动回正
+    auto* target_cc = world.try_get<CharacterControllerComponent>(target);
+    if (arm.wow_camera_mode && target_cc != nullptr) {
+        if (arm.steer_dragging) {
+            target_cc->facing_yaw_rad = wrap_angle_rad(arm.yaw_rad() + math::kPi);
+            apply_character_rotation(*target_tf, *target_cc);
+            arm.user_orbit_offset_active = false;
+        } else if (arm.orbit_dragging) {
+            arm.user_orbit_offset_active = true;
+        } else {
+            if (arm.has_prev_target_facing && !arm.user_orbit_offset_active) {
+                const f32 delta_facing = wrap_angle_rad(target_cc->facing_yaw_rad - arm.prev_target_facing_yaw);
+                if (std::abs(delta_facing) > 1e-6f) {
+                    arm.yaw_deg = wrap_angle_deg_signed(arm.yaw_deg + math::to_degrees(delta_facing));
+                }
+            }
+            if (arm.auto_follow_behind && target_cc->horizontal_speed > 0.15f && dt > 0.0f) {
+                const f32 behind_yaw_deg = wrap_angle_deg_signed(
+                    math::to_degrees(target_cc->facing_yaw_rad) - 180.0f);
+                const f32 diff = wrap_angle_deg_signed(behind_yaw_deg - arm.yaw_deg);
+                const f32 alpha = 1.0f - std::exp(-std::max(arm.auto_follow_speed, 0.0f) * dt);
+                arm.yaw_deg = wrap_angle_deg_signed(arm.yaw_deg + diff * alpha);
+                if (std::abs(wrap_angle_deg_signed(behind_yaw_deg - arm.yaw_deg)) < 0.5f) {
+                    arm.yaw_deg = behind_yaw_deg;
+                    arm.user_orbit_offset_active = false;
+                }
+            }
+        }
+        arm.prev_target_facing_yaw = target_cc->facing_yaw_rad;
+        arm.has_prev_target_facing = true;
     }
 
     const math::Vec3 world_pos = target_tf->world_matrix.cols[3].xyz();
@@ -1106,12 +1302,17 @@ void step_spring_arm_camera(
 
     if (!arm.initialized || dt <= 0.0f) {
         arm.smoothed_pivot = desired_pivot;
+        arm.smoothed_target_arm_length = target_arm_len;
         arm.current_arm_length = target_arm_len;
         arm.initialized = true;
     } else {
         const f32 alpha = 1.0f - std::exp(-std::max(arm.follow_stiffness, 0.0f) * dt);
         arm.smoothed_pivot = math::lerp(arm.smoothed_pivot, desired_pivot, alpha);
+        const f32 zoom_alpha = 1.0f - std::exp(-std::max(arm.zoom_smooth_speed, 0.0f) * dt);
+        arm.smoothed_target_arm_length = math::lerp(arm.smoothed_target_arm_length, target_arm_len, zoom_alpha);
     }
+
+    const f32 effective_target_arm_len = std::clamp(arm.smoothed_target_arm_length, lo_arm, hi_arm);
 
     const f32 lo_pitch = std::min(arm.min_pitch_deg, arm.max_pitch_deg);
     const f32 hi_pitch = std::max(arm.min_pitch_deg, arm.max_pitch_deg);
@@ -1137,7 +1338,7 @@ void step_spring_arm_camera(
         -up * probe_spread,
     }};
 
-    const f32 max_ray_dist = target_arm_len + std::max(arm.probe_radius, 0.0f);
+    const f32 max_ray_dist = effective_target_arm_len + std::max(arm.probe_radius, 0.0f);
     bool hit_any = false;
     f32 min_dist = max_ray_dist;
 
@@ -1156,15 +1357,15 @@ void step_spring_arm_camera(
         }
     }
 
-    f32 desired_len = target_arm_len;
+    f32 desired_len = effective_target_arm_len;
     if (hit_any) {
         arm.collision_hit = true;
         arm.hit_distance = min_dist;
         const f32 hard_min = std::min(0.35f, lo_arm);
-        desired_len = std::clamp(min_dist - arm.probe_radius, hard_min, target_arm_len);
+        desired_len = std::clamp(min_dist - arm.probe_radius, hard_min, effective_target_arm_len);
     } else {
         arm.collision_hit = false;
-        arm.hit_distance = target_arm_len;
+        arm.hit_distance = effective_target_arm_len;
     }
 
     if (dt <= 0.0f) {
@@ -1184,10 +1385,8 @@ void step_spring_arm_camera(
     cam_tf.world_matrix = cam_tf.local.to_mat4();
     cam_tf.dirty = true;
 
-    if (arm.sync_target_reference_yaw) {
-        if (auto* target_cc = world.try_get<CharacterControllerComponent>(arm.target_entity)) {
-            target_cc->reference_yaw_rad = arm.yaw_rad();
-        }
+    if (arm.sync_target_reference_yaw && target_cc != nullptr) {
+        target_cc->reference_yaw_rad = arm.yaw_rad();
     }
 }
 

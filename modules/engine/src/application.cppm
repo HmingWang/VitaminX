@@ -144,6 +144,8 @@ public:
     ecs::Entity inspected_entity() const noexcept { return inspected_entity_; }
     void set_simulation_paused(bool paused) noexcept { simulation_paused_ = paused; }
     bool is_simulation_paused() const noexcept { return simulation_paused_; }
+    void set_gameplay_mouse_allowed(bool allowed) noexcept { gameplay_mouse_allowed_override_ = allowed; }
+    bool is_gameplay_mouse_allowed() const noexcept { return gameplay_mouse_allowed_override_; }
     const OverlayStats& last_overlay_stats() const noexcept { return last_overlay_stats_; }
     time::FrameTimer& timer() noexcept { return timer_; }
     const RenderStats& last_render_stats() const noexcept { return last_stats_; }
@@ -194,6 +196,7 @@ private:
     bool initialized_{false};
     bool quit_requested_{false};
     bool simulation_paused_{false};
+    bool gameplay_mouse_allowed_override_{false};
 };
 
 } // namespace vx::engine

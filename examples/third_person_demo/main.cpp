@@ -170,9 +170,6 @@ protected:
 
         vx::engine::CharacterControllerComponent cc{};
         cc.accept_input = !options_.autoplay;
-        cc.walk_speed = 2.8f;
-        cc.run_speed = 6.0f;
-        cc.jump_speed = 6.4f;
         cc.drive_animator = true;
         cc.model_yaw_offset_deg = vx::engine::estimate_model_yaw_offset_deg(*hero_asset);
         cc.facing_yaw_rad = vx::math::kPi;
@@ -247,21 +244,19 @@ protected:
 
         // 8. 主相机与弹簧臂防穿墙组件
         camera_entity_ = scene().spawn("ThirdPersonCamera")
-                             .with_position({0.0f, 2.8f, 6.2f})
+                             .with_position({0.0f, 3.6f, 8.2f})
                              .with_camera({.fov_y_deg = 58.0f, .near_plane = 0.1f, .far_plane = 200.0f, .primary = true})
                              .entity();
-        scene().world().emplace<vx::engine::SpringArmCameraComponent>(camera_entity_, vx::engine::SpringArmCameraComponent{
+        vx::engine::SpringArmCameraComponent cam_arm{
             .enabled = true,
             .target_entity = hero_entity_,
             .target_name = "Hero",
-            .target_offset = {0.0f, 1.45f, 0.0f},
-            .shoulder_offset = {0.42f, 0.12f, 0.0f},
             .yaw_deg = 0.0f,
-            .pitch_deg = -15.0f,
-            .arm_length = 4.4f,
             .probe_radius = 0.25f,
             .accept_input = !options_.autoplay,
-        });
+        };
+        vx::engine::apply_wow_camera_preset(cam_arm);
+        scene().world().emplace<vx::engine::SpringArmCameraComponent>(camera_entity_, std::move(cam_arm));
 
         scene().update_transforms();
         vx::engine::sync_bone_sockets(scene());
@@ -369,8 +364,14 @@ protected:
                                      anim->blending ? "是" : "否"));
         }
         if (cc) {
-            ui_ctx.label(std::format("速度: {:.2f} m/s | 接地: {}",
-                                     cc->horizontal_speed, cc->grounded ? "是" : "否"));
+            ui_ctx.label(std::format("速度: {:.2f} m/s | 接地: {} | {}",
+                                     cc->horizontal_speed,
+                                     cc->grounded ? "是" : "否",
+                                     cc->walk_toggle ? "步行" : "奔跑"));
+            ui_ctx.label(std::format("跳高: {:.2f}m (理论{:.2f}) | 腾空: {:.3f}s (理论{:.3f})",
+                                     cc->last_jump_peak_height, cc->theoretical_jump_height(),
+                                     cc->last_air_duration, cc->theoretical_air_time()),
+                         {0.58f, 0.80f, 0.96f, 1.0f});
         }
         if (arm) {
             ui_ctx.label(std::format("弹簧臂: {:.2f}/{:.2f} m | {}",
@@ -380,7 +381,9 @@ protected:
                                             : vx::math::Color{0.68f, 0.88f, 0.72f, 1.0f});
         }
         ui_ctx.toggle_switch("显示调试线框 [F3]", show_debug_gizmos_);
-        ui_ctx.label("操作: WASD 移动 | Shift 奔跑 | Space 跳跃 | F 攻击 | 右键视角 | 滚轮缩放",
+        ui_ctx.label("WoW操控: W/S 前后 | A/D 转向 | Q/E 平移 | Alt/Z 走跑 | R/中键 自动跑",
+                     {0.68f, 0.74f, 0.82f, 1.0f});
+        ui_ctx.label("鼠标: 左键环绕 | 右键转向 | 双键前进 | 滚轮缩放 | Space 跳跃 | F 攻击",
                      {0.68f, 0.74f, 0.82f, 1.0f});
         ui_ctx.end_window();
     }

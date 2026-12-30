@@ -158,13 +158,43 @@ void Application::register_builtin_systems() {
                              [this](ecs::SystemContext& ctx) {
                                  const f32 dt = static_cast<f32>(ctx.dt);
                                  const bool allow_input = window_ != nullptr && !(ui_ && ui_->wants_text_input());
+                                 const bool allow_mouse = allow_input &&
+                                                          (gameplay_mouse_allowed_override_ || !(ui_ && ui_->wants_capture_mouse()));
                                  ctx.world.view<TransformComponent, CharacterControllerComponent>().each(
-                                     [this, &ctx, dt, allow_input](ecs::Entity e, TransformComponent& tf, CharacterControllerComponent& cc) {
+                                     [this, &ctx, dt, allow_input, allow_mouse](ecs::Entity e, TransformComponent& tf, CharacterControllerComponent& cc) {
                                          if (!cc.enabled) return;
                                          if (cc.accept_input && allow_input) {
                                              const auto& input = window_->input();
-                                             cc.move_input = actions_.axis_2d(input, "MoveX", "MoveY");
-                                             cc.sprint_requested = actions_.is_action_down(input, "Sprint");
+                                             if (cc.control_mode == CharacterControlMode::WowMmo) {
+                                                 const bool lmb = allow_mouse && input.is_mouse_down(platform::MouseButton::Left);
+                                                 const bool rmb = allow_mouse && input.is_mouse_down(platform::MouseButton::Right);
+                                                 f32 fwd = actions_.axis_value(input, "MoveY");
+                                                 if (lmb && rmb) {
+                                                     fwd = 1.0f;
+                                                 }
+                                                 if (fwd < -0.1f) {
+                                                     cc.auto_run = false;
+                                                 }
+                                                 const f32 ad = actions_.axis_value(input, "MoveX");
+                                                 const f32 qe = (input.is_key_down(platform::KeyCode::E) ? 1.0f : 0.0f) -
+                                                                (input.is_key_down(platform::KeyCode::Q) ? 1.0f : 0.0f);
+                                                 cc.move_input = {0.0f, fwd};
+                                                 if (rmb) {
+                                                     cc.mouse_steer_active = true;
+                                                     cc.turn_input = 0.0f;
+                                                     cc.strafe_input = std::clamp(ad + qe, -1.0f, 1.0f);
+                                                 } else {
+                                                     cc.mouse_steer_active = false;
+                                                     cc.turn_input = -ad;
+                                                     cc.strafe_input = qe;
+                                                 }
+                                             } else {
+                                                 cc.move_input = actions_.axis_2d(input, "MoveX", "MoveY");
+                                                 cc.turn_input = 0.0f;
+                                                 cc.strafe_input = 0.0f;
+                                                 cc.mouse_steer_active = false;
+                                                 cc.sprint_requested = actions_.is_action_down(input, "Sprint");
+                                             }
                                          }
                                          auto* anim = ctx.world.try_get<AnimatorComponent>(e);
                                          step_character_controller(tf, cc, anim, *physics_, dt, e);
@@ -186,11 +216,14 @@ void Application::register_builtin_systems() {
                              if (!physics_) return;
                              const f32 dt = static_cast<f32>(ctx.dt);
                              const bool allow_text = window_ != nullptr && !(ui_ && ui_->wants_text_input());
-                             const bool allow_mouse = allow_text && !(ui_ && ui_->wants_capture_mouse());
+                             const bool allow_mouse = allow_text &&
+                                                      (gameplay_mouse_allowed_override_ || !(ui_ && ui_->wants_capture_mouse()));
                              ctx.world.view<TransformComponent, SpringArmCameraComponent>().each(
                                  [this, dt, allow_text, allow_mouse](
                                      ecs::Entity e, TransformComponent& tf, SpringArmCameraComponent& arm) {
                                      if (!arm.enabled) return;
+                                     arm.steer_dragging = false;
+                                     arm.orbit_dragging = false;
                                      if (arm.accept_input && allow_text) {
                                          const auto& input = window_->input();
                                          const f32 look_x = actions_.axis_value(input, "LookX");
@@ -201,7 +234,18 @@ void Application::register_builtin_systems() {
                                                  look_y * arm.gamepad_look_speed_deg * dt);
                                          }
                                          if (allow_mouse) {
-                                             if (input.is_mouse_down(platform::MouseButton::Right)) {
+                                             const bool lmb = input.is_mouse_down(platform::MouseButton::Left);
+                                             const bool rmb = input.is_mouse_down(platform::MouseButton::Right);
+                                             if (arm.wow_camera_mode) {
+                                                 arm.steer_dragging = rmb;
+                                                 arm.orbit_dragging = lmb && !rmb;
+                                                 if (lmb || rmb) {
+                                                     const auto md = input.mouse_delta();
+                                                     arm.add_look_delta(
+                                                         -md.x * arm.mouse_sensitivity,
+                                                         -md.y * arm.mouse_sensitivity);
+                                                 }
+                                             } else if (rmb) {
                                                  const auto md = input.mouse_delta();
                                                  arm.add_look_delta(
                                                      -md.x * arm.mouse_sensitivity,
@@ -576,17 +620,26 @@ Status Application::step_frame() {
                        ? timer_.advance(time::Duration::from_nanoseconds(headless_step_ns))
                        : timer_.tick();
 
-    // 逐帧捕获跳跃/攻击瞬时边沿，避免高刷帧漏键或多固定步重复触发
+    // 逐帧捕获跳跃/攻击/步行切换/自动奔跑瞬时边沿，避免高刷帧漏键或多固定步重复触发
     if (!simulation_paused_ && window_ != nullptr && !(ui_ && ui_->wants_text_input())) {
         const auto& input = window_->input();
+        const bool allow_mouse = gameplay_mouse_allowed_override_ || !(ui_ && ui_->wants_capture_mouse());
         const bool jump_pressed = actions_.is_action_pressed(input, "Jump");
         const bool attack_pressed = actions_.is_action_pressed(input, "Attack");
-        if (jump_pressed || attack_pressed) {
+        const bool walk_toggle_pressed =
+            input.is_key_pressed(platform::KeyCode::LeftAlt) ||
+            input.is_key_pressed(platform::KeyCode::Z);
+        const bool auto_run_pressed =
+            input.is_key_pressed(platform::KeyCode::R) ||
+            (allow_mouse && input.is_mouse_pressed(platform::MouseButton::Middle));
+        if (jump_pressed || attack_pressed || walk_toggle_pressed || auto_run_pressed) {
             scene_.world().view<CharacterControllerComponent>().each(
-                [jump_pressed, attack_pressed](CharacterControllerComponent& cc) {
+                [jump_pressed, attack_pressed, walk_toggle_pressed, auto_run_pressed](CharacterControllerComponent& cc) {
                     if (!cc.enabled || !cc.accept_input) return;
                     if (jump_pressed) cc.jump_requested = true;
                     if (attack_pressed) cc.attack_requested = true;
+                    if (walk_toggle_pressed) cc.walk_toggle = !cc.walk_toggle;
+                    if (auto_run_pressed) cc.auto_run = !cc.auto_run;
                 });
         }
     }

@@ -1,13 +1,16 @@
 // ============================================================================
 // 模块分区：vx.engine:character（第三人称角色控制器、弹簧臂相机与人形骨骼资产）
-// 功能：提供与物理世界、动画状态机解耦的第三人称胶囊体角色控制器（含土狼时间、
-//       跳跃缓冲、相机相对移动、平滑转向与速度驱动融合）、带多射线探针防穿墙的
-//       弹簧臂过肩相机、13 骨骼程序化人形演示资产，以及面向 glTF 骨骼模型的
-//       动作剪辑与挂点骨骼名称智能适配工具。
+// 功能：提供与物理世界、动画状态机解耦的第三人称胶囊体角色控制器（默认采用
+//       魔兽世界 WoW 经典操作与跳跃物理：跑速 7.0 / 走速 2.5 / 倒退 4.5 m/s、
+//       跳高 1.64 m / 腾空 0.825 s、起跳惯性锁定、A/D 转向与 Q/E 平移、
+//       鼠标左键环绕 / 右键转向 / 双键前进 / 自动奔跑；同时支持 ActionOrbit 模式），
+//       带多射线探针防穿墙与移动自动回正的弹簧臂相机、13 骨骼程序化人形演示资产，
+//       以及面向 glTF 骨骼模型的动作剪辑、朝向偏航偏移与挂点骨骼适配工具。
 // 核心接口：
-//   LocomotionClipBindings
-//   CharacterControllerComponent
+//   CharacterControlMode, LocomotionClipBindings
+//   CharacterControllerComponent（theoretical_jump_height/theoretical_air_time）
 //   SpringArmCameraComponent（add_look_delta/add_zoom_delta/yaw_rad/forward）
+//   apply_wow_character_preset(), apply_action_character_preset(), apply_wow_camera_preset()
 //   make_demo_skinned_humanoid()
 //   resolve_locomotion_clips(), resolve_socket_bone_name()
 //   configure_locomotion_state_machine(), apply_character_locomotion()
@@ -36,21 +39,32 @@ import :animation;
 
 export namespace vx::engine {
 
+// 第三人称角色控制模式
+enum class CharacterControlMode : u8 {
+    WowMmo = 0,      // 默认：魔兽世界经典操作与跳跃物理模式
+    ActionOrbit = 1, // 自由动作 / 相机相对移动模式
+};
+
 // 角色移动与动作动画剪辑索引映射
 struct LocomotionClipBindings {
     usize idle_clip{0};
     usize walk_clip{0};
     usize run_clip{0};
+    usize backward_clip{0};
     usize jump_clip{0};
     usize attack_clip{0};
     bool has_walk{false};
     bool has_run{false};
+    bool has_backward{false};
     bool has_jump{false};
     bool has_attack{false};
 };
 
-// 第三人称胶囊体角色控制器组件
+// 第三人称胶囊体角色控制器组件（默认采用魔兽世界权威移动与跳跃参数）
 struct CharacterControllerComponent {
+    // 控制模式
+    CharacterControlMode control_mode{CharacterControlMode::WowMmo};
+
     // 配置参数
     bool enabled{true};
     bool accept_input{true};
@@ -58,18 +72,25 @@ struct CharacterControllerComponent {
     f32 capsule_half_height{0.55f};
     u32 collision_layer_mask{0xFFFFFFFFu};
     f32 max_slope_cos{0.65f};
-    f32 walk_speed{2.6f};
-    f32 run_speed{5.8f};
-    f32 acceleration{22.0f};
-    f32 deceleration{26.0f};
-    f32 air_control{0.35f};
-    f32 jump_speed{6.2f};
-    f32 coyote_time_sec{0.12f};
-    f32 jump_buffer_sec{0.12f};
+    f32 walk_speed{2.5f};
+    f32 run_speed{7.0f};
+    f32 backward_speed{4.5f};
+    f32 strafe_speed{7.0f};
+    f32 acceleration{65.0f};
+    f32 deceleration{75.0f};
+    f32 air_control{0.0f};
+    f32 jump_speed{7.9555f};
+    f32 gravity_scale{1.9665f}; // 19.2914 m/s^2 / 9.81 m/s^2 -> 跳高 1.64 m, 腾空 0.825 s
+    f32 coyote_time_sec{0.08f};
+    f32 jump_buffer_sec{0.10f};
     f32 turn_speed_rad{11.0f};
+    f32 key_turn_speed_deg{180.0f};
     f32 model_yaw_offset_deg{0.0f};
     f32 walk_threshold{0.20f};
-    f32 run_threshold{3.6f};
+    f32 run_threshold{4.8f};
+    bool default_run{true};
+    bool walk_toggle{false};
+    bool lock_air_momentum{true};
     bool drive_animator{true};
     bool camera_relative_movement{true};
 
@@ -77,16 +98,23 @@ struct CharacterControllerComponent {
     std::string idle_clip_name{};
     std::string walk_clip_name{};
     std::string run_clip_name{};
+    std::string backward_clip_name{};
     std::string jump_clip_name{};
     std::string attack_clip_name{};
 
     // 输入与运行态
     math::Vec2 move_input{0.0f, 0.0f};
+    f32 turn_input{0.0f};   // +1 左转，-1 右转
+    f32 strafe_input{0.0f}; // -1 左平移，+1 右平移
+    bool mouse_steer_active{false};
+    bool auto_run{false};
+    bool moving_backward{false};
     bool sprint_requested{false};
     bool jump_requested{false};
     bool attack_requested{false};
     f32 reference_yaw_rad{0.0f};
     math::Vec3 velocity{math::Vec3::zero()};
+    math::Vec2 air_launch_velocity{0.0f, 0.0f};
     f32 horizontal_speed{0.0f};
     f32 facing_yaw_rad{0.0f};
     bool grounded{false};
@@ -94,47 +122,72 @@ struct CharacterControllerComponent {
     f32 coyote_timer{0.0f};
     f32 jump_buffer_timer{0.0f};
     f32 air_time{0.0f};
+    f32 jump_start_y{0.0f};
+    f32 last_jump_peak_height{0.0f};
+    f32 last_air_duration{0.0f};
     u32 collision_count{0};
 
     // 脚底原点到胶囊体中心的垂直偏移量
     f32 capsule_center_offset_y() const noexcept {
         return capsule_radius + capsule_half_height;
     }
+
+    // 理论跳跃最大高度（米）
+    f32 theoretical_jump_height(f32 world_gravity = 9.81f) const noexcept {
+        const f32 g = std::max(0.01f, std::abs(world_gravity) * std::max(0.01f, gravity_scale));
+        return (jump_speed * jump_speed) / (2.0f * g);
+    }
+
+    // 理论平地腾空总时间（秒）
+    f32 theoretical_air_time(f32 world_gravity = 9.81f) const noexcept {
+        const f32 g = std::max(0.01f, std::abs(world_gravity) * std::max(0.01f, gravity_scale));
+        return (2.0f * std::max(0.0f, jump_speed)) / g;
+    }
 };
 
-// 第三人称弹簧臂防穿墙相机组件
+// 第三人称弹簧臂防穿墙相机组件（默认采用魔兽世界经典视角行为）
 struct SpringArmCameraComponent {
     // 配置参数
     bool enabled{true};
+    bool wow_camera_mode{true};
+    bool auto_follow_behind{true};
+    f32 auto_follow_speed{6.5f};
+    f32 zoom_smooth_speed{14.0f};
     ecs::Entity target_entity{ecs::Entity::invalid()};
     std::string target_name{};
-    math::Vec3 target_offset{0.0f, 1.45f, 0.0f};
+    math::Vec3 target_offset{0.0f, 1.50f, 0.0f};
     math::Vec3 shoulder_offset{0.0f, 0.0f, 0.0f};
     f32 yaw_deg{0.0f};
-    f32 pitch_deg{-16.0f};
-    f32 min_pitch_deg{-70.0f};
-    f32 max_pitch_deg{45.0f};
-    f32 arm_length{4.2f};
-    f32 min_arm_length{1.2f};
-    f32 max_arm_length{12.0f};
+    f32 pitch_deg{-18.0f};
+    f32 min_pitch_deg{-82.0f};
+    f32 max_pitch_deg{70.0f};
+    f32 arm_length{6.8f};
+    f32 min_arm_length{0.6f};
+    f32 max_arm_length{24.0f};
     f32 probe_radius{0.25f};
     u32 collision_layer_mask{0xFFFFFFFFu};
-    f32 follow_stiffness{14.0f};
-    f32 retract_speed{28.0f};
-    f32 recover_speed{7.5f};
+    f32 follow_stiffness{24.0f};
+    f32 retract_speed{36.0f};
+    f32 recover_speed{8.5f};
     f32 mouse_sensitivity{0.18f};
     f32 gamepad_look_speed_deg{120.0f};
-    f32 zoom_sensitivity{0.55f};
+    f32 zoom_sensitivity{1.15f};
     bool accept_input{true};
     bool sync_target_reference_yaw{true};
     bool preview_in_editor{true};
 
     // 运行态
-    f32 current_arm_length{4.2f};
+    bool orbit_dragging{false};
+    bool steer_dragging{false};
+    bool user_orbit_offset_active{false};
+    f32 smoothed_target_arm_length{6.8f};
+    f32 prev_target_facing_yaw{0.0f};
+    bool has_prev_target_facing{false};
+    f32 current_arm_length{6.8f};
     math::Vec3 smoothed_pivot{math::Vec3::zero()};
     bool initialized{false};
     bool collision_hit{false};
-    f32 hit_distance{4.2f};
+    f32 hit_distance{6.8f};
 
     void add_look_delta(f32 delta_yaw_deg, f32 delta_pitch_deg) noexcept {
         yaw_deg += delta_yaw_deg;
@@ -164,6 +217,15 @@ struct SpringArmCameraComponent {
             math::Vec3::forward());
     }
 };
+
+// 应用魔兽世界经典角色移动与跳跃物理预设
+void apply_wow_character_preset(CharacterControllerComponent& cc) noexcept;
+
+// 应用自由动作 / 相机相对移动预设
+void apply_action_character_preset(CharacterControllerComponent& cc) noexcept;
+
+// 应用魔兽世界经典弹簧臂相机预设
+void apply_wow_camera_preset(SpringArmCameraComponent& arm) noexcept;
 
 // 生成 13 骨骼程序化人形演示角色（含 Stand/Walk/Run/Jump/Attack 5 个动作与事件）
 SkeletonAsset make_demo_skinned_humanoid();

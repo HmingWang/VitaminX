@@ -877,13 +877,37 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
     ui.label(std::format("接地: {} | 水平速度: {:.2f} m/s | 滞空: {:.2f}s | 碰撞: {}",
                          cc->grounded ? "是" : "否", cc->horizontal_speed, cc->air_time, cc->collision_count),
              {0.62f, 0.84f, 0.72f, 1.0f});
+    ui.label(std::format("跳跃理论: {:.2f} m / {:.3f} s | 上次实测: {:.2f} m / {:.3f} s",
+                         cc->theoretical_jump_height(), cc->theoretical_air_time(),
+                         cc->last_jump_peak_height, cc->last_air_duration),
+             {0.58f, 0.80f, 0.96f, 1.0f});
+
+    // 控制模式切换与预设应用
+    const bool is_wow = (cc->control_mode == CharacterControlMode::WowMmo);
+    if (is_wow) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+    if (ui.button("魔兽世界模式 (WoW)")) {
+        apply_wow_character_preset(*cc);
+    }
+    if (is_wow) ui.pop_button_colors();
+    ui.same_line();
+    if (!is_wow) ui.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
+    if (ui.button("自由动作模式")) {
+        apply_action_character_preset(*cc);
+    }
+    if (!is_wow) ui.pop_button_colors();
 
     ui.checkbox("启用控制器", cc->enabled);
     ui.same_line();
     ui.checkbox("接收输入", cc->accept_input);
-    ui.checkbox("相机相对移动", cc->camera_relative_movement);
+    ui.checkbox("默认奔跑", cc->default_run);
+    ui.same_line();
+    ui.checkbox("步行开关", cc->walk_toggle);
+    ui.checkbox("起跳惯性锁定", cc->lock_air_momentum);
     ui.same_line();
     ui.checkbox("驱动动画", cc->drive_animator);
+    if (!is_wow) {
+        ui.checkbox("相机相对移动", cc->camera_relative_movement);
+    }
 
     auto* anim = world.try_get<AnimatorComponent>(selected_entity);
     auto sync_char_rot = [&]() {
@@ -906,13 +930,17 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
     if (ui.collapsing_header("移动手感参数", false)) {
         ui.slider_float("步行速度", cc->walk_speed, 0.0f, 20.0f);
         ui.slider_float("奔跑速度", cc->run_speed, 0.0f, 25.0f);
-        ui.slider_float("加速度", cc->acceleration, 1.0f, 60.0f);
-        ui.slider_float("减速度", cc->deceleration, 1.0f, 60.0f);
+        ui.slider_float("倒退速度", cc->backward_speed, 0.0f, 15.0f);
+        ui.slider_float("平移速度", cc->strafe_speed, 0.0f, 25.0f);
+        ui.slider_float("加速度", cc->acceleration, 1.0f, 120.0f);
+        ui.slider_float("减速度", cc->deceleration, 1.0f, 120.0f);
         ui.slider_float("空中控制率", cc->air_control, 0.0f, 1.0f);
         ui.slider_float("跳跃初速", cc->jump_speed, 0.0f, 20.0f);
+        ui.slider_float("重力倍率", cc->gravity_scale, 0.2f, 4.0f);
         ui.slider_float("土狼时间 (s)", cc->coyote_time_sec, 0.0f, 0.4f);
         ui.slider_float("跳跃缓冲 (s)", cc->jump_buffer_sec, 0.0f, 0.4f);
-        ui.slider_float("转向速度 (rad/s)", cc->turn_speed_rad, 0.5f, 30.0f);
+        ui.slider_float("键盘转向速度 (°/s)", cc->key_turn_speed_deg, 30.0f, 360.0f);
+        ui.slider_float("动作转向速度 (rad/s)", cc->turn_speed_rad, 0.5f, 30.0f);
     }
 
     if (ui.collapsing_header("胶囊体与地形", false)) {
@@ -940,6 +968,7 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
             draw_locomotion_clip_slot(ui, "待机 (Idle)", cc->idle_clip_name, clip_name_at(auto_binds.idle_clip), *anim->asset, s_loco_filter, need_rebuild);
             draw_locomotion_clip_slot(ui, "步行 (Walk)", cc->walk_clip_name, clip_name_at(auto_binds.walk_clip), *anim->asset, s_loco_filter, need_rebuild);
             draw_locomotion_clip_slot(ui, "奔跑 (Run)", cc->run_clip_name, clip_name_at(auto_binds.run_clip), *anim->asset, s_loco_filter, need_rebuild);
+            draw_locomotion_clip_slot(ui, "倒退 (WalkBack)", cc->backward_clip_name, clip_name_at(auto_binds.backward_clip), *anim->asset, s_loco_filter, need_rebuild);
             draw_locomotion_clip_slot(ui, "跳跃 (Jump)", cc->jump_clip_name, clip_name_at(auto_binds.jump_clip), *anim->asset, s_loco_filter, need_rebuild);
             draw_locomotion_clip_slot(ui, "攻击 (Attack)", cc->attack_clip_name, clip_name_at(auto_binds.attack_clip), *anim->asset, s_loco_filter, need_rebuild);
 
@@ -947,6 +976,7 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
                 cc->idle_clip_name.clear();
                 cc->walk_clip_name.clear();
                 cc->run_clip_name.clear();
+                cc->backward_clip_name.clear();
                 cc->jump_clip_name.clear();
                 cc->attack_clip_name.clear();
                 need_rebuild = true;
@@ -1026,6 +1056,9 @@ void draw_spring_arm_camera_panel(ui::UiContext& ui, Scene& scene, ecs::Entity s
     changed |= ui.checkbox("启用弹簧臂", arm->enabled);
     ui.same_line();
     changed |= ui.checkbox("编辑态实时预览", arm->preview_in_editor);
+    ui.checkbox("魔兽世界相机模式", arm->wow_camera_mode);
+    ui.same_line();
+    ui.checkbox("移动时自动回正", arm->auto_follow_behind);
 
     // 目标实体下拉选择（角色控制器置顶）
     ecs::Entity target_e = resolve_spring_arm_target(world, *arm);
@@ -1074,6 +1107,11 @@ void draw_spring_arm_camera_panel(ui::UiContext& ui, Scene& scene, ecs::Entity s
 
     // 常用机位预设
     ui.label("视角预设:", {0.68f, 0.78f, 0.90f, 1.0f});
+    if (ui.button("魔兽世界经典")) {
+        apply_wow_camera_preset(*arm);
+        changed = true;
+    }
+    ui.same_line();
     if (ui.button("标准背后")) {
         arm->target_offset = {0.0f, 1.45f, 0.0f};
         arm->shoulder_offset = {0.0f, 0.0f, 0.0f};
@@ -1115,6 +1153,8 @@ void draw_spring_arm_camera_panel(ui::UiContext& ui, Scene& scene, ecs::Entity s
         ui.slider_float("跟随刚度", arm->follow_stiffness, 1.0f, 40.0f);
         ui.slider_float("回缩速度", arm->retract_speed, 1.0f, 60.0f);
         ui.slider_float("恢复速度", arm->recover_speed, 1.0f, 30.0f);
+        ui.slider_float("自动回正速度", arm->auto_follow_speed, 0.5f, 20.0f);
+        ui.slider_float("缩放平滑速度", arm->zoom_smooth_speed, 2.0f, 30.0f);
         ui.slider_float("鼠标灵敏度", arm->mouse_sensitivity, 0.02f, 1.0f);
         ui.slider_float("手柄转速 (°/s)", arm->gamepad_look_speed_deg, 20.0f, 300.0f);
         ui.slider_float("滚轮缩放灵敏度", arm->zoom_sensitivity, 0.1f, 2.5f);

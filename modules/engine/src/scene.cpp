@@ -362,23 +362,33 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             cc_obj.set("capsule_radius", static_cast<f64>(cc->capsule_radius));
             cc_obj.set("capsule_half_height", static_cast<f64>(cc->capsule_half_height));
             cc_obj.set("max_slope_cos", static_cast<f64>(cc->max_slope_cos));
+            cc_obj.set("control_mode",
+                       cc->control_mode == CharacterControlMode::WowMmo ? "wow_mmo" : "action_orbit");
             cc_obj.set("walk_speed", static_cast<f64>(cc->walk_speed));
             cc_obj.set("run_speed", static_cast<f64>(cc->run_speed));
+            cc_obj.set("backward_speed", static_cast<f64>(cc->backward_speed));
+            cc_obj.set("strafe_speed", static_cast<f64>(cc->strafe_speed));
             cc_obj.set("acceleration", static_cast<f64>(cc->acceleration));
             cc_obj.set("deceleration", static_cast<f64>(cc->deceleration));
             cc_obj.set("air_control", static_cast<f64>(cc->air_control));
             cc_obj.set("jump_speed", static_cast<f64>(cc->jump_speed));
+            cc_obj.set("gravity_scale", static_cast<f64>(cc->gravity_scale));
             cc_obj.set("coyote_time_sec", static_cast<f64>(cc->coyote_time_sec));
             cc_obj.set("jump_buffer_sec", static_cast<f64>(cc->jump_buffer_sec));
             cc_obj.set("turn_speed_rad", static_cast<f64>(cc->turn_speed_rad));
+            cc_obj.set("key_turn_speed_deg", static_cast<f64>(cc->key_turn_speed_deg));
             cc_obj.set("model_yaw_offset_deg", static_cast<f64>(cc->model_yaw_offset_deg));
             cc_obj.set("walk_threshold", static_cast<f64>(cc->walk_threshold));
             cc_obj.set("run_threshold", static_cast<f64>(cc->run_threshold));
+            cc_obj.set("default_run", cc->default_run);
+            cc_obj.set("walk_toggle", cc->walk_toggle);
+            cc_obj.set("lock_air_momentum", cc->lock_air_momentum);
             cc_obj.set("drive_animator", cc->drive_animator);
             cc_obj.set("camera_relative_movement", cc->camera_relative_movement);
             cc_obj.set("idle_clip_name", cc->idle_clip_name);
             cc_obj.set("walk_clip_name", cc->walk_clip_name);
             cc_obj.set("run_clip_name", cc->run_clip_name);
+            cc_obj.set("backward_clip_name", cc->backward_clip_name);
             cc_obj.set("jump_clip_name", cc->jump_clip_name);
             cc_obj.set("attack_clip_name", cc->attack_clip_name);
             item.set("character_controller", std::move(cc_obj));
@@ -387,6 +397,10 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
         if (const auto* arm = world.try_get<SpringArmCameraComponent>(e)) {
             io::JsonValue arm_obj = io::JsonValue::object();
             arm_obj.set("enabled", arm->enabled);
+            arm_obj.set("wow_camera_mode", arm->wow_camera_mode);
+            arm_obj.set("auto_follow_behind", arm->auto_follow_behind);
+            arm_obj.set("auto_follow_speed", static_cast<f64>(arm->auto_follow_speed));
+            arm_obj.set("zoom_smooth_speed", static_cast<f64>(arm->zoom_smooth_speed));
             arm_obj.set("target_name", arm->target_name);
             arm_obj.set("target_offset", vec3_to_json(arm->target_offset));
             arm_obj.set("shoulder_offset", vec3_to_json(arm->shoulder_offset));
@@ -827,6 +841,12 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     if (auto b = jv->as_bool()) dst = *b;
                 }
             };
+            if (const auto* cm = cc_val->find("control_mode")) {
+                if (auto s = cm->as_string()) {
+                    if (*s == "action_orbit") cc.control_mode = CharacterControlMode::ActionOrbit;
+                    else cc.control_mode = CharacterControlMode::WowMmo;
+                }
+            }
             load_bool("enabled", cc.enabled);
             load_bool("accept_input", cc.accept_input);
             load_f32("capsule_radius", cc.capsule_radius);
@@ -834,16 +854,23 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_f32("max_slope_cos", cc.max_slope_cos);
             load_f32("walk_speed", cc.walk_speed);
             load_f32("run_speed", cc.run_speed);
+            load_f32("backward_speed", cc.backward_speed);
+            load_f32("strafe_speed", cc.strafe_speed);
             load_f32("acceleration", cc.acceleration);
             load_f32("deceleration", cc.deceleration);
             load_f32("air_control", cc.air_control);
             load_f32("jump_speed", cc.jump_speed);
+            load_f32("gravity_scale", cc.gravity_scale);
             load_f32("coyote_time_sec", cc.coyote_time_sec);
             load_f32("jump_buffer_sec", cc.jump_buffer_sec);
             load_f32("turn_speed_rad", cc.turn_speed_rad);
+            load_f32("key_turn_speed_deg", cc.key_turn_speed_deg);
             load_f32("model_yaw_offset_deg", cc.model_yaw_offset_deg);
             load_f32("walk_threshold", cc.walk_threshold);
             load_f32("run_threshold", cc.run_threshold);
+            load_bool("default_run", cc.default_run);
+            load_bool("walk_toggle", cc.walk_toggle);
+            load_bool("lock_air_momentum", cc.lock_air_momentum);
             load_bool("drive_animator", cc.drive_animator);
             load_bool("camera_relative_movement", cc.camera_relative_movement);
             auto load_str = [&](std::string_view key, std::string& dst) {
@@ -854,6 +881,7 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_str("idle_clip_name", cc.idle_clip_name);
             load_str("walk_clip_name", cc.walk_clip_name);
             load_str("run_clip_name", cc.run_clip_name);
+            load_str("backward_clip_name", cc.backward_clip_name);
             load_str("jump_clip_name", cc.jump_clip_name);
             load_str("attack_clip_name", cc.attack_clip_name);
             if (cc.drive_animator) {
@@ -878,6 +906,10 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                 }
             };
             load_bool("enabled", arm.enabled);
+            load_bool("wow_camera_mode", arm.wow_camera_mode);
+            load_bool("auto_follow_behind", arm.auto_follow_behind);
+            load_f32("auto_follow_speed", arm.auto_follow_speed);
+            load_f32("zoom_smooth_speed", arm.zoom_smooth_speed);
             if (const auto* tn = arm_val->find("target_name")) {
                 if (auto s = tn->as_string()) arm.target_name = std::string{*s};
             }
@@ -905,6 +937,8 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_bool("sync_target_reference_yaw", arm.sync_target_reference_yaw);
             load_bool("preview_in_editor", arm.preview_in_editor);
             arm.current_arm_length = arm.arm_length;
+            arm.smoothed_target_arm_length = arm.arm_length;
+            arm.hit_distance = arm.arm_length;
             world.emplace<SpringArmCameraComponent>(e, std::move(arm));
         }
 

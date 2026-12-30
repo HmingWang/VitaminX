@@ -203,6 +203,25 @@ protected:
             renderer().clear_camera_override();
         }
 
+        // PIE 运行态允许在视口内按住左/右键操控 WoW 弹簧臂相机与角色转向
+        if (auto* win = window(); win && editor_state_ == EditorState::Play) {
+            const auto& input = win->input();
+            const bool lmb_down = input.is_mouse_down(vx::platform::MouseButton::Left);
+            const bool rmb_down = input.is_mouse_down(vx::platform::MouseButton::Right);
+            const bool any_pressed = input.is_mouse_pressed(vx::platform::MouseButton::Left) ||
+                                     input.is_mouse_pressed(vx::platform::MouseButton::Right);
+            if (viewport_hovered_ && any_pressed) {
+                pie_mouse_dragging_ = true;
+            }
+            if (!lmb_down && !rmb_down) {
+                pie_mouse_dragging_ = false;
+            }
+            set_gameplay_mouse_allowed(viewport_hovered_ || pie_mouse_dragging_);
+        } else {
+            pie_mouse_dragging_ = false;
+            set_gameplay_mouse_allowed(false);
+        }
+
         // 输入处理：仅在 editing text 时拦截键盘快捷键，避免 Docking WantCaptureKeyboard 误吞
         if (auto* win = window(); win && editor_state_ == EditorState::Edit) {
             const auto& input = win->input();
@@ -698,19 +717,22 @@ private:
                 .color = {0.36f, 0.78f, 1.0f, 1.0f}, .intensity = 7.5f, .range = 18.0f, .enabled = true,
             });
         const auto cam_e = scene().spawn("弹簧臂主相机 (SpringArm Camera)")
-                               .with_position({0.0f, 2.8f, 6.0f})
+                               .with_position({0.0f, 3.6f, 8.0f})
                                .with_camera({.fov_y_deg = 58.0f, .near_plane = 0.1f, .far_plane = 200.0f, .primary = true})
                                .entity();
-        scene().world().emplace<vx::engine::SpringArmCameraComponent>(cam_e, vx::engine::SpringArmCameraComponent{
+        vx::engine::SpringArmCameraComponent demo_arm{
             .target_entity = hero_e,
             .target_name = "第三人称主角 (Hero)",
-            .target_offset = {0.0f, 1.45f, 0.0f},
-            .shoulder_offset = {0.42f, 0.12f, 0.0f},
             .yaw_deg = 0.0f,
-            .pitch_deg = -15.0f,
-            .arm_length = 4.4f,
             .probe_radius = 0.25f,
-        });
+            .preview_in_editor = true,
+        };
+        vx::engine::apply_wow_camera_preset(demo_arm);
+        (void)vx::engine::preview_spring_arm_camera(
+            scene().world(),
+            scene().world().get<vx::engine::TransformComponent>(cam_e),
+            demo_arm);
+        scene().world().emplace<vx::engine::SpringArmCameraComponent>(cam_e, std::move(demo_arm));
 
         scene().update_transforms();
         vx::engine::sync_bone_sockets(scene());
@@ -793,14 +815,11 @@ private:
         vx::engine::SpringArmCameraComponent arm{
             .target_entity = target,
             .target_name = entity_label_name(target),
-            .target_offset = {0.0f, 1.45f, 0.0f},
-            .shoulder_offset = {0.42f, 0.12f, 0.0f},
             .yaw_deg = 0.0f,
-            .pitch_deg = -15.0f,
-            .arm_length = 4.4f,
             .probe_radius = 0.25f,
             .preview_in_editor = true,
         };
+        vx::engine::apply_wow_camera_preset(arm);
         auto& cam_tf = scene().world().get<vx::engine::TransformComponent>(cam_e);
         (void)vx::engine::preview_spring_arm_camera(scene().world(), cam_tf, arm);
         scene().world().emplace<vx::engine::SpringArmCameraComponent>(cam_e, std::move(arm));
@@ -864,14 +883,11 @@ private:
             vx::engine::SpringArmCameraComponent arm{
                 .target_entity = e,
                 .target_name = hero_name,
-                .target_offset = {0.0f, 1.45f, 0.0f},
-                .shoulder_offset = {0.42f, 0.12f, 0.0f},
                 .yaw_deg = 0.0f,
-                .pitch_deg = -15.0f,
-                .arm_length = 4.4f,
                 .probe_radius = 0.25f,
                 .preview_in_editor = true,
             };
+            vx::engine::apply_wow_camera_preset(arm);
             auto& cam_tf = world.get<vx::engine::TransformComponent>(arm_cam);
             (void)vx::engine::preview_spring_arm_camera(world, cam_tf, arm);
             arm_fwd = arm.forward();
@@ -2265,6 +2281,7 @@ private:
     bool viewport_hovered_{false};
     bool rmb_navigating_{false};
     bool mmb_panning_{false};
+    bool pie_mouse_dragging_{false};
 
     std::array<vx::f32, 60> fps_history_{};
     vx::usize fps_cursor_{0};

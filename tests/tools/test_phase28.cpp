@@ -91,6 +91,9 @@ const test::TestRegistrar kPhase28CharController{"phase28", "phase28_character_c
     TransformComponent tf{};
     tf.set_position({0.0f, 0.05f, 0.0f});
     CharacterControllerComponent cc{};
+    cc.control_mode = CharacterControlMode::ActionOrbit;
+    cc.gravity_scale = 1.0f;
+    cc.air_control = 0.35f;
     cc.walk_speed = 2.6f;
     cc.run_speed = 5.8f;
     cc.jump_speed = 6.2f;
@@ -553,6 +556,9 @@ const test::TestRegistrar kPhase28YawEstimation{"phase28", "phase28_model_yaw_of
     TransformComponent tf{};
     tf.set_position({0.0f, 0.05f, 0.0f});
     CharacterControllerComponent cc{};
+    cc.control_mode = CharacterControlMode::ActionOrbit;
+    cc.gravity_scale = 1.0f;
+    cc.air_control = 0.35f;
     cc.model_yaw_offset_deg = -90.0f;
     cc.facing_yaw_rad = math::kPi;
     cc.reference_yaw_rad = 0.0f;
@@ -581,6 +587,161 @@ const test::TestRegistrar kPhase28YawEstimation{"phase28", "phase28_model_yaw_of
     fwd = tf.local.rotation.rotate({1.0f, 0.0f, 0.0f});
     test::expect_near(fwd.x, 1.0, 1e-3);
     test::expect_near(fwd.z, 0.0, 1e-3);
+}};
+
+const test::TestRegistrar kPhase28WowMmo{"phase28", "phase28_wow_mmo_controller_and_camera", [] {
+    constexpr f32 kDt = 1.0f / 60.0f;
+    physics::PhysicsWorld phys;
+    phys.create_body({
+        .type = physics::BodyType::Static,
+        .shape = physics::ColliderShape::make_box({40.0f, 0.5f, 40.0f}),
+        .position = {0.0f, -0.5f, 0.0f},
+    });
+
+    Scene scene;
+    const auto hero = scene.spawn("WowHero").with_position({0.0f, 0.0f, 0.0f}).entity();
+    auto& tf = scene.world().get<TransformComponent>(hero);
+    AnimatorComponent anim{};
+    anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+    CharacterControllerComponent cc{};
+    test::expect_eq(cc.control_mode, CharacterControlMode::WowMmo);
+    cc.facing_yaw_rad = math::kPi; // 面朝 -Z
+    apply_character_locomotion(anim, cc);
+    scene.world().emplace<AnimatorComponent>(hero, std::move(anim));
+    scene.world().emplace<CharacterControllerComponent>(hero, cc);
+
+    auto& hero_cc = scene.world().get<CharacterControllerComponent>(hero);
+    auto& hero_anim = scene.world().get<AnimatorComponent>(hero);
+
+    // 1. 先落稳接地
+    for (int i = 0; i < 10; ++i) {
+        step_character_controller(tf, hero_cc, &hero_anim, phys, kDt, hero);
+        advance_animator(hero_anim, kDt);
+    }
+    test::expect_true(hero_cc.grounded);
+
+    // 2. 验证奔跑速度 7.0 m/s、起跳高度 ~1.64 m、腾空时间 ~0.825 s、水平跳距 ~5.78 m
+    hero_cc.move_input = {0.0f, 1.0f};
+    for (int i = 0; i < 15; ++i) {
+        step_character_controller(tf, hero_cc, &hero_anim, phys, kDt, hero);
+        advance_animator(hero_anim, kDt);
+    }
+    test::expect_near(hero_cc.horizontal_speed, 7.0, 0.05);
+    test::expect_eq(hero_anim.state_machine.current_state_name(), std::string_view{"Run"});
+
+    const f32 jump_start_z = tf.local.position.z;
+    hero_cc.jump_requested = true;
+    step_character_controller(tf, hero_cc, &hero_anim, phys, kDt, hero);
+    advance_animator(hero_anim, kDt);
+    test::expect_false(hero_cc.grounded);
+
+    // 空中松开移动键并向左 A/D 转向，验证惯性锁定（朝向改变但水平速度保持）
+    hero_cc.move_input = {0.0f, 0.0f};
+    hero_cc.turn_input = 1.0f;
+    const f32 launch_yaw = hero_cc.facing_yaw_rad;
+    for (int i = 0; i < 100 && !hero_cc.grounded; ++i) {
+        step_character_controller(tf, hero_cc, &hero_anim, phys, kDt, hero);
+        advance_animator(hero_anim, kDt);
+    }
+    test::expect_true(hero_cc.grounded);
+    test::expect_true(hero_cc.facing_yaw_rad != launch_yaw);
+    test::expect_true(hero_cc.last_jump_peak_height >= 1.60f && hero_cc.last_jump_peak_height <= 1.68f,
+                      std::format("WoW 跳高超出范围: {:.4f} m", hero_cc.last_jump_peak_height));
+    test::expect_true(hero_cc.last_air_duration >= 0.80f && hero_cc.last_air_duration <= 0.86f,
+                      std::format("WoW 腾空时间超出范围: {:.4f} s", hero_cc.last_air_duration));
+    const f32 jump_dist = std::abs(tf.local.position.z - jump_start_z);
+    test::expect_true(jump_dist >= 5.50f && jump_dist <= 6.05f,
+                      std::format("WoW 奔跑跳距超出范围: {:.4f} m", jump_dist));
+
+    // 3. 验证步行切换 2.5 m/s、倒退 4.5 m/s（不转身且进入 WalkBack）
+    hero_cc.turn_input = 0.0f;
+    hero_cc.facing_yaw_rad = math::kPi;
+    hero_cc.walk_toggle = true;
+    hero_cc.move_input = {0.0f, 1.0f};
+    for (int i = 0; i < 15; ++i) {
+        step_character_controller(tf, hero_cc, &hero_anim, phys, kDt, hero);
+        advance_animator(hero_anim, kDt);
+    }
+    test::expect_near(hero_cc.horizontal_speed, 2.5, 0.05);
+    test::expect_eq(hero_anim.state_machine.current_state_name(), std::string_view{"Walk"});
+
+    hero_cc.walk_toggle = false;
+    hero_cc.move_input = {0.0f, -1.0f};
+    const f32 back_yaw_before = hero_cc.facing_yaw_rad;
+    for (int i = 0; i < 20; ++i) {
+        step_character_controller(tf, hero_cc, &hero_anim, phys, kDt, hero);
+        advance_animator(hero_anim, kDt);
+    }
+    test::expect_near(hero_cc.horizontal_speed, 4.5, 0.05);
+    test::expect_near(hero_cc.facing_yaw_rad, back_yaw_before, 1e-4);
+    test::expect_true(hero_cc.moving_backward);
+    test::expect_eq(hero_anim.state_machine.current_state_name(), std::string_view{"WalkBack"});
+
+    // 4. 验证 A/D 180°/s 原地转向与弹簧臂联动（左键环绕 / 自动回正 / 右键转向）
+    const auto cam = scene.spawn("WowCam").with_camera({.primary = true}).entity();
+    auto& cam_tf = scene.world().get<TransformComponent>(cam);
+    SpringArmCameraComponent arm{};
+    arm.target_entity = hero;
+    arm.target_name = "WowHero";
+    arm.yaw_deg = 0.0f;
+    scene.update_transforms();
+    step_spring_arm_camera(scene.world(), phys, cam, cam_tf, arm, kDt);
+
+    hero_cc.move_input = {0.0f, 0.0f};
+    hero_cc.turn_input = -1.0f; // 向右转 0.5s -> 90°
+    for (int i = 0; i < 30; ++i) {
+        step_character_controller(tf, hero_cc, &hero_anim, phys, kDt, hero);
+        scene.update_transforms();
+        step_spring_arm_camera(scene.world(), phys, cam, cam_tf, arm, kDt);
+    }
+    test::expect_near(math::to_degrees(hero_cc.facing_yaw_rad), 90.0, 2.0);
+    test::expect_near(arm.yaw_deg, -90.0, 2.0);
+
+    // 左键环绕不转角色
+    hero_cc.turn_input = 0.0f;
+    arm.orbit_dragging = true;
+    arm.add_look_delta(60.0f, 0.0f);
+    const f32 yaw_before_orbit = hero_cc.facing_yaw_rad;
+    step_spring_arm_camera(scene.world(), phys, cam, cam_tf, arm, kDt);
+    test::expect_near(hero_cc.facing_yaw_rad, yaw_before_orbit, 1e-4);
+    test::expect_true(arm.user_orbit_offset_active);
+
+    // 松开左键并移动 -> 相机平滑自动回正至角色正后方 (-90°)
+    arm.orbit_dragging = false;
+    hero_cc.horizontal_speed = 7.0f;
+    for (int i = 0; i < 60; ++i) {
+        step_spring_arm_camera(scene.world(), phys, cam, cam_tf, arm, kDt);
+    }
+    test::expect_near(arm.yaw_deg, -90.0, 2.0);
+
+    // 右键转向立即同步角色面向
+    arm.steer_dragging = true;
+    arm.yaw_deg = 0.0f;
+    step_spring_arm_camera(scene.world(), phys, cam, cam_tf, arm, kDt);
+    test::expect_near(std::abs(hero_cc.facing_yaw_rad), math::kPi, 1e-3);
+
+    // 5. 验证 WoW 新增字段 JSON 往返序列化
+    scene.world().emplace<SpringArmCameraComponent>(cam, arm);
+    const std::string json_text = io::dump_json(scene.to_json(), 2);
+    auto parsed = io::parse_json(json_text);
+    test::require_true(parsed.has_value());
+    Scene dst;
+    test::expect_ok(dst.from_json(*parsed));
+    const auto dst_h = dst.find_by_name("WowHero");
+    const auto dst_c = dst.find_by_name("WowCam");
+    test::require_true(dst_h.is_valid() && dst_c.is_valid());
+    const auto& dst_cc = dst.world().get<CharacterControllerComponent>(dst_h);
+    test::expect_eq(dst_cc.control_mode, CharacterControlMode::WowMmo);
+    test::expect_near(dst_cc.run_speed, 7.0, 1e-4);
+    test::expect_near(dst_cc.backward_speed, 4.5, 1e-4);
+    test::expect_near(dst_cc.gravity_scale, 1.9665, 1e-4);
+    test::expect_near(dst_cc.key_turn_speed_deg, 180.0, 1e-4);
+    test::expect_true(dst_cc.lock_air_momentum);
+    const auto& dst_arm = dst.world().get<SpringArmCameraComponent>(dst_c);
+    test::expect_true(dst_arm.wow_camera_mode);
+    test::expect_true(dst_arm.auto_follow_behind);
+    test::expect_near(dst_arm.auto_follow_speed, 6.5, 1e-4);
+    test::expect_near(dst_arm.zoom_smooth_speed, 14.0, 1e-4);
 }};
 
 } // namespace

@@ -307,17 +307,21 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
     f32 dt,
     u32 solid_layer_mask,
     f32 max_slope_cos,
-    ecs::Entity ignore_entity) const {
+    ecs::Entity ignore_entity,
+    f32 gravity_scale) const {
     CharacterMoveResult out{};
     out.position = position;
+    const f32 safe_dt = std::max(dt, 0.0f);
+    const f32 ay = config_.gravity.y * gravity_scale;
+    const f32 next_vy = velocity.y + ay * safe_dt;
+    const f32 avg_vy = 0.5f * (velocity.y + next_vy);
     out.velocity = {
         desired_horizontal_vel.x,
-        velocity.y + config_.gravity.y * dt,
+        next_vy,
         desired_horizontal_vel.z,
     };
 
-    const f32 safe_dt = std::max(dt, 0.0f);
-    out.position += out.velocity * safe_dt;
+    out.position += math::Vec3{desired_horizontal_vel.x, avg_vy, desired_horizontal_vel.z} * safe_dt;
 
     const ColliderShape cap = ColliderShape::make_capsule(radius, half_height);
     for (u32 iter = 0; iter < 4u; ++iter) {

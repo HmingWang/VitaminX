@@ -134,7 +134,8 @@ public:
         f32 dt,
         u32 solid_layer_mask = 0xFFFFFFFFu,
         f32 max_slope_cos = 0.65f,
-        ecs::Entity ignore_entity = ecs::Entity::invalid()) const;
+        ecs::Entity ignore_entity = ecs::Entity::invalid(),
+        f32 gravity_scale = 1.0f) const;
 
     usize body_count() const noexcept { return bodies_.size(); }
     void clear() noexcept;
