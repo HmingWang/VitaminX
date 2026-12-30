@@ -16,6 +16,81 @@ namespace {
 using namespace vx;
 using namespace vx::engine;
 
+const test::TestRegistrar kSwimFloorStability{
+    "phase30", "swim_dive_on_slope_no_sideways_drift", [] {
+        physics::PhysicsWorld physics;
+        auto bvh = std::make_shared<physics::TriangleMeshBvh>();
+        const std::vector<math::Vec3> vertices{{-10, -5, -10}, {-10, -5, 10}, {10, 5, -10}, {10, 5, 10}};
+        const std::vector<u32> indices{0, 1, 2, 2, 1, 3};
+        bvh->build(vertices, indices);
+        (void)physics.add_static_mesh(bvh);
+        CharacterWaterSample water{.in_water = true, .water_surface_y = 5.0f};
+        TransformComponent tf{};
+        tf.set_position({0, 1, 0});
+        CharacterControllerComponent cc{};
+        cc.vertical_input = -1.0f;
+        for (int i = 0; i < 180; ++i) {
+            step_character_controller(tf, cc, nullptr, physics, 1.0f / 60.0f, {}, &water);
+        }
+        test::expect_true(cc.movement_mode == MovementMode::Swimming && cc.collision_count > 0);
+        test::expect_near(tf.local.position.y, cc.capsule_radius * (std::sqrt(1.25f) - 1.0f), 0.002f);
+        cc.vertical_input = 0.0f;
+        for (int i = 0; i < 120; ++i) {
+            step_character_controller(tf, cc, nullptr, physics, 1.0f / 60.0f, {}, &water);
+        }
+        test::expect_near(tf.local.position.x, 0.0f, 0.0001f);
+        test::expect_near(tf.local.position.z, 0.0f, 0.0001f);
+        test::expect_near(cc.horizontal_speed, 0.0f, 0.0001f);
+    }};
+
+const test::TestRegistrar kSwimAnimation{
+    "phase30", "swim_clip_binding_and_transitions", [] {
+        auto asset = std::make_shared<SkeletonAsset>(make_demo_combat_humanoid());
+        const auto base = resolve_locomotion_clips(*asset);
+        test::expect_eq(asset->clips[base.swim_idle_clip].name, std::string{"SwimIdle"});
+        test::expect_eq(asset->clips[base.swim_clip].name, std::string{"Swim"});
+        test::expect_eq(base.swim_left_clip, base.swim_clip);
+        asset->clips[base.swim_clip].name = "Swim (ID 42 variation 0)";
+        for (const auto name : {"SwimBackwards (ID 45 variation 0)", "SwimLeft", "SwimRight", "自定义划水"}) {
+            asset->clips.push_back(AnimationClip{.name = name, .duration = 1.0f});
+        }
+        CharacterControllerComponent cc{};
+        cc.swim_right_clip_name = "自定义划水";
+        const auto binds = resolve_locomotion_clips(*asset, cc);
+        test::expect_eq(binds.swim_clip, base.swim_clip);
+        test::expect_eq(binds.swim_back_clip, usize{12});
+        test::expect_eq(binds.swim_right_clip, usize{15});
+        AnimatorComponent anim{};
+        anim.asset = asset;
+        TransformComponent tf{};
+        tf.set_position({0, -1.2f, 0});
+        physics::PhysicsWorld physics;
+        CharacterWaterSample water{.in_water = true};
+        const auto step = [&](std::string_view expected) {
+            step_character_controller(tf, cc, &anim, physics, 1.0f / 60.0f, {}, &water);
+            advance_animator(anim, 1.0f / 60.0f);
+            test::expect_eq(anim.state_machine.current_state_name(), expected);
+        };
+        step("SwimIdle");
+        cc.move_input.y = 1.0f;
+        step("Swim");
+        cc.move_input.y = -1.0f;
+        step("SwimBack");
+        cc.move_input.y = 0;
+        cc.strafe_input = -1;
+        step("SwimLeft");
+        cc.strafe_input = 1;
+        step("SwimRight");
+        cc.strafe_input = 0;
+        step("SwimIdle");
+        tf.set_position({0, -0.7f, 0});
+        step("Idle");
+        tf.set_position({0, -1.2f, 0});
+        step("SwimIdle");
+        cc.jump_requested = true;
+        step("Jump");
+    }};
+
 const test::TestRegistrar kPhase30FlightResponse{
     "phase30", "phase30_flight_height_interpolation", [] {
         physics::PhysicsWorld physics;
@@ -183,6 +258,22 @@ const test::TestRegistrar kPhase30SwimDiveFlyAndZoneBlend{
         auto* cc = scene.world().try_get<CharacterControllerComponent>(h.hero);
         test::expect_true(tf != nullptr && cc != nullptr);
 
+        // 波幅与波速仅影响渲染。入水后松键应消除原来的水平惯性。
+        auto* ocean = scene.world().try_get<WaterVolumeComponent>(h.ocean);
+        test::expect_true(ocean != nullptr);
+        if (!ocean) return;
+        tf->set_position({54.0f, -1.2f, 18.0f});
+        cc->velocity = {2, -1, 3};
+        for (int i = 0; i < 180; ++i) {
+            ocean->wave_amplitude = 0.6f + 0.5f * std::sin(static_cast<f32>(i));
+            ocean->wave_speed = 2.5f;
+            const auto ws = mgr.query_water_at(scene, tf->local.position);
+            step_character_controller(*tf, *cc, nullptr, physics, 1.0f / 60.0f, h.hero, &ws);
+        }
+        test::expect_near(tf->local.position.x, 54.0f, 0.0001f);
+        test::expect_near(tf->local.position.z, 18.0f, 0.0001f);
+        test::expect_true(cc->movement_mode == MovementMode::Swimming);
+
         // 1. 进入无尽之海深水区 => 自动切换 Swimming，水下消耗氧气
         tf->set_position({54.0f, -4.0f, 18.0f});
         const auto water = mgr.query_water_at(scene, tf->local.position);
@@ -233,6 +324,10 @@ const test::TestRegistrar kPhase30SwimDiveFlyAndZoneBlend{
 const test::TestRegistrar kPhase30JsonAndLuaApis{
     "phase30", "phase30_json_roundtrip_and_lua_apis", [] {
         Scene src;
+        const auto swimmer = src.spawn("Swimmer").entity();
+        src.world().emplace<CharacterControllerComponent>(swimmer, CharacterControllerComponent{
+            .swim_idle_clip_name = "踩水", .swim_clip_name = "前游", .swim_back_clip_name = "后游",
+            .swim_left_clip_name = "左游", .swim_right_clip_name = "右游"});
         auto e = src.spawn("OceanZone").with_position({10.0f, 0.0f, 20.0f}).entity();
         src.world().emplace<WaterVolumeComponent>(e, WaterVolumeComponent{
             .is_ocean = true,
@@ -253,6 +348,10 @@ const test::TestRegistrar kPhase30JsonAndLuaApis{
         Scene dst;
         test::expect_true(dst.from_json(json).has_value());
         const auto de = dst.find_by_name("OceanZone");
+        const auto* restored = dst.world().try_get<CharacterControllerComponent>(dst.find_by_name("Swimmer"));
+        test::expect_true(restored && restored->swim_idle_clip_name == "踩水" && restored->swim_clip_name == "前游" &&
+                          restored->swim_back_clip_name == "后游" && restored->swim_left_clip_name == "左游" &&
+                          restored->swim_right_clip_name == "右游");
         test::expect_true(de.is_valid());
         const auto* wv = dst.world().try_get<WaterVolumeComponent>(de);
         const auto* zv = dst.world().try_get<ZoneVolumeComponent>(de);

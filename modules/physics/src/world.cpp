@@ -715,11 +715,27 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_free_3d(
     f32 half_height,
     f32 dt,
     u32 solid_layer_mask,
-    ecs::Entity ignore_entity) const {
+    ecs::Entity ignore_entity,
+    std::optional<f32> swim_floor_cos) const {
     CharacterMoveResult out{};
     const f32 safe_dt = std::max(dt, 0.0f);
     out.position = position + desired_velocity * safe_dt;
     out.velocity = desired_velocity;
+
+    // 游泳时沿竖直方向脱离可站立的海床，避免下潜产生沿坡向外的水平推力。
+    // 陡壁、天花板和飞行仍按接触法线滑动。
+    const auto resolve_contact = [&](math::Vec3 n, f32 penetration) {
+        const bool floor = swim_floor_cos && n.y >= std::max(*swim_floor_cos, 0.1f);
+        const auto correction = floor ? math::Vec3::up() / n.y : n;
+        out.position += correction * penetration;
+        const f32 vn = math::dot(out.velocity, n);
+        if (vn < 0.0f) out.velocity -= correction * vn;
+        if (n.y >= swim_floor_cos.value_or(0.65f)) {
+            out.grounded = true;
+            out.ground_normal = n;
+        }
+        ++out.collision_count;
+    };
 
     const ColliderShape cap = ColliderShape::make_capsule(radius, half_height);
     std::vector<u32> tri_indices;
@@ -735,18 +751,8 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_free_3d(
                 return;
             }
             if (const auto m = collide_shapes(cap, out.position, b.shape, b.position)) {
-                const math::Vec3 surf_n = -m->normal;
-                out.position += surf_n * m->penetration;
-                ++out.collision_count;
+                resolve_contact(-m->normal, m->penetration);
                 any_hit = true;
-                const f32 vn = math::dot(out.velocity, surf_n);
-                if (vn < 0.0f) {
-                    out.velocity -= surf_n * vn;
-                }
-                if (surf_n.y >= 0.65f) {
-                    out.grounded = true;
-                    out.ground_normal = surf_n;
-                }
             }
         });
 
@@ -781,18 +787,8 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_free_3d(
                     }
                 }
                 if (best_hit.has_value()) {
-                    const math::Vec3 surf_n = best_hit->normal;
-                    out.position += surf_n * best_hit->penetration;
-                    ++out.collision_count;
+                    resolve_contact(best_hit->normal, best_hit->penetration);
                     any_hit = true;
-                    const f32 vn = math::dot(out.velocity, surf_n);
-                    if (vn < 0.0f) {
-                        out.velocity -= surf_n * vn;
-                    }
-                    if (surf_n.y >= 0.65f) {
-                        out.grounded = true;
-                        out.ground_normal = surf_n;
-                    }
                 }
             });
         }

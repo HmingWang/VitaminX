@@ -423,6 +423,11 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             cc_obj.set("walk_clip_name", cc->walk_clip_name);
             cc_obj.set("run_clip_name", cc->run_clip_name);
             cc_obj.set("backward_clip_name", cc->backward_clip_name);
+            cc_obj.set("swim_idle_clip_name", cc->swim_idle_clip_name);
+            cc_obj.set("swim_clip_name", cc->swim_clip_name);
+            cc_obj.set("swim_back_clip_name", cc->swim_back_clip_name);
+            cc_obj.set("swim_left_clip_name", cc->swim_left_clip_name);
+            cc_obj.set("swim_right_clip_name", cc->swim_right_clip_name);
             cc_obj.set("jump_clip_name", cc->jump_clip_name);
             cc_obj.set("jump_start_clip_name", cc->jump_start_clip_name);
             cc_obj.set("jump_end_clip_name", cc->jump_end_clip_name);
@@ -1038,6 +1043,11 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_str("walk_clip_name", cc.walk_clip_name);
             load_str("run_clip_name", cc.run_clip_name);
             load_str("backward_clip_name", cc.backward_clip_name);
+            load_str("swim_idle_clip_name", cc.swim_idle_clip_name);
+            load_str("swim_clip_name", cc.swim_clip_name);
+            load_str("swim_back_clip_name", cc.swim_back_clip_name);
+            load_str("swim_left_clip_name", cc.swim_left_clip_name);
+            load_str("swim_right_clip_name", cc.swim_right_clip_name);
             load_str("jump_clip_name", cc.jump_clip_name);
             load_str("jump_start_clip_name", cc.jump_start_clip_name);
             load_str("jump_end_clip_name", cc.jump_end_clip_name);

@@ -147,7 +147,8 @@ public:
         f32 half_height,
         f32 dt,
         u32 solid_layer_mask = 0xFFFFFFFFu,
-        ecs::Entity ignore_entity = ecs::Entity::invalid()) const;
+        ecs::Entity ignore_entity = ecs::Entity::invalid(),
+        std::optional<f32> swim_floor_cos = std::nullopt) const;
 
     // 静态三角网格 BVH 碰撞体管理（地形块、建筑、洞穴、浮空岛）
     MeshColliderHandle add_static_mesh(

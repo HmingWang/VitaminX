@@ -21,7 +21,7 @@ const test::TestRegistrar kPhase29ThreeStageJumpAndCombatFsm{
     "phase29", "phase29_three_stage_jump_and_combat_fsm", [] {
         auto asset = std::make_shared<SkeletonAsset>(make_demo_combat_humanoid({0.8f, 0.25f, 0.2f, 1.0f}));
         test::expect_eq(asset->skeleton.joints.size(), usize{13});
-        test::expect_eq(asset->clips.size(), usize{10});
+        test::expect_eq(asset->clips.size(), usize{12});
 
         const auto binds = resolve_locomotion_clips(*asset);
         test::expect_true(binds.has_jump && binds.jump_clip == usize{3});
@@ -380,7 +380,7 @@ const test::TestRegistrar kPhase29HudJsonAndScriptApi{
         test::expect_eq(dst_cc.jump_end_clip_name, std::string{"JumpEnd"});
         test::expect_eq(dst_cc.death_clip_name, std::string{"Death"});
         const auto& dst_anim = dst.world().get<AnimatorComponent>(dst_hero);
-        test::expect_true(dst_anim.asset != nullptr && dst_anim.asset->clips.size() == usize{10});
+        test::expect_true(dst_anim.asset != nullptr && dst_anim.asset->clips.size() == usize{12});
         const auto& dst_cb = dst.world().get<CombatantComponent>(dst_hero);
         test::expect_eq(dst_cb.skills.size(), usize{4});
         test::expect_eq(dst_cb.target_name, std::string{"Orc"});

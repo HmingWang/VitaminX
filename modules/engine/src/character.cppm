@@ -66,6 +66,11 @@ struct LocomotionClipBindings {
     usize walk_clip{0};
     usize run_clip{0};
     usize backward_clip{0};
+    usize swim_idle_clip{0};
+    usize swim_clip{0};
+    usize swim_back_clip{0};
+    usize swim_left_clip{0};
+    usize swim_right_clip{0};
     usize jump_clip{0};
     usize jump_start_clip{0};
     usize jump_end_clip{0};
@@ -124,6 +129,11 @@ struct CharacterControllerComponent {
     std::string walk_clip_name{};
     std::string run_clip_name{};
     std::string backward_clip_name{};
+    std::string swim_idle_clip_name{};
+    std::string swim_clip_name{};
+    std::string swim_back_clip_name{};
+    std::string swim_left_clip_name{};
+    std::string swim_right_clip_name{};
     std::string jump_clip_name{};
     std::string jump_start_clip_name{};
     std::string jump_end_clip_name{};
@@ -296,10 +306,10 @@ void apply_action_character_preset(CharacterControllerComponent& cc) noexcept;
 // 应用魔兽世界经典弹簧臂相机预设
 void apply_wow_camera_preset(SpringArmCameraComponent& arm) noexcept;
 
-// 生成 13 骨骼程序化人形演示角色（含 Stand/Walk/Run/Jump/Attack 5 个动作与事件）
+// 生成 13 骨骼程序化人形演示角色（含站立、行走、跑动、跳跃、攻击、踩水和游泳动作）
 SkeletonAsset make_demo_skinned_humanoid();
 
-// 生成 13 骨骼战斗人形演示角色（含完整 10 个动作：三段跳与施法/受击/死亡，可自定义铠甲主色）
+// 生成 13 骨骼战斗人形演示角色（含 12 个动作，支持三段跳、战斗和游泳，可自定义铠甲主色）
 SkeletonAsset make_demo_combat_humanoid(math::Color armor_color = {0.22f, 0.62f, 0.90f, 1.0f});
 
 // 按名称规则自动匹配骨骼资产中的 Idle/Walk/Run/Jump/Attack 动作剪辑

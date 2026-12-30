@@ -316,7 +316,7 @@ std::optional<usize> find_clip_by_priority(
 
 } // namespace
 
-SkeletonAsset make_demo_skinned_humanoid() {
+static SkeletonAsset make_base_humanoid() {
     SkeletonAsset asset{};
 
     // 13 根骨骼标准人形层级（脚底 y=0，头顶 y≈1.82）
@@ -476,8 +476,41 @@ SkeletonAsset make_demo_skinned_humanoid() {
     return asset;
 }
 
+// 只改变髋部与四肢姿态，不移动根骨，水平位移由角色控制器负责。
+static void append_swim_clips(SkeletonAsset& asset) {
+    for (bool moving : {false, true}) {
+        const f32 t = moving ? 1.1f : 1.8f;
+        AnimationClip clip{.name = moving ? "Swim" : "SwimIdle", .duration = t};
+        const f32 lean = moving ? 68.0f : 14.0f;
+        const f32 hip = moving ? 0.85f : 0.57f;
+        clip.channels.push_back(make_pos_channel(1, {0, t * 0.5f, t},
+            {{0, hip, 0}, {0, hip + 0.04f, 0}, {0, hip, 0}}));
+        clip.channels.push_back(make_rot_channel(1, {0, t}, {{lean, 0, 0}, {lean, 0, 0}}));
+        clip.channels.push_back(make_rot_channel(4, {0, t},
+            {{-lean * 0.7f, 0, 0}, {-lean * 0.7f, 0, 0}}));
+        for (u32 i = 0; i < 2; ++i) {
+            const f32 side = i == 0 ? -1.0f : 1.0f;
+            const f32 reach = moving ? -148.0f : -42.0f;
+            const f32 kick = side * (moving ? 19.0f : 12.0f);
+            clip.channels.push_back(make_rot_channel(5 + i * 3, {0, t * 0.5f, t},
+                {{reach, 0, side * 20}, {-12, 0, side * 76}, {reach, 0, side * 20}}));
+            clip.channels.push_back(make_rot_channel(6 + i * 3, {0, t * 0.5f, t},
+                {{-12, 0, 0}, {-62, 0, 0}, {-12, 0, 0}}));
+            clip.channels.push_back(make_rot_channel(11 + i, {0, t * 0.5f, t},
+                {{kick, 0, side * 7}, {-kick, 0, side * 7}, {kick, 0, side * 7}}));
+        }
+        asset.clips.push_back(std::move(clip));
+    }
+}
+
+SkeletonAsset make_demo_skinned_humanoid() {
+    auto asset = make_base_humanoid();
+    append_swim_clips(asset);
+    return asset;
+}
+
 SkeletonAsset make_demo_combat_humanoid(math::Color armor_color) {
-    SkeletonAsset asset = make_demo_skinned_humanoid();
+    SkeletonAsset asset = make_base_humanoid();
 
     // 覆盖胸甲与双臂上段颜色（默认蓝色为第 3/5/8 组包围盒，每组 24 个顶点）
     const auto recolor_range = [&](usize box_idx) {
@@ -588,7 +621,40 @@ SkeletonAsset make_demo_combat_humanoid(math::Color armor_color) {
         asset.clips.push_back(std::move(clip));
     }
 
+    append_swim_clips(asset);
     return asset;
+}
+
+static void resolve_swim_clips(LocomotionClipBindings& out, const SkeletonAsset& asset,
+                               const CharacterControllerComponent* cc) {
+    // 忽略导出器附加的编号、空格与下划线，避免把 SwimBackwards 当成 Swim。
+    std::vector<std::string> names;
+    for (const auto& clip : asset.clips) {
+        auto name = to_lower_ascii(clip.name);
+        if (const auto suffix = name.find('('); suffix != std::string::npos) name.resize(suffix);
+        std::erase_if(name, [](char ch) { return ch == ' ' || ch == '_' || ch == '-'; });
+        names.push_back(std::move(name));
+    }
+    const auto pick = [&](const std::string CharacterControllerComponent::* slot,
+                          std::initializer_list<std::string_view> aliases) -> std::optional<usize> {
+        if (cc) {
+            if (auto idx = find_clip_by_name(asset, cc->*slot)) return idx;
+        }
+        for (auto alias : aliases) {
+            for (usize i = 0; i < names.size(); ++i) {
+                if (names[i] == alias) return i;
+            }
+        }
+        return std::nullopt;
+    };
+    const auto idle = pick(&CharacterControllerComponent::swim_idle_clip_name, {"swimidle", "treadwater", "idleswim"});
+    const auto swim = pick(&CharacterControllerComponent::swim_clip_name, {"swim", "swimforward", "swimming", "swimrun"});
+    out.swim_clip = swim.value_or(idle.value_or(out.idle_clip));
+    out.swim_idle_clip = idle.value_or(out.swim_clip);
+    out.swim_back_clip = pick(&CharacterControllerComponent::swim_back_clip_name,
+        {"swimbackwards", "swimbackward", "swimback"}).value_or(out.swim_clip);
+    out.swim_left_clip = pick(&CharacterControllerComponent::swim_left_clip_name, {"swimleft"}).value_or(out.swim_clip);
+    out.swim_right_clip = pick(&CharacterControllerComponent::swim_right_clip_name, {"swimright"}).value_or(out.swim_clip);
 }
 
 LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noexcept {
@@ -717,6 +783,7 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
         out.death_clip = out.idle_clip;
     }
 
+    resolve_swim_clips(out, asset, nullptr);
     return out;
 }
 
@@ -770,6 +837,7 @@ LocomotionClipBindings resolve_locomotion_clips(
         out.death_clip = *idx;
         out.has_death = true;
     }
+    resolve_swim_clips(out, asset, &cc);
     return out;
 }
 
@@ -857,6 +925,12 @@ void configure_locomotion_state_machine(
     sm.add_state({"Hit", bindings.has_hit ? bindings.hit_clip : bindings.idle_clip, 1.0f, false});
     sm.add_state({"Death", bindings.has_death ? bindings.death_clip : bindings.idle_clip, 1.0f, false});
 
+    sm.add_state({"SwimIdle", bindings.swim_idle_clip, 1.0f, true});
+    sm.add_state({"Swim", bindings.swim_clip, 1.0f, true});
+    sm.add_state({"SwimBack", bindings.swim_back_clip, 1.0f, true});
+    sm.add_state({"SwimLeft", bindings.swim_left_clip, 1.0f, true});
+    sm.add_state({"SwimRight", bindings.swim_right_clip, 1.0f, true});
+
     // 显式存活状态集合，避免使用 "*" 通配符让 Death 状态被误触发切出
     const std::initializer_list<std::string_view> kAliveStates =
         bindings.has_jump_end
@@ -870,6 +944,20 @@ void configure_locomotion_state_machine(
     // 1. 最高优先级：死亡锁定与复活
     sm.add_transition({"*", "Death", "dead", true, false, 0.12f, TransitionCompare::BoolOrTrigger, 0.0f});
     sm.add_transition({"Death", "Idle", "dead", false, false, 0.18f, TransitionCompare::BoolOrTrigger, 0.0f});
+
+    // 水中状态优先于离地跳跃，离水时区分跃出和走上岸。
+    for (const std::string name : {"SwimIdle", "Swim", "SwimBack", "SwimLeft", "SwimRight"}) {
+        sm.add_transition({name, "Hit", "hit", true, true, 0.08f});
+        sm.add_transition({name, "Attack", "attack", true, true, 0.10f});
+        sm.add_transition({name, "Jump", "jump", true, true, 0.10f});
+        sm.add_transition({name, "Idle", "swimming", false, false, 0.16f});
+    }
+    for (const auto& state : sm.states) {
+        if (state.name == "Death" || state.name == "Attack" || state.name == "Hit" || state.name == "Cast") continue;
+        for (const std::string target : {"SwimIdle", "Swim", "SwimBack", "SwimLeft", "SwimRight"}) {
+            if (target != state.name) sm.add_transition({state.name, target, target, true, false, 0.16f});
+        }
+    }
 
     // 2. 战斗动作：受击、施法、普攻（仅允许存活状态进入）
     for (const auto st_name : kAliveStates) {
@@ -1279,6 +1367,19 @@ void apply_wow_camera_preset(SpringArmCameraComponent& arm) noexcept {
     arm.hit_distance = arm.arm_length;
 }
 
+static void sync_swim_pose(AnimationStateMachine& sm, const CharacterControllerComponent& cc) {
+    const bool swimming = cc.movement_mode == MovementMode::Swimming;
+    const bool moving = swimming && (cc.horizontal_speed >= cc.walk_threshold || std::abs(cc.velocity.y) >= 0.25f);
+    const bool lateral = moving && std::abs(cc.strafe_input) > std::max(0.1f, std::abs(cc.move_input.y));
+    sm.set_bool("swimming", swimming);
+    sm.set_bool("SwimIdle", swimming && !moving);
+    sm.set_bool("Swim", moving && !lateral && !cc.moving_backward);
+    sm.set_bool("SwimBack", moving && !lateral && cc.moving_backward);
+    sm.set_bool("SwimLeft", lateral && cc.strafe_input < 0.0f);
+    sm.set_bool("SwimRight", lateral && cc.strafe_input > 0.0f);
+    if (swimming) sm.triggers.erase("jump");
+}
+
 void step_character_controller(
     TransformComponent& tf,
     CharacterControllerComponent& cc,
@@ -1312,7 +1413,7 @@ void step_character_controller(
     const f32 submerge = in_water ? (water_y - tf.local.position.y) : -10000.0f;
     cc.current_water_surface_y = water_y;
 
-    if (in_water && submerge >= cc.swim_enter_depth && cc.swim_reenter_cooldown <= 0.0f) {
+    if (!is_dead && in_water && submerge >= cc.swim_enter_depth && cc.swim_reenter_cooldown <= 0.0f) {
         if (cc.movement_mode != MovementMode::Swimming) {
             cc.movement_mode = MovementMode::Swimming;
             cc.coyote_timer = 0.0f;
@@ -1447,7 +1548,7 @@ void step_character_controller(
             }
 
             // 开放水域柔和钳制上浮高度不超过水面（顺坡上岸时不受限制）
-            if (!climbing_shore_slope && tf.local.position.y >= surface_float_foot_y && desired_vel.y > 0.0f) {
+            if (!climbing_shore_slope && desired_vel.y > 0.0f) {
                 desired_vel.y = std::min(
                     desired_vel.y,
                     std::max(0.0f, (surface_float_foot_y - tf.local.position.y) / std::max(dt, 1e-4f)));
@@ -1460,7 +1561,8 @@ void step_character_controller(
                 cc.capsule_half_height,
                 dt,
                 cc.collision_layer_mask,
-                ignore_entity);
+                ignore_entity,
+                cc.max_slope_cos);
 
             const math::Vec3 new_foot_pos = move_res.position - center_offset;
             tf.set_position(new_foot_pos);
@@ -1486,6 +1588,7 @@ void step_character_controller(
             if (cc.drive_animator && anim != nullptr && anim->asset != nullptr) {
                 if (anim->state_machine.states.empty()) apply_character_locomotion(*anim, cc);
                 auto& sm = anim->state_machine;
+                sync_swim_pose(sm, cc);
                 sm.set_float("speed", cc.horizontal_speed);
                 sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold || std::abs(cc.velocity.y) >= 0.25f);
                 sm.set_bool("running", false);
@@ -1569,6 +1672,7 @@ void step_character_controller(
         if (cc.drive_animator && anim != nullptr && anim->asset != nullptr) {
             if (anim->state_machine.states.empty()) apply_character_locomotion(*anim, cc);
             auto& sm = anim->state_machine;
+            sync_swim_pose(sm, cc);
             sm.set_float("speed", cc.horizontal_speed);
             sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold);
             sm.set_bool("running", cc.horizontal_speed >= cc.run_threshold);
@@ -1767,6 +1871,7 @@ void step_character_controller(
             apply_character_locomotion(*anim, cc);
         }
         auto& sm = anim->state_machine;
+        sync_swim_pose(sm, cc);
         sm.set_float("speed", cc.horizontal_speed);
         sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold);
         sm.set_bool("running", cc.horizontal_speed >= cc.run_threshold);

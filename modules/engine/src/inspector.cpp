@@ -988,6 +988,13 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
             draw_locomotion_clip_slot(ui, "倒退 (WalkBack)", cc->backward_clip_name, clip_name_at(auto_binds.backward_clip), *anim->asset, s_loco_filter, need_rebuild);
             draw_locomotion_clip_slot(ui, "跳跃 (Jump)", cc->jump_clip_name, clip_name_at(auto_binds.jump_clip), *anim->asset, s_loco_filter, need_rebuild);
             draw_locomotion_clip_slot(ui, "攻击 (Attack)", cc->attack_clip_name, clip_name_at(auto_binds.attack_clip), *anim->asset, s_loco_filter, need_rebuild);
+            if (ui.collapsing_header("游泳动作映射", true)) {
+                draw_locomotion_clip_slot(ui, "原地踩水", cc->swim_idle_clip_name, clip_name_at(auto_binds.swim_idle_clip), *anim->asset, s_loco_filter, need_rebuild);
+                draw_locomotion_clip_slot(ui, "向前游泳", cc->swim_clip_name, clip_name_at(auto_binds.swim_clip), *anim->asset, s_loco_filter, need_rebuild);
+                draw_locomotion_clip_slot(ui, "向后游泳", cc->swim_back_clip_name, clip_name_at(auto_binds.swim_back_clip), *anim->asset, s_loco_filter, need_rebuild);
+                draw_locomotion_clip_slot(ui, "向左游泳", cc->swim_left_clip_name, clip_name_at(auto_binds.swim_left_clip), *anim->asset, s_loco_filter, need_rebuild);
+                draw_locomotion_clip_slot(ui, "向右游泳", cc->swim_right_clip_name, clip_name_at(auto_binds.swim_right_clip), *anim->asset, s_loco_filter, need_rebuild);
+            }
             if (ui.collapsing_header("三段跳与战斗动作映射", false)) {
                 draw_locomotion_clip_slot(ui, "起跳 (JumpStart)", cc->jump_start_clip_name,
                                           auto_binds.has_jump_start ? clip_name_at(auto_binds.jump_start_clip) : std::string_view{"(未匹配)"},
@@ -1011,6 +1018,11 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
                 cc->walk_clip_name.clear();
                 cc->run_clip_name.clear();
                 cc->backward_clip_name.clear();
+                cc->swim_idle_clip_name.clear();
+                cc->swim_clip_name.clear();
+                cc->swim_back_clip_name.clear();
+                cc->swim_left_clip_name.clear();
+                cc->swim_right_clip_name.clear();
                 cc->jump_clip_name.clear();
                 cc->jump_start_clip_name.clear();
                 cc->jump_end_clip_name.clear();

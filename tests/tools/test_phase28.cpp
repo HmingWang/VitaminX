@@ -19,7 +19,7 @@ using namespace vx::engine;
 const test::TestRegistrar kPhase28HumanoidAndFsm{"phase28", "phase28_humanoid_and_locomotion_fsm", [] {
     auto asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
     test::expect_eq(asset->skeleton.joints.size(), usize{13});
-    test::expect_eq(asset->clips.size(), usize{5});
+    test::expect_eq(asset->clips.size(), usize{7});
     test::expect_true(asset->bounds.is_valid());
     test::expect_near(asset->bounds.min.y, 0.0, 1e-3);
 
