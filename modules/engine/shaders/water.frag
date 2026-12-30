@@ -43,7 +43,7 @@ layout(push_constant) uniform WaterPC {
 
 layout(location = 0) in vec3 in_world_pos;
 layout(location = 1) in vec3 in_wave_normal;
-layout(location = 2) in vec4 in_water_data; // x=depth_norm, y=shore_mask, z=wet_edge, w=wave_crest
+layout(location = 2) in vec4 in_water_data; // x=signed_depth_m, y=depth_norm, z=shore_ref, w=wave_crest
 layout(location = 3) in vec2 in_uv;
 
 layout(location = 0) out vec4 out_frag_color;
@@ -129,18 +129,21 @@ vec3 aces_tonemap(vec3 x) {
 }
 
 void main() {
-    float depth_norm = clamp(in_water_data.x, 0.0, 1.0);
-    float shore_mask = clamp(in_water_data.y, 0.0, 1.0);
-    float wet_edge = clamp(in_water_data.z, 0.0, 1.0);
+    float signed_depth_m = in_water_data.x;
+    float depth_norm = clamp(in_water_data.y, 0.0, 1.0);
     float wave_crest = clamp(in_water_data.w, 0.0, 1.0);
 
-    // 干岸完全外侧直接裁剪，避免海水溢出陆地
-    if (wet_edge < 0.01 && depth_norm < 0.002) {
+    // 干岸外侧裁剪，且水线 0.0 ~ 0.65m 平滑羽化过渡
+    if (signed_depth_m < -0.10) {
+        discard;
+    }
+    float edge_feather = smoothstep(0.0, 0.65, signed_depth_m);
+    if (edge_feather < 0.002) {
         discard;
     }
 
     float t = pc.wave_params.x * max(pc.wave_params.z, 0.0);
-    float depth_m = depth_norm * 12.0;
+    float depth_m = max(signed_depth_m, depth_norm * 12.0);
 
     vec2 rg = ripple_gradient(in_world_pos.xz, t);
     vec3 geom_n = normalize(in_wave_normal);
@@ -152,81 +155,88 @@ void main() {
     vec3 L = normalize(u_scene.dir_light_dir_intensity.xyz);
     vec3 sun_color = u_scene.dir_light_color_ambient.rgb * u_scene.dir_light_dir_intensity.w;
 
-    // 1. 水下仰望（斯涅尔窗口 + 全内反射深海色）
-    if (!gl_FrontFacing || pc.optical_params.w > 0.5) {
+    // 基于相机相对局部波面高度做连续过渡，彻底消除 !gl_FrontFacing 与硬阈值切换闪烁
+    float cam_above = u_scene.camera_pos_light_count.y - in_world_pos.y;
+    float under_blend = smoothstep(0.22, -0.22, cam_above);
+
+    vec3 above_col = vec3(0.0);
+    float above_alpha = 0.0;
+    if (under_blend < 0.999) {
+        // 1. 俯视水面：指数水深吸收 + 浅滩焦散微光
+        float absorb = 1.0 - exp(-depth_m * 0.35);
+        vec3 water_col = mix(pc.shallow_color.rgb, pc.deep_color.rgb, absorb);
+
+        float caustic_fade = (1.0 - smoothstep(0.15, 0.65, depth_norm)) * smoothstep(0.08, 0.45, signed_depth_m);
+        if (caustic_fade > 0.001) {
+            float c1 = noise2(in_world_pos.xz * 1.45 + vec2(t * 0.55, -t * 0.35));
+            float c2 = noise2(in_world_pos.xz * 2.10 + vec2(-t * 0.42, t * 0.62));
+            float caustic = pow(clamp(1.0 - abs(c1 - c2) * 2.1, 0.0, 1.0), 4.0);
+            water_col += vec3(0.16, 0.58, 0.64) * caustic * caustic_fade * 0.45;
+        }
+
+        // 2. 物理 Schlick 菲涅尔反射 + 天空/太阳反射
+        float NdotV = clamp(dot(N, V), 0.0, 1.0);
+        float f0 = clamp(pc.optical_params.y, 0.02, 0.12);
+        float fresnel = f0 + (1.0 - f0) * pow(1.0 - NdotV, 5.0);
+        vec3 R = reflect(-V, N);
+        R.y = max(R.y, 0.02);
+        vec3 sky_refl = sample_sky_reflection(R, L);
+
+        // 3. 次表面散射（背光波峰透出祖母绿亮色）
+        float sss_view = pow(clamp(dot(V, -L + N * 0.45), 0.0, 1.0), 3.0);
+        vec3 sss = vec3(0.08, 0.58, 0.52) * sss_view * (0.28 + 0.72 * wave_crest) * max(u_scene.dir_light_dir_intensity.w * 0.38, 0.25);
+
+        // 4. 双瓣太阳高光（宽瓣柔光 + 锐利碎金波光，联动 HDR Bloom）
+        vec3 H = normalize(V + L);
+        float NdotH = max(dot(N, H), 0.0);
+        float spec_broad = pow(NdotH, 48.0) * 0.35;
+        float spec_sharp = pow(NdotH, 320.0) * 3.8;
+        vec3 specular = sun_color * (spec_broad + spec_sharp) * max(pc.optical_params.z, 0.0);
+
+        // 5. 基于有符号水深的柔和拍岸浪花 + 波峰白帽（贴岸处柔和淡出零锯齿）
+        float foam_noise = noise2(in_world_pos.xz * 2.2 + vec2(t * 0.25, -t * 0.18)) * 0.65 +
+                           noise2(in_world_pos.xz * 5.6 + vec2(-t * 0.45, t * 0.35)) * 0.35;
+        float shore_env = smoothstep(0.03, 0.20, signed_depth_m) * (1.0 - smoothstep(0.45, 1.65, signed_depth_m));
+        float surf_wave = sin(signed_depth_m * 7.2 - t * 2.4 + foam_noise * 2.4) * 0.5 + 0.5;
+        float shore_foam = smoothstep(0.38, 0.78, shore_env * (0.72 + 0.52 * surf_wave) + (foam_noise - 0.5) * 0.35 * shore_env);
+        shore_foam *= smoothstep(0.02, 0.14, signed_depth_m);
+        float crest_foam = smoothstep(0.58, 0.92, wave_crest + (foam_noise - 0.5) * 0.35) * 0.55;
+        float foam = clamp((shore_foam + crest_foam) * max(pc.optical_params.x, 0.0), 0.0, 1.0);
+        vec3 foam_col = mix(vec3(0.76, 0.86, 0.90), vec3(1.0, 0.99, 0.96), clamp(u_scene.dir_light_dir_intensity.w * 0.45, 0.2, 1.0));
+
+        above_col = mix(water_col, sky_refl, clamp(fresnel * 0.88, 0.0, 0.92)) + sss + specular;
+        above_col = mix(above_col, foam_col, foam * 0.86);
+
+        float shallow_alpha = min(pc.shallow_color.a, 0.22);
+        float base_alpha = mix(shallow_alpha, pc.deep_color.a, absorb);
+        above_alpha = clamp(max(base_alpha, max(fresnel * 0.86, foam * 0.88)) * edge_feather, 0.0, 0.96);
+
+        float horizon_fade = smoothstep(140.0, 260.0, cam_dist);
+        above_col = mix(above_col, u_scene.sky_horizon.rgb, horizon_fade * 0.82);
+    }
+
+    vec3 below_col = vec3(0.0);
+    float below_alpha = 0.0;
+    if (under_blend > 0.001) {
+        // 6. 水下仰望（斯涅尔窗口 + 全内反射深海青蓝色）
         vec3 N_down = -N;
         float cos_t = clamp(dot(N_down, V), 0.0, 1.0);
-        // 临界角 ≈ 48.6° => cos(48.6°) ≈ 0.66
         float snell_window = smoothstep(0.56, 0.80, cos_t);
         vec3 refr_dir = vec3(-V.x * 1.15, max(V.y, 0.15), -V.z * 1.15);
         vec3 sky_above = sample_sky_reflection(normalize(refr_dir), L);
         vec3 tir_col = pc.deep_color.rgb * vec3(0.45, 0.88, 1.10) + vec3(0.02, 0.12, 0.18);
-        vec3 col = mix(tir_col, sky_above * vec3(0.62, 0.90, 1.08), snell_window);
+        below_col = mix(tir_col, sky_above * vec3(0.62, 0.90, 1.08), snell_window);
 
         float spec = pow(max(dot(reflect(-L, N_down), V), 0.0), 64.0) * 0.6;
-        col += sun_color * spec * snell_window;
+        below_col += sun_color * spec * snell_window;
 
         float dist_fog = smoothstep(45.0, 130.0, cam_dist);
-        col = mix(col, vec3(0.03, 0.18, 0.30), dist_fog);
-        if (u_scene.env_params.x < 0.5) {
-            col = aces_tonemap(col * max(u_scene.env_params.z, 0.1));
-        }
-        out_frag_color = vec4(col, mix(0.82, 0.52, snell_window));
-        return;
+        below_col = mix(below_col, vec3(0.03, 0.18, 0.30), dist_fog);
+        below_alpha = mix(0.82, 0.52, snell_window) * edge_feather;
     }
 
-    // 2. 俯视水面：指数水深吸收 + 浅滩焦散微光
-    float absorb = 1.0 - exp(-depth_m * 0.35);
-    vec3 water_col = mix(pc.shallow_color.rgb, pc.deep_color.rgb, absorb);
-
-    float caustic_fade = (1.0 - smoothstep(0.15, 0.65, depth_norm)) * smoothstep(0.01, 0.08, depth_norm);
-    if (caustic_fade > 0.001) {
-        float c1 = noise2(in_world_pos.xz * 1.45 + vec2(t * 0.55, -t * 0.35));
-        float c2 = noise2(in_world_pos.xz * 2.10 + vec2(-t * 0.42, t * 0.62));
-        float caustic = pow(clamp(1.0 - abs(c1 - c2) * 2.1, 0.0, 1.0), 4.0);
-        water_col += vec3(0.16, 0.58, 0.64) * caustic * caustic_fade * 0.45;
-    }
-
-    // 3. 物理 Schlick 菲涅尔反射 + 天空/太阳反射
-    float NdotV = clamp(dot(N, V), 0.0, 1.0);
-    float f0 = clamp(pc.optical_params.y, 0.02, 0.12);
-    float fresnel = f0 + (1.0 - f0) * pow(1.0 - NdotV, 5.0);
-    vec3 R = reflect(-V, N);
-    R.y = max(R.y, 0.02);
-    vec3 sky_refl = sample_sky_reflection(R, L);
-
-    // 4. 次表面散射（背光波峰透出祖母绿亮色）
-    float sss_view = pow(clamp(dot(V, -L + N * 0.45), 0.0, 1.0), 3.0);
-    vec3 sss = vec3(0.08, 0.58, 0.52) * sss_view * (0.28 + 0.72 * wave_crest) * max(u_scene.dir_light_dir_intensity.w * 0.38, 0.25);
-
-    // 5. 双瓣太阳高光（宽瓣柔光 + 锐利碎金波光，联动 HDR Bloom）
-    vec3 H = normalize(V + L);
-    float NdotH = max(dot(N, H), 0.0);
-    float spec_broad = pow(NdotH, 48.0) * 0.35;
-    float spec_sharp = pow(NdotH, 320.0) * 3.8;
-    vec3 specular = sun_color * (spec_broad + spec_sharp) * max(pc.optical_params.z, 0.0);
-
-    // 6. 动态岸边拍岸泡沫 + 波峰白帽
-    float foam_noise = noise2(in_world_pos.xz * 2.2 + vec2(t * 0.25, -t * 0.18)) * 0.65 +
-                       noise2(in_world_pos.xz * 5.6 + vec2(-t * 0.45, t * 0.35)) * 0.35;
-    float shore_band = 1.0 - smoothstep(0.0, 1.0, shore_mask);
-    float surf_wave = sin(shore_mask * 16.0 - t * 2.8 + foam_noise * 2.5) * 0.5 + 0.5;
-    float shore_foam = smoothstep(0.48, 0.78, shore_band * 0.85 + surf_wave * shore_band * 0.45 + (foam_noise - 0.5) * 0.48);
-    float crest_foam = smoothstep(0.58, 0.92, wave_crest + (foam_noise - 0.5) * 0.35) * 0.55;
-    float foam = clamp((shore_foam + crest_foam) * max(pc.optical_params.x, 0.0), 0.0, 1.0);
-    vec3 foam_col = mix(vec3(0.76, 0.86, 0.90), vec3(1.0, 0.99, 0.96), clamp(u_scene.dir_light_dir_intensity.w * 0.45, 0.2, 1.0));
-
-    // 合成最终水面颜色
-    vec3 col = mix(water_col, sky_refl, clamp(fresnel * 0.88, 0.0, 0.92)) + sss + specular;
-    col = mix(col, foam_col, foam * 0.86);
-
-    // 7. 岸线柔和羽化与远距地平线大气融合（消除海洋切边）
-    float edge_feather = smoothstep(0.0, 0.028, depth_norm);
-    float base_alpha = mix(pc.shallow_color.a, pc.deep_color.a, absorb);
-    float alpha = clamp(max(base_alpha, max(fresnel * 0.90, foam * 0.92)) * edge_feather, 0.0, 0.96);
-
-    float horizon_fade = smoothstep(115.0, 235.0, cam_dist);
-    col = mix(col, u_scene.sky_horizon.rgb, horizon_fade * 0.82);
+    vec3 col = mix(above_col, below_col, under_blend);
+    float alpha = mix(above_alpha, below_alpha, under_blend);
 
     if (u_scene.env_params.x < 0.5) {
         col = aces_tonemap(col * max(u_scene.env_params.z, 0.1));

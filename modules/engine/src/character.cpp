@@ -1306,12 +1306,13 @@ void step_character_controller(
     }
 
     // 1. 水体深度检测与氧气呼吸更新（优先于飞行，复刻 WoW 落水自动切游泳）
+    cc.swim_reenter_cooldown = std::max(0.0f, cc.swim_reenter_cooldown - dt);
     const bool in_water = (water_sample != nullptr && water_sample->in_water);
     const f32 water_y = in_water ? water_sample->water_surface_y : -10000.0f;
     const f32 submerge = in_water ? (water_y - tf.local.position.y) : -10000.0f;
     cc.current_water_surface_y = water_y;
 
-    if (in_water && submerge >= cc.swim_enter_depth) {
+    if (in_water && submerge >= cc.swim_enter_depth && cc.swim_reenter_cooldown <= 0.0f) {
         if (cc.movement_mode != MovementMode::Swimming) {
             cc.movement_mode = MovementMode::Swimming;
             cc.coyote_timer = 0.0f;
@@ -1350,7 +1351,8 @@ void step_character_controller(
 
     const math::Vec3 center_offset{0.0f, cc.capsule_center_offset_y(), 0.0f};
 
-    // 3. 游泳 / 3D 潜水模式
+    // 3. 游泳 / 3D 潜水模式（支持水面水平游动、缓坡顺坡上岸与 Space 跃出水面）
+    bool leaped_from_water = false;
     if (!is_dead && cc.movement_mode == MovementMode::Swimming) {
         cc.jump_buffer_timer = 0.0f;
         if (!cc.mouse_steer_active && std::abs(cc.turn_input) > 1e-4f) {
@@ -1373,64 +1375,131 @@ void step_character_controller(
         const f32 vert_in = std::clamp(cc.vertical_input, -1.0f, 1.0f);
         cc.moving_backward = (fwd_in < -0.1f);
 
-        const f32 sp = std::sin(cc.camera_pitch_rad);
-        const f32 cp = std::cos(cc.camera_pitch_rad);
-        const math::Vec3 fwd_3d = math::normalize_safe(
-            char_fwd * cp + math::Vec3::up() * sp, char_fwd);
-        math::Vec3 desired_dir = fwd_3d * fwd_in + char_right * strafe_in + math::Vec3::up() * vert_in;
-        const f32 dlen = math::length(desired_dir);
-        if (dlen > 1.0f) {
-            desired_dir = desired_dir * (1.0f / dlen);
-        }
-        const f32 spd = (fwd_in < -0.1f) ? cc.swim_backward_speed : cc.swim_speed;
-        math::Vec3 desired_vel = desired_dir * spd;
+        // 水面自然浮力脚底上限（严格位于 swim_exit_depth 与 swim_enter_depth 之间）
+        const f32 surface_submerge = std::clamp(
+            cc.swim_exit_depth + 0.08f,
+            cc.swim_exit_depth + 0.03f,
+            std::max(cc.swim_exit_depth + 0.04f, cc.swim_enter_depth - 0.06f));
+        const f32 surface_float_foot_y = water_y - surface_submerge;
+        const bool near_surface = (tf.local.position.y >= surface_float_foot_y - 0.30f);
 
-        // 限制正常上浮不超过水面；若接近水面且按跳跃请求则允许小幅跃出水面
-        const f32 max_float_foot_y = water_y - cc.swim_enter_depth * 0.92f;
-        if (tf.local.position.y >= max_float_foot_y && desired_vel.y > 0.0f) {
-            if (cc.jump_requested) {
-                desired_vel.y = 5.6f;
-                cc.jump_requested = false;
-            } else {
-                desired_vel.y = 0.0f;
+        // 上岸路径 A：靠近水面按 Space 跃出水面并切回陆行模式
+        if (cc.jump_requested && near_surface) {
+            const math::Vec3 horiz_dir = math::normalize_safe(
+                char_fwd * fwd_in + char_right * strafe_in, math::Vec3::zero());
+            if (math::length_sq(horiz_dir) > 1e-4f) {
+                const f32 horiz_spd = (fwd_in < -0.1f) ? cc.swim_backward_speed : cc.swim_speed * 1.05f;
+                cc.velocity.x = horiz_dir.x * horiz_spd;
+                cc.velocity.z = horiz_dir.z * horiz_spd;
             }
+            cc.velocity.y = std::max(6.2f, cc.jump_speed * 0.80f);
+            cc.movement_mode = MovementMode::Ground;
+            cc.swim_reenter_cooldown = 0.32f;
+            cc.grounded = false;
+            cc.coyote_timer = 0.0f;
+            cc.jump_buffer_timer = 0.0f;
+            cc.jump_requested = false;
+            cc.jump_start_y = tf.local.position.y;
+            cc.last_jump_peak_height = 0.0f;
+            cc.air_launch_velocity = {cc.velocity.x, cc.velocity.z};
+            leaped_from_water = true;
         } else {
             cc.jump_requested = false;
-        }
 
-        const auto move_res = physics.move_capsule_free_3d(
-            tf.local.position + center_offset,
-            desired_vel,
-            cc.capsule_radius,
-            cc.capsule_half_height,
-            dt,
-            cc.collision_layer_mask,
-            ignore_entity);
-
-        tf.set_position(move_res.position - center_offset);
-        cc.velocity = move_res.velocity;
-        cc.grounded = false;
-        cc.ground_normal = move_res.ground_normal;
-        cc.collision_count = move_res.collision_count;
-        cc.horizontal_speed = std::hypot(cc.velocity.x, cc.velocity.z);
-        cc.air_time = 0.0f;
-        apply_character_rotation(tf, cc);
-
-        if (cc.drive_animator && anim != nullptr && anim->asset != nullptr) {
-            if (anim->state_machine.states.empty()) apply_character_locomotion(*anim, cc);
-            auto& sm = anim->state_machine;
-            sm.set_float("speed", cc.horizontal_speed);
-            sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold || std::abs(cc.velocity.y) >= 0.25f);
-            sm.set_bool("running", false);
-            sm.set_bool("backward", cc.moving_backward);
-            sm.set_bool("grounded", false);
-            sm.set_bool("falling", false);
-            if (cc.attack_requested) {
-                sm.fire_trigger("attack");
-                cc.attack_requested = false;
+            // WoW 水面视角俯仰修正：默认 -18° 俯角在水面附近保持水平前进，不把玩家往海底压
+            f32 eff_pitch = cc.camera_pitch_rad;
+            if (near_surface && eff_pitch < 0.0f && eff_pitch > -0.45f && vert_in >= 0.0f) {
+                eff_pitch = 0.0f;
             }
+            const f32 sp = std::sin(eff_pitch);
+            const f32 cp = std::cos(eff_pitch);
+            const math::Vec3 fwd_3d = math::normalize_safe(
+                char_fwd * cp + math::Vec3::up() * sp, char_fwd);
+            math::Vec3 desired_dir = fwd_3d * fwd_in + char_right * strafe_in + math::Vec3::up() * vert_in;
+            const f32 dlen = math::length(desired_dir);
+            if (dlen > 1.0f) {
+                desired_dir = desired_dir * (1.0f / dlen);
+            }
+            const f32 spd = (fwd_in < -0.1f) ? cc.swim_backward_speed : cc.swim_speed;
+            math::Vec3 desired_vel = desired_dir * spd;
+
+            // 上岸路径 B：浅滩缓坡顺坡无缝上岸（朝上坡游动且未主动下潜时沿斜坡切线抬升）
+            bool climbing_shore_slope = false;
+            const math::Vec3 horiz_vel{desired_vel.x, 0.0f, desired_vel.z};
+            if (std::hypot(horiz_vel.x, horiz_vel.z) > 0.1f && vert_in >= 0.0f) {
+                const math::Vec3 probe_origin = tf.local.position + math::Vec3{0.0f, cc.capsule_radius + 0.15f, 0.0f};
+                const auto down_hits = physics.raycast_all(
+                    {probe_origin, -math::Vec3::up()},
+                    cc.capsule_radius + 0.55f,
+                    cc.collision_layer_mask,
+                    false);
+                for (const auto& dh : down_hits) {
+                    if (ignore_entity.is_valid() && dh.entity == ignore_entity) {
+                        continue;
+                    }
+                    if (dh.normal.y >= cc.max_slope_cos && math::dot(horiz_vel, dh.normal) < -0.02f) {
+                        const f32 slope_up_vy = -(horiz_vel.x * dh.normal.x + horiz_vel.z * dh.normal.z) /
+                                                std::max(dh.normal.y, 0.35f);
+                        desired_vel.y = std::max(desired_vel.y, slope_up_vy + 0.35f);
+                        climbing_shore_slope = true;
+                    }
+                    break;
+                }
+            }
+
+            // 开放水域柔和钳制上浮高度不超过水面（顺坡上岸时不受限制）
+            if (!climbing_shore_slope && tf.local.position.y >= surface_float_foot_y && desired_vel.y > 0.0f) {
+                desired_vel.y = std::min(
+                    desired_vel.y,
+                    std::max(0.0f, (surface_float_foot_y - tf.local.position.y) / std::max(dt, 1e-4f)));
+            }
+
+            const auto move_res = physics.move_capsule_free_3d(
+                tf.local.position + center_offset,
+                desired_vel,
+                cc.capsule_radius,
+                cc.capsule_half_height,
+                dt,
+                cc.collision_layer_mask,
+                ignore_entity);
+
+            const math::Vec3 new_foot_pos = move_res.position - center_offset;
+            tf.set_position(new_foot_pos);
+            cc.velocity = move_res.velocity;
+            cc.ground_normal = move_res.ground_normal;
+            cc.collision_count = move_res.collision_count;
+            cc.horizontal_speed = std::hypot(cc.velocity.x, cc.velocity.z);
+            cc.air_time = 0.0f;
+
+            // 当帧即时退出检测：顺坡被托举至浅水带时立即切回陆行模式
+            const f32 new_submerge = water_y - new_foot_pos.y;
+            if (new_submerge < cc.swim_exit_depth) {
+                cc.movement_mode = MovementMode::Ground;
+                cc.grounded = move_res.grounded && (move_res.ground_normal.y >= cc.max_slope_cos);
+                if (cc.grounded && cc.velocity.y < 0.0f) {
+                    cc.velocity.y = 0.0f;
+                }
+            } else {
+                cc.grounded = false;
+            }
+            apply_character_rotation(tf, cc);
+
+            if (cc.drive_animator && anim != nullptr && anim->asset != nullptr) {
+                if (anim->state_machine.states.empty()) apply_character_locomotion(*anim, cc);
+                auto& sm = anim->state_machine;
+                sm.set_float("speed", cc.horizontal_speed);
+                sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold || std::abs(cc.velocity.y) >= 0.25f);
+                sm.set_bool("running", false);
+                sm.set_bool("backward", cc.moving_backward);
+                sm.set_bool("grounded", cc.grounded);
+                sm.set_bool("falling", false);
+                if (cc.attack_requested) {
+                    sm.fire_trigger("attack");
+                    cc.attack_requested = false;
+                }
+            }
+            return;
         }
-        return;
     }
 
     // 4. 3D 自由飞行模式（按 G 启停，支持俯仰高速飞行与触地自动降落）
@@ -1528,8 +1597,8 @@ void step_character_controller(
         cc.coyote_timer = std::max(0.0f, cc.coyote_timer - dt);
     }
 
-    bool jumped_this_step = false;
-    if (cc.jump_buffer_timer > 0.0f && cc.coyote_timer > 0.0f) {
+    bool jumped_this_step = leaped_from_water;
+    if (!leaped_from_water && cc.jump_buffer_timer > 0.0f && cc.coyote_timer > 0.0f) {
         cc.velocity.y = cc.jump_speed;
         cc.grounded = false;
         cc.coyote_timer = 0.0f;

@@ -174,22 +174,28 @@ void append_sloped_slab(
 
 math::Color biome_vertex_color(f32 height, f32 sea_level, f32 normal_y) noexcept {
     const f32 rel = height - sea_level;
-    const math::Color deep_sand{0.16f, 0.22f, 0.26f, 1.0f};
-    const math::Color beach{0.76f, 0.70f, 0.50f, 1.0f};
+    const math::Color deep_sand{0.14f, 0.22f, 0.27f, 1.0f};
+    const math::Color shallow_sand{0.30f, 0.42f, 0.40f, 1.0f};
+    const math::Color wet_beach{0.52f, 0.46f, 0.32f, 1.0f};
+    const math::Color beach{0.78f, 0.72f, 0.52f, 1.0f};
     const math::Color grass_low{0.26f, 0.52f, 0.24f, 1.0f};
     const math::Color grass_high{0.34f, 0.58f, 0.28f, 1.0f};
     const math::Color rock{0.42f, 0.41f, 0.39f, 1.0f};
     const math::Color snow{0.88f, 0.92f, 0.96f, 1.0f};
 
     math::Color base = grass_low;
-    if (rel < -3.0f) {
+    if (rel < -3.5f) {
         base = deep_sand;
-    } else if (rel < 0.8f) {
-        base = lerp_color(deep_sand, beach, smoothstep_range(-3.0f, 0.8f, rel));
-    } else if (rel < 2.2f) {
-        base = lerp_color(beach, grass_low, smoothstep_range(0.8f, 2.2f, rel));
+    } else if (rel < -0.55f) {
+        base = lerp_color(deep_sand, shallow_sand, smoothstep_range(-3.5f, -0.55f, rel));
+    } else if (rel < 0.45f) {
+        base = lerp_color(shallow_sand, wet_beach, smoothstep_range(-0.55f, 0.45f, rel));
+    } else if (rel < 1.8f) {
+        base = lerp_color(wet_beach, beach, smoothstep_range(0.45f, 1.8f, rel));
+    } else if (rel < 3.2f) {
+        base = lerp_color(beach, grass_low, smoothstep_range(1.8f, 3.2f, rel));
     } else if (rel < 12.0f) {
-        base = lerp_color(grass_low, grass_high, smoothstep_range(2.2f, 12.0f, rel));
+        base = lerp_color(grass_low, grass_high, smoothstep_range(3.2f, 12.0f, rel));
     } else if (rel < 20.0f) {
         base = lerp_color(grass_high, rock, smoothstep_range(12.0f, 20.0f, rel));
     } else {
@@ -233,9 +239,10 @@ f32 evaluate_terrain_height(const TerrainWorldSpec& spec, f32 world_x, f32 world
         h += m_w * (14.0f + std::max(0.0f, macro) * 20.0f);
     }
 
-    // 2. 东侧与东南侧平缓下降至无尽之海海底（深海约 -11.5m）
-    const f32 ocean_x = smoothstep_range(24.0f, 52.0f, world_x);
-    const f32 ocean_z = smoothstep_range(24.0f, 54.0f, world_z);
+    // 2. 东侧与东南侧平缓下降至无尽之海海底（北侧避开地下矿洞丘陵，深海约 -11.5m）
+    const f32 north_cave_shift = 16.0f * smoothstep_range(4.0f, -14.0f, world_z);
+    const f32 ocean_x = smoothstep_range(22.0f + north_cave_shift, 58.0f + north_cave_shift, world_x);
+    const f32 ocean_z = smoothstep_range(24.0f, 60.0f, world_z);
     const f32 ocean_blend = std::max(ocean_x, ocean_z * smoothstep_range(-20.0f, 25.0f, world_x));
     const f32 seabed = spec.sea_level - 11.5f + detail * 0.9f;
     h = math::lerp(h, seabed, ocean_blend);
@@ -580,16 +587,20 @@ MeshData build_seamless_ocean_mesh(
         const f32 wx = center_xz.x + v.position.x;
         const f32 wz = center_xz.z + v.position.z;
         const f32 terrain_h = evaluate_terrain_height(spec, wx, wz);
-        const f32 depth = std::max(0.0f, surface_y - terrain_h);
+        const f32 signed_depth = surface_y - terrain_h; // >0 水下，<0 陆地
+        const f32 depth_pos = std::max(0.0f, signed_depth);
         v.color = {
-            math::saturate(depth / 12.0f),                 // r: 归一化深浅水过渡因子
-            math::saturate(depth / 2.6f),                  // g: 近岸拍岸浪花带掩码
-            (terrain_h < surface_y + 0.35f) ? 1.0f : 0.0f, // b: 干岸外边缘标记
+            math::saturate(signed_depth / 8.0f + 0.5f), // r: 近岸有符号水深 [-4m, +4m] -> [0, 1]，0.5 精确对应海岸线
+            math::saturate(depth_pos / 12.0f),          // g: 宏观水深吸收 [0m, 12m]
+            math::saturate(depth_pos / 2.8f),           // b: 浅滩泡沫参考
             1.0f,
         };
         v.uv = {wx * 0.02f, wz * 0.02f};
     }
     mesh.recompute_bounds();
+    // 扩展 Y 轴视锥安全包络，防止水下平视时整片海面被视锥剔除导致闪烁
+    mesh.bounds.min.y = -1.5f;
+    mesh.bounds.max.y = 1.5f;
     return mesh;
 }
 
@@ -834,12 +845,31 @@ CharacterWaterSample SeamlessWorldManager::query_water_at(
     const Scene& scene,
     const math::Vec3& world_pos) const noexcept {
     CharacterWaterSample best{};
-    const_cast<Scene&>(scene).world().view<TransformComponent, WaterVolumeComponent>().each(
+    auto& world = const_cast<Scene&>(scene).world();
+
+    // 室内与地下洞穴区域隔离海洋水体判定，避免大范围海洋包围盒误覆盖干爽室内/矿洞
+    bool in_dry_interior = false;
+    world.view<TransformComponent, ZoneVolumeComponent>().each(
+        [&](const TransformComponent& tf, const ZoneVolumeComponent& z) {
+            if (!z.enabled || (!z.is_cave && !z.is_indoor)) return;
+            if (signed_distance_to_box(world_pos, tf.local.position, z.half_extents) <= 0.0f) {
+                in_dry_interior = true;
+            }
+        });
+
+    world.view<TransformComponent, WaterVolumeComponent>().each(
         [&](const TransformComponent& tf, const WaterVolumeComponent& w) {
             if (!w.enabled) return;
             const math::Vec3 center = tf.local.position;
             if (!w.contains_xz(center, world_pos.x, world_pos.z)) return;
             if (world_pos.y > w.surface_y + 2.0f || world_pos.y < w.floor_y - 2.0f) return;
+            if (w.is_ocean) {
+                if (in_dry_interior) return;
+                if (config_.enabled &&
+                    evaluate_terrain_height(config_.terrain, world_pos.x, world_pos.z) >= w.surface_y + 0.65f) {
+                    return;
+                }
+            }
             const f32 depth = w.surface_y - world_pos.y;
             if (!best.in_water || w.surface_y > best.water_surface_y) {
                 best.in_water = true;
@@ -904,18 +934,32 @@ void SeamlessWorldManager::update_zone_environment(
         });
 
     const auto cam_water = query_water_at(scene, camera_pos);
-    const bool cam_under = cam_water.in_water && camera_pos.y < cam_water.water_surface_y;
+    // 相机水下状态加入 ±14cm 滞回，防止水面附近轻微起伏导致横幅与状态高频闪烁
+    bool cam_under = zone_state_.camera_underwater;
+    if (!cam_water.in_water) {
+        cam_under = false;
+    } else if (!cam_under && camera_pos.y < cam_water.water_surface_y - 0.14f) {
+        cam_under = true;
+    } else if (cam_under && camera_pos.y > cam_water.water_surface_y + 0.14f) {
+        cam_under = false;
+    }
     const auto focus_water = query_water_at(scene, focus_pos);
     zone_state_.in_water = focus_water.in_water && (focus_water.submerge_depth > 0.25f);
     zone_state_.camera_underwater = cam_under;
     if (cam_under) {
         chosen_name = std::string{cam_water.water_zone_name.empty() ? "无尽之海" : cam_water.water_zone_name};
         is_underwater = true;
-        t_tint = {0.04f, 0.26f, 0.42f, 0.34f};
-        t_zenith = {0.02f, 0.16f, 0.28f, 1.0f};
-        t_horizon = {0.04f, 0.28f, 0.42f, 1.0f};
-        t_dir_intensity = 1.0f;
-        t_exposure = 0.92f;
+    }
+    // 连续平滑混合水下环境光照与屏幕滤镜，消除临界跳变闪烁
+    const f32 under_w = cam_water.in_water
+                            ? smoothstep_range(0.18f, -0.32f, camera_pos.y - cam_water.water_surface_y)
+                            : 0.0f;
+    if (under_w > 0.001f) {
+        t_tint = lerp_color(t_tint, {0.04f, 0.26f, 0.42f, 0.34f}, under_w);
+        t_zenith = lerp_color(t_zenith, {0.02f, 0.16f, 0.28f, 1.0f}, under_w);
+        t_horizon = lerp_color(t_horizon, {0.04f, 0.28f, 0.42f, 1.0f}, under_w);
+        t_dir_intensity = math::lerp(t_dir_intensity, 1.0f, under_w);
+        t_exposure = math::lerp(t_exposure, 0.92f, under_w);
     }
 
     if (chosen_name != zone_state_.active_zone_name) {
@@ -1060,7 +1104,7 @@ SeamlessWowWorldHandles setup_wow_seamless_world(
     const math::Vec3 ocean_pos{WowLandmarkLayout::kOceanCenter.x, cfg.terrain.sea_level, WowLandmarkLayout::kOceanCenter.z};
     out.ocean = scene.spawn("无尽之海 (Ocean)").with_position(ocean_pos).entity();
     MeshData ocean_data = build_seamless_ocean_mesh(
-        cfg.terrain, WowLandmarkLayout::kOceanCenter, ocean_half, cfg.terrain.sea_level, 96);
+        cfg.terrain, WowLandmarkLayout::kOceanCenter, ocean_half, cfg.terrain.sea_level, 160);
     if (auto water_m = assets.get_or_create_mesh("landmark:seamless_ocean", ocean_data)) {
         scene.world().emplace<MeshRendererComponent>(out.ocean, MeshRendererComponent{
             .mesh = *water_m,

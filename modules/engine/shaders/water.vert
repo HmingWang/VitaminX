@@ -33,12 +33,12 @@ layout(push_constant) uniform WaterPC {
 
 layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec3 in_normal;
-layout(location = 2) in vec4 in_color; // r=depth_norm, g=shore_mask, b=wet_edge
+layout(location = 2) in vec4 in_color; // r=signed_depth_norm([-4,+4]->[0,1]), g=depth_norm([0,12]), b=shore_ref
 layout(location = 3) in vec2 in_uv;
 
 layout(location = 0) out vec3 out_world_pos;
 layout(location = 1) out vec3 out_wave_normal;
-layout(location = 2) out vec4 out_water_data; // x=depth_norm, y=shore_mask, z=wet_edge, w=wave_crest
+layout(location = 2) out vec4 out_water_data; // x=signed_depth_m, y=depth_norm, z=shore_ref, w=wave_crest
 layout(location = 3) out vec2 out_uv;
 
 void add_gerstner_wave(
@@ -71,12 +71,12 @@ void add_gerstner_wave(
 
 void main() {
     vec4 base_world = pc.model * vec4(in_pos, 1.0);
-    float depth_norm = clamp(in_color.r, 0.0, 1.0);
-    float shore_mask = clamp(in_color.g, 0.0, 1.0);
-    float wet_edge = clamp(in_color.b, 0.0, 1.0);
+    float signed_depth_m = (in_color.r - 0.5) * 8.0;
+    float depth_norm = clamp(max(in_color.g, max(signed_depth_m, 0.0) / 12.0), 0.0, 1.0);
+    float shore_ref = clamp(in_color.b, 0.0, 1.0);
 
-    // 浅滩处平滑衰减波幅，避免与海岸地面穿插锯齿
-    float depth_atten = smoothstep(0.0, 0.28, depth_norm);
+    // 近岸 <18cm 严格零波幅并随水深平滑放大，避免波浪穿插海岸地面导致锯齿与深度闪烁
+    float depth_atten = smoothstep(0.18, 2.20, signed_depth_m);
     float amp_scale = max(pc.wave_params.y, 0.0) * 1.15 * depth_atten;
     float t = pc.wave_params.x * max(pc.wave_params.z, 0.0);
 
@@ -98,6 +98,6 @@ void main() {
     gl_Position = u_scene.view_proj * vec4(displaced_pos, 1.0);
     out_world_pos = displaced_pos;
     out_wave_normal = wave_n;
-    out_water_data = vec4(depth_norm, shore_mask, wet_edge, crest);
+    out_water_data = vec4(signed_depth_m, depth_norm, shore_ref, crest);
     out_uv = in_uv;
 }

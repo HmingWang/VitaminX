@@ -324,26 +324,138 @@ const test::TestRegistrar kPhase30InnNoZFightingAndWaterGrid{
         test::expect_true(inn_f2.has_value());
         test::expect_near(inn_f2->point.y, WowLandmarkLayout::kInnOrigin.y + 3.6f, 0.05f);
 
-        // 3. 海洋网格为水平细分水深网格（非旋转 quad），且近岸顶点水深小于深海顶点
+        // 3. 海洋网格为水平细分水深网格（非旋转 quad），且顶点色编码精确有符号水深与宏观水深吸收
         const auto* ocean_mr = scene.world().try_get<MeshRendererComponent>(h.ocean);
         test::expect_true(ocean_mr != nullptr && ocean_mr->mesh_asset == "landmark:seamless_ocean");
         const auto* ocean_gpu = assets.get_mesh(ocean_mr->mesh);
         test::expect_true(ocean_gpu != nullptr);
-        test::expect_true(ocean_gpu->bounds.size().y < 0.5f);
-        test::expect_true(ocean_gpu->bounds.size().x >= 200.0f);
-        test::expect_true(ocean_gpu->vertex_count >= 1000u);
+        test::expect_true(ocean_gpu->bounds.size().y <= 4.0f);
+        test::expect_true(ocean_gpu->bounds.size().x >= 300.0f);
+        test::expect_true(ocean_gpu->vertex_count >= 10000u);
 
         TerrainWorldSpec spec = mgr.config().terrain;
         const auto ocean_cpu = build_seamless_ocean_mesh(
-            spec, WowLandmarkLayout::kOceanCenter, WowLandmarkLayout::kOceanHalfExtents, spec.sea_level, 32);
-        f32 min_depth_r = 1.0f;
-        f32 max_depth_r = 0.0f;
+            spec, WowLandmarkLayout::kOceanCenter, WowLandmarkLayout::kOceanHalfExtents, spec.sea_level, 64);
+        f32 min_signed_r = 1.0f;
+        f32 max_signed_r = 0.0f;
+        f32 max_depth_g = 0.0f;
         for (const auto& v : ocean_cpu.vertices) {
-            min_depth_r = std::min(min_depth_r, v.color.r);
-            max_depth_r = std::max(max_depth_r, v.color.r);
+            min_signed_r = std::min(min_signed_r, v.color.r);
+            max_signed_r = std::max(max_signed_r, v.color.r);
+            max_depth_g = std::max(max_depth_g, v.color.g);
         }
-        test::expect_true(min_depth_r < 0.05f);
-        test::expect_true(max_depth_r > 0.70f);
+        test::expect_true(min_signed_r < 0.45f);
+        test::expect_true(max_signed_r > 0.90f);
+        test::expect_true(max_depth_g > 0.70f);
+    }};
+
+const test::TestRegistrar kPhase30WaterShoreExitAndStability{
+    "phase30", "phase30_water_shore_exit_and_stability", [] {
+        auto device = rhi::create_null_device("phase30_water_shore");
+        io::VirtualFileSystem vfs;
+        AssetManager assets{*device, vfs};
+        physics::PhysicsWorld physics;
+        Scene scene;
+        SeamlessWorldManager mgr;
+
+        const auto h = setup_wow_seamless_world(scene, assets, physics, mgr, true);
+        auto* tf = scene.world().try_get<TransformComponent>(h.hero);
+        auto* cc = scene.world().try_get<CharacterControllerComponent>(h.hero);
+        test::expect_true(tf != nullptr && cc != nullptr);
+
+        constexpr f32 kDt = 1.0f / 60.0f;
+
+        // 1. 深水游回浅滩自动顺坡上岸（保留默认 -18° 俯角）
+        tf->set_position({44.0f, -1.05f, 12.0f});
+        cc->velocity = math::Vec3::zero();
+        cc->movement_mode = MovementMode::Swimming;
+        cc->facing_yaw_rad = -math::kPi * 0.5f; // 朝 -X 西岸游回
+        cc->camera_pitch_rad = math::to_radians(-18.0f);
+        cc->move_input = {0.0f, 1.0f};
+        cc->strafe_input = 0.0f;
+        cc->turn_input = 0.0f;
+        cc->vertical_input = 0.0f;
+        cc->swim_reenter_cooldown = 0.0f;
+        bool reached_ground = false;
+        for (int i = 0; i < 480; ++i) {
+            const auto ws = mgr.query_water_at(scene, tf->local.position);
+            step_character_controller(*tf, *cc, nullptr, physics, kDt, h.hero, &ws);
+            if (cc->movement_mode == MovementMode::Ground && cc->grounded && tf->local.position.y > 0.25f) {
+                reached_ground = true;
+                break;
+            }
+        }
+        test::expect_true(reached_ground);
+        test::expect_true(cc->movement_mode == MovementMode::Ground);
+        test::expect_true(tf->local.position.y > 0.25f);
+
+        // 2. 水面按 Space 跃出水面并脱离游泳态（无回吸卡死）
+        tf->set_position({50.0f, -0.96f, 12.0f});
+        cc->velocity = math::Vec3::zero();
+        cc->movement_mode = MovementMode::Swimming;
+        cc->swim_reenter_cooldown = 0.0f;
+        cc->move_input = {0.0f, 1.0f};
+        cc->vertical_input = 0.0f;
+        cc->jump_requested = true;
+        {
+            const auto ws = mgr.query_water_at(scene, tf->local.position);
+            step_character_controller(*tf, *cc, nullptr, physics, kDt, h.hero, &ws);
+        }
+        test::expect_true(cc->movement_mode == MovementMode::Ground);
+        test::expect_true(cc->velocity.y > 4.0f);
+        for (int i = 1; i < 15; ++i) {
+            const auto ws = mgr.query_water_at(scene, tf->local.position);
+            step_character_controller(*tf, *cc, nullptr, physics, kDt, h.hero, &ws);
+        }
+        test::expect_true(tf->local.position.y > -0.20f);
+
+        // 3. 海岸下坡涉水防 grounded 高频闪烁
+        tf->set_position({24.0f, mgr.sample_ground_height(24.0f, 12.0f) + 0.05f, 12.0f});
+        cc->velocity = math::Vec3::zero();
+        cc->movement_mode = MovementMode::Ground;
+        cc->grounded = true;
+        cc->facing_yaw_rad = math::kPi * 0.5f; // 朝 +X 下坡跑向浅水
+        cc->move_input = {0.0f, 1.0f};
+        cc->swim_reenter_cooldown = 0.0f;
+        bool prev_grounded = cc->grounded;
+        int grounded_flips = 0;
+        for (int i = 0; i < 60; ++i) {
+            const auto ws = mgr.query_water_at(scene, tf->local.position);
+            step_character_controller(*tf, *cc, nullptr, physics, kDt, h.hero, &ws);
+            if (cc->movement_mode == MovementMode::Ground && cc->grounded != prev_grounded) {
+                ++grounded_flips;
+            }
+            prev_grounded = cc->grounded;
+        }
+        test::expect_true(grounded_flips <= 2);
+
+        // 4. 相机水面临界 ±5cm 震荡滞回防闪烁
+        const math::Vec3 ocean_focus{56.0f, -2.0f, 18.0f};
+        mgr.update(scene, assets, nullptr, &physics, nullptr, ocean_focus, {56.0f, 0.50f, 18.0f}, kDt);
+        test::expect_true(!mgr.zone_state().camera_underwater);
+        for (int i = 0; i < 20; ++i) {
+            const f32 cam_y = (i % 2 == 0) ? 0.05f : -0.05f;
+            mgr.update(scene, assets, nullptr, &physics, nullptr, ocean_focus, {56.0f, cam_y, 18.0f}, kDt);
+            test::expect_true(!mgr.zone_state().camera_underwater);
+        }
+
+        // 5. 全海岸线覆盖校验 + 地下矿洞干爽隔离
+        const auto* ocean_wv = scene.world().try_get<WaterVolumeComponent>(h.ocean);
+        const auto* ocean_tf = scene.world().try_get<TransformComponent>(h.ocean);
+        test::expect_true(ocean_wv != nullptr && ocean_tf != nullptr);
+        const auto& spec = mgr.config().terrain;
+        for (f32 wz = -60.0f; wz <= 120.0f; wz += 6.0f) {
+            for (f32 wx = -60.0f; wx <= 120.0f; wx += 6.0f) {
+                if (evaluate_terrain_height(spec, wx, wz) < -0.15f) {
+                    test::expect_true(ocean_wv->contains_xz(ocean_tf->local.position, wx, wz));
+                    const auto ws = mgr.query_water_at(scene, {wx, -0.5f, wz});
+                    test::expect_true(ws.in_water);
+                }
+            }
+        }
+        const auto cave_ws = mgr.query_water_at(
+            scene, WowLandmarkLayout::kCaveMouthCenter + math::Vec3{0.0f, -12.0f, -36.0f});
+        test::expect_true(!cave_ws.in_water);
     }};
 
 } // namespace

@@ -139,8 +139,8 @@ struct WowLandmarkLayout {
     static constexpr math::Vec3 kInnOrigin{-20.0f, 3.5f, -12.0f};
     static constexpr math::Vec3 kCaveMouthCenter{21.0f, 4.0f, -16.0f};
     static constexpr TerrainHoleRect kCaveHole{17.0f, 25.0f, -24.0f, -16.0f};
-    static constexpr math::Vec3 kOceanCenter{146.0f, -6.0f, 126.0f};
-    static constexpr math::Vec2 kOceanHalfExtents{126.0f, 120.0f};
+    static constexpr math::Vec3 kOceanCenter{104.0f, -6.0f, 104.0f};
+    static constexpr math::Vec2 kOceanHalfExtents{180.0f, 180.0f};
     static constexpr math::Vec3 kUnderwaterRuinsOrigin{54.0f, -9.2f, 18.0f};
     static constexpr math::Vec3 kFloatingIslandOrigin{0.0f, 42.0f, -38.0f};
 };
@@ -166,13 +166,13 @@ StaticLandmarkMesh build_seamless_cave_mesh();
 StaticLandmarkMesh build_underwater_ruins_mesh();
 StaticLandmarkMesh build_floating_island_mesh();
 
-// 构建水平细分水深海洋网格（y=0，顶点色编码水深/近岸浪花带/湿边掩码）
+// 构建水平细分水深海洋网格（y=0，顶点色编码有符号水深与宏观水深吸收因子）
 MeshData build_seamless_ocean_mesh(
     const TerrainWorldSpec& spec,
     math::Vec3 center_xz,
     math::Vec2 half_extents,
     f32 surface_y = 0.0f,
-    u32 resolution = 96);
+    u32 resolution = 160);
 
 // 无缝流式大世界管理器
 class SeamlessWorldManager {

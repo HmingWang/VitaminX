@@ -518,7 +518,7 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
                                      math::Vec3& out_ground_n,
                                      u32& out_col_count,
                                      bool& out_hit_steep_wall) {
-        for (u32 iter = 0; iter < 4u; ++iter) {
+        for (u32 iter = 0; iter < 6u; ++iter) {
             bool any_hit = false;
             bodies_.for_each([&](BodyHandle, const BodyState& b) {
                 if (b.is_trigger || (b.layer_mask & solid_layer_mask) == 0u) {
@@ -572,36 +572,41 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
                         return;
                     }
                     const auto tris = sm.bvh->triangles();
+                    std::optional<MeshContact> best_hit;
                     for (const u32 ti : tri_indices) {
                         const auto& t = tris[ti];
                         const math::Vec3 wa = sm.world_matrix.transform_point(t.a);
                         const math::Vec3 wb = sm.world_matrix.transform_point(t.b);
                         const math::Vec3 wc = sm.world_matrix.transform_point(t.c);
                         if (const auto m = collide_capsule_triangle(seg_a, seg_b, radius, wa, wb, wc)) {
-                            const math::Vec3 surf_n = m->normal;
-                            pos += surf_n * m->penetration;
-                            ++out_col_count;
-                            any_hit = true;
+                            if (!best_hit.has_value() || m->penetration > best_hit->penetration) {
+                                best_hit = m;
+                            }
+                        }
+                    }
+                    if (best_hit.has_value()) {
+                        const math::Vec3 surf_n = best_hit->normal;
+                        pos += surf_n * best_hit->penetration;
+                        ++out_col_count;
+                        any_hit = true;
 
-                            const f32 prev_vy = vel.y;
-                            const f32 vn = math::dot(vel, surf_n);
-                            if (vn < 0.0f) {
-                                vel -= surf_n * vn;
+                        const f32 prev_vy = vel.y;
+                        const f32 vn = math::dot(vel, surf_n);
+                        if (vn < 0.0f) {
+                            vel -= surf_n * vn;
+                        }
+                        if (surf_n.y >= max_slope_cos) {
+                            out_grounded = true;
+                            out_ground_n = surf_n;
+                            if (vel.y < 0.0f) {
+                                vel.y = 0.0f;
                             }
-                            if (surf_n.y >= max_slope_cos) {
-                                out_grounded = true;
-                                out_ground_n = surf_n;
-                                if (vel.y < 0.0f) {
-                                    vel.y = 0.0f;
-                                }
-                            } else if (surf_n.y < max_slope_cos && surf_n.y > -0.35f) {
-                                out_hit_steep_wall = true;
-                                // 防止水平撞到台阶棱角或陡坡时速度被反射为向上的弹跳初速
-                                if (vel.y > prev_vy) {
-                                    vel.y = prev_vy;
-                                }
+                        } else if (surf_n.y < max_slope_cos && surf_n.y > -0.35f) {
+                            out_hit_steep_wall = true;
+                            // 防止水平撞到台阶棱角或陡坡时速度被反射为向上的弹跳初速
+                            if (vel.y > prev_vy) {
+                                vel.y = prev_vy;
                             }
-                            break;
                         }
                     }
                 });
@@ -677,9 +682,9 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
         }
     }
 
-    // 贴地吸附探针：角色下降或静置且距可站立表面极近（<= 4cm）时稳定接地，消除偶数帧 grounded 闪烁
-    if (!out.grounded && out.velocity.y <= 0.0f) {
-        const f32 snap_dist = 0.04f;
+    // 贴地吸附探针：角色下降或静置且距可站立表面极近时稳定接地，消除斜坡下坡偶数帧 grounded 闪烁
+    if (!out.grounded && velocity.y <= 0.1f && out.velocity.y <= 0.1f) {
+        const f32 snap_dist = std::clamp(std::max(0.06f, horiz_dist * 1.15f), 0.06f, 0.24f);
         const math::Vec3 foot_ray_origin = out.position - math::Vec3{0.0f, half_height, 0.0f};
         const auto down_hits = raycast_all({foot_ray_origin, -math::Vec3::up()}, radius + snap_dist, solid_layer_mask, false);
         for (const auto& dh : down_hits) {
@@ -718,7 +723,7 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_free_3d(
     std::vector<u32> tri_indices;
     tri_indices.reserve(64);
 
-    for (u32 iter = 0; iter < 4u; ++iter) {
+    for (u32 iter = 0; iter < 6u; ++iter) {
         bool any_hit = false;
         bodies_.for_each([&](BodyHandle, const BodyState& b) {
             if (b.is_trigger || (b.layer_mask & solid_layer_mask) == 0u) {
@@ -761,25 +766,30 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_free_3d(
                     return;
                 }
                 const auto tris = sm.bvh->triangles();
+                std::optional<MeshContact> best_hit;
                 for (const u32 ti : tri_indices) {
                     const auto& t = tris[ti];
                     const math::Vec3 wa = sm.world_matrix.transform_point(t.a);
                     const math::Vec3 wb = sm.world_matrix.transform_point(t.b);
                     const math::Vec3 wc = sm.world_matrix.transform_point(t.c);
                     if (const auto m = collide_capsule_triangle(seg_a, seg_b, radius, wa, wb, wc)) {
-                        const math::Vec3 surf_n = m->normal;
-                        out.position += surf_n * m->penetration;
-                        ++out.collision_count;
-                        any_hit = true;
-                        const f32 vn = math::dot(out.velocity, surf_n);
-                        if (vn < 0.0f) {
-                            out.velocity -= surf_n * vn;
+                        if (!best_hit.has_value() || m->penetration > best_hit->penetration) {
+                            best_hit = m;
                         }
-                        if (surf_n.y >= 0.65f) {
-                            out.grounded = true;
-                            out.ground_normal = surf_n;
-                        }
-                        break;
+                    }
+                }
+                if (best_hit.has_value()) {
+                    const math::Vec3 surf_n = best_hit->normal;
+                    out.position += surf_n * best_hit->penetration;
+                    ++out.collision_count;
+                    any_hit = true;
+                    const f32 vn = math::dot(out.velocity, surf_n);
+                    if (vn < 0.0f) {
+                        out.velocity -= surf_n * vn;
+                    }
+                    if (surf_n.y >= 0.65f) {
+                        out.grounded = true;
+                        out.ground_normal = surf_n;
                     }
                 }
             });

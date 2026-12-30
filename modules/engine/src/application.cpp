@@ -302,8 +302,8 @@ void Application::register_builtin_systems() {
                          })
         .exclusive();
 
-    // 无缝流式大世界更新与多区域环境光照平滑过渡
-    schedule_.add_system(ecs::Stage::Update, "engine.seamless_world_update",
+    // 无缝流式大世界更新与多区域环境光照平滑过渡（置于弹簧臂相机同步之后，确保与渲染器读取同帧最新相机位置）
+    schedule_.add_system(ecs::Stage::PostUpdate, "engine.seamless_world_update",
                          [this](ecs::SystemContext& ctx) {
                              math::Vec3 focus_pos = math::Vec3::zero();
                              bool has_focus = false;

@@ -137,8 +137,8 @@ struct CharacterControllerComponent {
     f32 step_height{0.42f};
     f32 swim_speed{4.8f};
     f32 swim_backward_speed{3.0f};
-    f32 swim_enter_depth{1.10f};
-    f32 swim_exit_depth{0.85f};
+    f32 swim_enter_depth{1.15f};
+    f32 swim_exit_depth{0.88f};
     f32 fly_speed{22.0f};
     f32 fly_vertical_speed{14.0f};
     bool can_fly{true};
@@ -149,6 +149,7 @@ struct CharacterControllerComponent {
     f32 breath_remaining_sec{45.0f};
     bool head_underwater{false};
     f32 current_water_surface_y{-10000.0f};
+    f32 swim_reenter_cooldown{0.0f};
 
     // 输入与运行态
     math::Vec2 move_input{0.0f, 0.0f};
