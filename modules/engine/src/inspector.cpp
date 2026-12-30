@@ -971,6 +971,23 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
             draw_locomotion_clip_slot(ui, "倒退 (WalkBack)", cc->backward_clip_name, clip_name_at(auto_binds.backward_clip), *anim->asset, s_loco_filter, need_rebuild);
             draw_locomotion_clip_slot(ui, "跳跃 (Jump)", cc->jump_clip_name, clip_name_at(auto_binds.jump_clip), *anim->asset, s_loco_filter, need_rebuild);
             draw_locomotion_clip_slot(ui, "攻击 (Attack)", cc->attack_clip_name, clip_name_at(auto_binds.attack_clip), *anim->asset, s_loco_filter, need_rebuild);
+            if (ui.collapsing_header("三段跳与战斗动作映射", false)) {
+                draw_locomotion_clip_slot(ui, "起跳 (JumpStart)", cc->jump_start_clip_name,
+                                          auto_binds.has_jump_start ? clip_name_at(auto_binds.jump_start_clip) : std::string_view{"(未匹配)"},
+                                          *anim->asset, s_loco_filter, need_rebuild);
+                draw_locomotion_clip_slot(ui, "落地 (JumpEnd)", cc->jump_end_clip_name,
+                                          auto_binds.has_jump_end ? clip_name_at(auto_binds.jump_end_clip) : std::string_view{"(未匹配)"},
+                                          *anim->asset, s_loco_filter, need_rebuild);
+                draw_locomotion_clip_slot(ui, "施法 (Cast)", cc->cast_clip_name,
+                                          auto_binds.has_cast ? clip_name_at(auto_binds.cast_clip) : std::string_view{"(回退Attack)"},
+                                          *anim->asset, s_loco_filter, need_rebuild);
+                draw_locomotion_clip_slot(ui, "受击 (Hit)", cc->hit_clip_name,
+                                          auto_binds.has_hit ? clip_name_at(auto_binds.hit_clip) : std::string_view{"(回退Idle)"},
+                                          *anim->asset, s_loco_filter, need_rebuild);
+                draw_locomotion_clip_slot(ui, "死亡 (Death)", cc->death_clip_name,
+                                          auto_binds.has_death ? clip_name_at(auto_binds.death_clip) : std::string_view{"(回退Idle)"},
+                                          *anim->asset, s_loco_filter, need_rebuild);
+            }
 
             if (ui.button("重置为自动匹配")) {
                 cc->idle_clip_name.clear();
@@ -978,7 +995,12 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
                 cc->run_clip_name.clear();
                 cc->backward_clip_name.clear();
                 cc->jump_clip_name.clear();
+                cc->jump_start_clip_name.clear();
+                cc->jump_end_clip_name.clear();
                 cc->attack_clip_name.clear();
+                cc->cast_clip_name.clear();
+                cc->hit_clip_name.clear();
+                cc->death_clip_name.clear();
                 need_rebuild = true;
             }
             ui.same_line();
@@ -1033,6 +1055,117 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
     }
     if (all_ok) {
         ui.label("✓ 第三人称角色配置就绪", {0.36f, 0.92f, 0.56f, 1.0f});
+    }
+    ui.pop_id();
+}
+
+void draw_combatant_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selected_entity) {
+    auto& world = scene.world();
+    auto* cb = world.try_get<CombatantComponent>(selected_entity);
+    if (!cb) return;
+
+    ui.push_id("CombatantComponent");
+    if (!ui.collapsing_header("CombatantComponent", true)) {
+        ui.pop_id();
+        return;
+    }
+
+    const char* faction_name = "中立";
+    switch (cb->faction) {
+    case CombatFaction::Player: faction_name = "玩家"; break;
+    case CombatFaction::Enemy: faction_name = "敌对"; break;
+    case CombatFaction::Friendly: faction_name = "友善"; break;
+    case CombatFaction::Neutral: faction_name = "中立"; break;
+    }
+    ui.label(std::format("阵营: {} | 状态: {} | 击杀: {} | 总伤害: {:.0f}",
+                         faction_name,
+                         cb->dead ? "阵亡" : (cb->in_combat ? "战斗中" : "脱战"),
+                         cb->kills, cb->total_damage_dealt),
+             cb->dead ? math::Color{1.0f, 0.36f, 0.32f, 1.0f} : math::Color{0.64f, 0.86f, 0.72f, 1.0f});
+
+    ui.progress_bar(cb->hp_ratio(), std::format("HP {:.0f} / {:.0f}", cb->hp, cb->max_hp), 16.0f,
+                    cb->faction == CombatFaction::Enemy ? math::Color{0.84f, 0.22f, 0.20f, 1.0f}
+                                                        : math::Color{0.20f, 0.76f, 0.36f, 1.0f});
+    ui.progress_bar(cb->resource_ratio(), std::format("能量 {:.0f} / {:.0f}", cb->resource, cb->max_resource), 14.0f,
+                    {0.24f, 0.56f, 0.96f, 1.0f});
+
+    if (ui.button("玩家阵营")) cb->faction = CombatFaction::Player;
+    ui.same_line();
+    if (ui.button("敌对阵营")) cb->faction = CombatFaction::Enemy;
+    ui.same_line();
+    if (ui.button("友善")) cb->faction = CombatFaction::Friendly;
+    ui.same_line();
+    if (ui.button("中立")) cb->faction = CombatFaction::Neutral;
+
+    ui.slider_int("等级", cb->level, 1, 80);
+    ui.slider_float("最大生命", cb->max_hp, 10.0f, 5000.0f);
+    ui.slider_float("当前生命", cb->hp, 0.0f, std::max(cb->max_hp, 1.0f));
+    ui.slider_float("护甲", cb->armor, 0.0f, 500.0f);
+    ui.slider_float("暴击率", cb->crit_chance, 0.0f, 1.0f);
+    ui.slider_float("姓名板高度", cb->nameplate_height, 0.5f, 5.0f);
+    ui.checkbox("死亡自动复活", cb->allow_respawn);
+    if (cb->allow_respawn) {
+        ui.slider_float("复活延迟 (s)", cb->respawn_delay_sec, 0.5f, 30.0f);
+    }
+
+    if (ui.button("装填默认 WoW 技能")) {
+        cb->skills = make_default_wow_skills();
+    }
+    ui.same_line();
+    if (ui.button("满血复活")) {
+        cb->dead = false;
+        cb->death_timer = 0.0f;
+        cb->hp = cb->max_hp;
+        cb->resource = cb->max_resource;
+        if (auto* anim = world.try_get<AnimatorComponent>(selected_entity)) {
+            anim->state_machine.set_bool("dead", false);
+        }
+    }
+    ui.label(std::format("已装配技能: {} 个 | 当前锁定: {}",
+                         cb->skills.size(),
+                         cb->target_name.empty() ? "(无)" : cb->target_name),
+             {0.62f, 0.78f, 0.92f, 1.0f});
+    ui.pop_id();
+}
+
+void draw_combat_enemy_ai_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selected_entity) {
+    auto& world = scene.world();
+    auto* ai = world.try_get<CombatEnemyAiComponent>(selected_entity);
+    if (!ai) return;
+
+    ui.push_id("CombatEnemyAiComponent");
+    if (!ui.collapsing_header("CombatEnemyAiComponent", true)) {
+        ui.pop_id();
+        return;
+    }
+
+    const char* st_name = "巡逻";
+    switch (ai->state) {
+    case EnemyAiState::Patrol: st_name = "巡逻 (Patrol)"; break;
+    case EnemyAiState::Alert: st_name = "警戒 (Alert)"; break;
+    case EnemyAiState::Chase: st_name = "追击 (Chase)"; break;
+    case EnemyAiState::Attack: st_name = "攻击 (Attack)"; break;
+    case EnemyAiState::ReturnHome: st_name = "脱战回巢 (ReturnHome)"; break;
+    case EnemyAiState::Dead: st_name = "已阵亡 (Dead)"; break;
+    }
+    ui.label(std::format("AI 状态: {} | 巡逻点: {}", st_name, ai->patrol_points.size()),
+             {0.96f, 0.80f, 0.42f, 1.0f});
+    ui.checkbox("启用敌怪 AI", ai->enabled);
+    ui.slider_float("警戒半径 (m)", ai->aggro_radius, 1.0f, 35.0f);
+    ui.slider_float("脱战半径 (m)", ai->leash_radius, 3.0f, 60.0f);
+    ui.slider_float("攻击距离 (m)", ai->attack_range, 0.8f, 20.0f);
+    ui.slider_float("巡逻速度", ai->patrol_speed, 0.5f, 10.0f);
+    ui.slider_float("追击速度", ai->chase_speed, 1.0f, 15.0f);
+    ui.slider_float("攻击间隔 (s)", ai->attack_interval, 0.4f, 6.0f);
+    if (ui.button("将当前位置设为巡逻点")) {
+        if (const auto* tf = world.try_get<TransformComponent>(selected_entity)) {
+            ai->patrol_points.push_back(tf->local.position);
+        }
+    }
+    ui.same_line();
+    if (ui.button("清空巡逻点")) {
+        ai->patrol_points.clear();
+        ai->current_patrol_index = 0;
     }
     ui.pop_id();
 }
@@ -1391,6 +1524,8 @@ void ReflectInspector::draw_entity_inspector(
     draw_bone_socket_panel(ui, scene, selected_entity);
     draw_character_controller_panel(ui, scene, selected_entity);
     draw_spring_arm_camera_panel(ui, scene, selected_entity);
+    draw_combatant_panel(ui, scene, selected_entity);
+    draw_combat_enemy_ai_panel(ui, scene, selected_entity);
     draw_component_ui_if_present<NavAgentComponent>(ui, world, selected_entity, registry);
     if (auto* nav = world.try_get<NavAgentComponent>(selected_entity)) {
         ui.push_id("nav_agent_actions");
@@ -1585,6 +1720,26 @@ void ReflectInspector::draw_entity_inspector(
         } else if (ui.button("- 移除 SpringArmCamera", {-1.0f, 0.0f})) {
             world.remove<SpringArmCameraComponent>(selected_entity);
         }
+
+        if (!world.has<CombatantComponent>(selected_entity)) {
+            if (ui.button("+ 添加战斗单位 (Combatant)", {-1.0f, 0.0f})) {
+                world.emplace<CombatantComponent>(selected_entity, CombatantComponent{
+                    .faction = CombatFaction::Enemy,
+                    .skills = make_default_enemy_skills(),
+                    .allow_respawn = true,
+                });
+            }
+        } else if (ui.button("- 移除 Combatant", {-1.0f, 0.0f})) {
+            world.remove<CombatantComponent>(selected_entity);
+        }
+
+        if (!world.has<CombatEnemyAiComponent>(selected_entity)) {
+            if (ui.button("+ 添加敌怪 AI (CombatEnemyAi)", {-1.0f, 0.0f})) {
+                world.emplace<CombatEnemyAiComponent>(selected_entity, CombatEnemyAiComponent{});
+            }
+        } else if (ui.button("- 移除 CombatEnemyAi", {-1.0f, 0.0f})) {
+            world.remove<CombatEnemyAiComponent>(selected_entity);
+        }
     }
 }
 
@@ -1643,6 +1798,8 @@ void ReflectInspector::draw_ui(
     draw_bone_socket_panel(ui, scene, selected_entity);
     draw_character_controller_panel(ui, scene, selected_entity);
     draw_spring_arm_camera_panel(ui, scene, selected_entity);
+    draw_combatant_panel(ui, scene, selected_entity);
+    draw_combat_enemy_ai_panel(ui, scene, selected_entity);
     draw_component_ui_if_present<NavAgentComponent>(ui, world, selected_entity, registry);
     if (auto* nav = world.try_get<NavAgentComponent>(selected_entity)) {
         ui.push_id("nav_agent_actions");

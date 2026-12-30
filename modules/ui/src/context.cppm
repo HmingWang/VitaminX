@@ -157,12 +157,17 @@ public:
     void push_button_colors(math::Color normal, math::Color hovered, math::Color active);
     void pop_button_colors();
 
-    // 视口叠加层 2D 矢量绘制（供 3D Gizmo 使用）
+    // 视口叠加层 2D 矢量绘制（供 3D Gizmo 与运行时 HUD 使用）
+    bool begin_hud_overlay(std::string_view id, math::Vec2 pos, math::Vec2 size);
+    void end_hud_overlay();
     void draw_line(math::Vec2 a, math::Vec2 b, math::Color col, f32 thickness = 2.0f);
+    void draw_rect_filled(math::Vec2 min_pos, math::Vec2 max_pos, math::Color col, f32 rounding = 0.0f);
+    void draw_rect(math::Vec2 min_pos, math::Vec2 max_pos, math::Color col, f32 rounding = 0.0f, f32 thickness = 1.5f);
     void draw_circle(math::Vec2 center, f32 radius, math::Color col, f32 thickness = 2.0f, i32 segments = 32);
     void draw_circle_filled(math::Vec2 center, f32 radius, math::Color col, i32 segments = 16);
     void draw_triangle_filled(math::Vec2 a, math::Vec2 b, math::Vec2 c, math::Color col);
     void draw_text_at(math::Vec2 pos, std::string_view text, math::Color col);
+    math::Vec2 calc_text_size(std::string_view text) const;
 
     // 供高级用户或扩展插件访问底层 ImGuiContext*
     void* raw_imgui_context() noexcept;

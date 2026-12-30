@@ -37,6 +37,7 @@ import :assets;
 import :animation;
 import :particles;
 import :scene;
+import :combat;
 import :inspector;
 
 export namespace vx::engine {
@@ -63,6 +64,7 @@ struct ScriptApiContext {
     platform::IWindow* window{nullptr};
     ScriptEventBus* script_events{nullptr};
     const platform::InputActionMap* actions{nullptr};
+    CombatSystemState* combat{nullptr};
     const reflect::TypeRegistry* registry{&reflect::TypeRegistry::global()};
 };
 

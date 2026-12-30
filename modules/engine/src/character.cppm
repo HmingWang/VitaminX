@@ -11,7 +11,7 @@
 //   CharacterControllerComponent（theoretical_jump_height/theoretical_air_time）
 //   SpringArmCameraComponent（add_look_delta/add_zoom_delta/yaw_rad/forward）
 //   apply_wow_character_preset(), apply_action_character_preset(), apply_wow_camera_preset()
-//   make_demo_skinned_humanoid()
+//   make_demo_skinned_humanoid(), make_demo_combat_humanoid()
 //   resolve_locomotion_clips(), resolve_socket_bone_name()
 //   configure_locomotion_state_machine(), apply_character_locomotion()
 //   fit_capsule_to_bounds(), estimate_model_yaw_offset_deg(), apply_character_rotation()
@@ -52,12 +52,22 @@ struct LocomotionClipBindings {
     usize run_clip{0};
     usize backward_clip{0};
     usize jump_clip{0};
+    usize jump_start_clip{0};
+    usize jump_end_clip{0};
     usize attack_clip{0};
+    usize cast_clip{0};
+    usize hit_clip{0};
+    usize death_clip{0};
     bool has_walk{false};
     bool has_run{false};
     bool has_backward{false};
     bool has_jump{false};
+    bool has_jump_start{false};
+    bool has_jump_end{false};
     bool has_attack{false};
+    bool has_cast{false};
+    bool has_hit{false};
+    bool has_death{false};
 };
 
 // 第三人称胶囊体角色控制器组件（默认采用魔兽世界权威移动与跳跃参数）
@@ -100,7 +110,12 @@ struct CharacterControllerComponent {
     std::string run_clip_name{};
     std::string backward_clip_name{};
     std::string jump_clip_name{};
+    std::string jump_start_clip_name{};
+    std::string jump_end_clip_name{};
     std::string attack_clip_name{};
+    std::string cast_clip_name{};
+    std::string hit_clip_name{};
+    std::string death_clip_name{};
 
     // 输入与运行态
     math::Vec2 move_input{0.0f, 0.0f};
@@ -229,6 +244,9 @@ void apply_wow_camera_preset(SpringArmCameraComponent& arm) noexcept;
 
 // 生成 13 骨骼程序化人形演示角色（含 Stand/Walk/Run/Jump/Attack 5 个动作与事件）
 SkeletonAsset make_demo_skinned_humanoid();
+
+// 生成 13 骨骼战斗人形演示角色（含完整 10 个动作：三段跳与施法/受击/死亡，可自定义铠甲主色）
+SkeletonAsset make_demo_combat_humanoid(math::Color armor_color = {0.22f, 0.62f, 0.90f, 1.0f});
 
 // 按名称规则自动匹配骨骼资产中的 Idle/Walk/Run/Jump/Attack 动作剪辑
 LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noexcept;

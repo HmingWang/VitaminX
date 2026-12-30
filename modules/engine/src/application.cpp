@@ -262,6 +262,13 @@ void Application::register_builtin_systems() {
                          })
         .exclusive();
 
+    // 战斗系统推进（技能冷却、施法读条、弹道投射物、AI 敌怪闭环、VFX 与飘字）
+    schedule_.add_system(ecs::Stage::Update, "engine.combat_update",
+                         [this](ecs::SystemContext& ctx) {
+                             step_combat_system(scene_, combat_state_, static_cast<f32>(ctx.dt), audio_.get());
+                         })
+        .exclusive();
+
     // 骨骼动画推进系统（含交叉融合、状态机转移与时间轴事件）
     schedule_.add_system(ecs::Stage::Update, "engine.animation_update",
                          [](ecs::SystemContext& ctx) {
@@ -550,6 +557,7 @@ Status Application::initialize(const EngineConfig& config) {
                 .window = window_.get(),
                 .script_events = &script_events_,
                 .actions = &actions_,
+                .combat = &combat_state_,
                 .registry = &reflect::TypeRegistry::global(),
             });
             !bind_st) {
@@ -632,15 +640,52 @@ Status Application::step_frame() {
         const bool auto_run_pressed =
             input.is_key_pressed(platform::KeyCode::R) ||
             (allow_mouse && input.is_mouse_pressed(platform::MouseButton::Middle));
-        if (jump_pressed || attack_pressed || walk_toggle_pressed || auto_run_pressed) {
+        const bool tab_pressed = input.is_key_pressed(platform::KeyCode::Tab);
+        const bool esc_pressed = input.is_key_pressed(platform::KeyCode::Escape);
+        i32 skill_slot_pressed = -1;
+        if (input.is_key_pressed(platform::KeyCode::Num1)) skill_slot_pressed = 0;
+        else if (input.is_key_pressed(platform::KeyCode::Num2)) skill_slot_pressed = 1;
+        else if (input.is_key_pressed(platform::KeyCode::Num3)) skill_slot_pressed = 2;
+        else if (input.is_key_pressed(platform::KeyCode::Num4)) skill_slot_pressed = 3;
+
+        if (jump_pressed || attack_pressed || walk_toggle_pressed || auto_run_pressed ||
+            tab_pressed || esc_pressed || skill_slot_pressed >= 0) {
+            std::vector<ecs::Entity> pending_attack_cast_entities;
+            std::vector<std::pair<ecs::Entity, usize>> pending_skill_casts;
             scene_.world().view<CharacterControllerComponent>().each(
-                [jump_pressed, attack_pressed, walk_toggle_pressed, auto_run_pressed](CharacterControllerComponent& cc) {
+                [&](ecs::Entity e, CharacterControllerComponent& cc) {
                     if (!cc.enabled || !cc.accept_input) return;
                     if (jump_pressed) cc.jump_requested = true;
-                    if (attack_pressed) cc.attack_requested = true;
                     if (walk_toggle_pressed) cc.walk_toggle = !cc.walk_toggle;
                     if (auto_run_pressed) cc.auto_run = !cc.auto_run;
+                    if (tab_pressed) {
+                        (void)cycle_combat_target(scene_.world(), e);
+                    }
+                    if (esc_pressed) {
+                        clear_combat_target(scene_.world(), e);
+                    }
+                    if (skill_slot_pressed >= 0) {
+                        pending_skill_casts.emplace_back(e, static_cast<usize>(skill_slot_pressed));
+                    }
+                    if (attack_pressed) {
+                        if (const auto* combat = scene_.world().try_get<CombatantComponent>(e);
+                            combat != nullptr && !combat->skills.empty()) {
+                            pending_attack_cast_entities.push_back(e);
+                        } else {
+                            cc.attack_requested = true;
+                        }
+                    }
                 });
+            for (const auto& [e, slot] : pending_skill_casts) {
+                (void)try_cast_skill(scene_, e, slot, &combat_state_, audio_.get());
+            }
+            for (const ecs::Entity e : pending_attack_cast_entities) {
+                if (!try_cast_skill(scene_, e, 0, &combat_state_, audio_.get())) {
+                    if (auto* cc = scene_.world().try_get<CharacterControllerComponent>(e)) {
+                        cc->attack_requested = true;
+                    }
+                }
+            }
         }
     }
 
@@ -790,6 +835,7 @@ void Application::shutdown() {
     ui_.reset();
     scripts_.reset();
     script_events_.clear();
+    combat_state_.clear();
     async_loader_.reset();
     assets_.reset();
     physics_.reset();

@@ -1120,10 +1120,52 @@ void UiContext::pop_button_colors() {
     ImGui::PopStyleColor(3);
 }
 
+bool UiContext::begin_hud_overlay(std::string_view id, math::Vec2 pos, math::Vec2 size) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::SetNextWindowPos(ImVec2{pos.x, pos.y}, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2{std::max(1.0f, size.x), std::max(1.0f, size.y)}, ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0.0f, 0.0f});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    const std::string s = to_null_terminated(id);
+    const ImGuiWindowFlags flags =
+        ImGuiWindowFlags_NoDecoration |
+        ImGuiWindowFlags_NoInputs |
+        ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoFocusOnAppearing |
+        ImGuiWindowFlags_NoBringToFrontOnFocus |
+        ImGuiWindowFlags_NoBackground;
+    const bool visible = ImGui::Begin(s.c_str(), nullptr, flags);
+    ImGui::PopStyleVar(2);
+    if (!visible) {
+        // 与 begin_window/begin_child 保持一致：返回 false 时内部自动补调 End()
+        ImGui::End();
+    }
+    return visible;
+}
+
+void UiContext::end_hud_overlay() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::End();
+}
+
 void UiContext::draw_line(math::Vec2 a, math::Vec2 b, math::Color col, f32 thickness) {
     ImGui::SetCurrentContext(impl_->ctx);
     const ImU32 c = ImGui::ColorConvertFloat4ToU32(ImVec4{col.r, col.g, col.b, col.a});
     ImGui::GetWindowDrawList()->AddLine(ImVec2{a.x, a.y}, ImVec2{b.x, b.y}, c, thickness);
+}
+
+void UiContext::draw_rect_filled(math::Vec2 min_pos, math::Vec2 max_pos, math::Color col, f32 rounding) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImU32 c = ImGui::ColorConvertFloat4ToU32(ImVec4{col.r, col.g, col.b, col.a});
+    ImGui::GetWindowDrawList()->AddRectFilled(ImVec2{min_pos.x, min_pos.y}, ImVec2{max_pos.x, max_pos.y}, c, rounding);
+}
+
+void UiContext::draw_rect(math::Vec2 min_pos, math::Vec2 max_pos, math::Color col, f32 rounding, f32 thickness) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImU32 c = ImGui::ColorConvertFloat4ToU32(ImVec4{col.r, col.g, col.b, col.a});
+    ImGui::GetWindowDrawList()->AddRect(ImVec2{min_pos.x, min_pos.y}, ImVec2{max_pos.x, max_pos.y}, c, rounding, 0, thickness);
 }
 
 void UiContext::draw_circle(math::Vec2 center, f32 radius, math::Color col, f32 thickness, i32 segments) {
@@ -1148,6 +1190,15 @@ void UiContext::draw_text_at(math::Vec2 pos, std::string_view text, math::Color 
     ImGui::SetCurrentContext(impl_->ctx);
     const ImU32 c = ImGui::ColorConvertFloat4ToU32(ImVec4{col.r, col.g, col.b, col.a});
     ImGui::GetWindowDrawList()->AddText(ImVec2{pos.x, pos.y}, c, text.data(), text.data() + text.size());
+}
+
+math::Vec2 UiContext::calc_text_size(std::string_view text) const {
+    if (!impl_ || !impl_->ctx || text.empty()) {
+        return {0.0f, 0.0f};
+    }
+    ImGui::SetCurrentContext(impl_->ctx);
+    const ImVec2 sz = ImGui::CalcTextSize(text.data(), text.data() + text.size());
+    return {sz.x, sz.y};
 }
 
 void* UiContext::raw_imgui_context() noexcept {

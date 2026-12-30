@@ -390,7 +390,12 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             cc_obj.set("run_clip_name", cc->run_clip_name);
             cc_obj.set("backward_clip_name", cc->backward_clip_name);
             cc_obj.set("jump_clip_name", cc->jump_clip_name);
+            cc_obj.set("jump_start_clip_name", cc->jump_start_clip_name);
+            cc_obj.set("jump_end_clip_name", cc->jump_end_clip_name);
             cc_obj.set("attack_clip_name", cc->attack_clip_name);
+            cc_obj.set("cast_clip_name", cc->cast_clip_name);
+            cc_obj.set("hit_clip_name", cc->hit_clip_name);
+            cc_obj.set("death_clip_name", cc->death_clip_name);
             item.set("character_controller", std::move(cc_obj));
         }
 
@@ -432,6 +437,65 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             nav_obj.set("loop_patrol", nav->loop_patrol);
             nav_obj.set("target_position", vec3_to_json(nav->target_position));
             item.set("nav_agent", std::move(nav_obj));
+        }
+
+        if (const auto* cb = world.try_get<CombatantComponent>(e)) {
+            io::JsonValue cb_obj = io::JsonValue::object();
+            cb_obj.set("faction", static_cast<i64>(cb->faction));
+            cb_obj.set("level", static_cast<i64>(cb->level));
+            cb_obj.set("hp", static_cast<f64>(cb->hp));
+            cb_obj.set("max_hp", static_cast<f64>(cb->max_hp));
+            cb_obj.set("resource", static_cast<f64>(cb->resource));
+            cb_obj.set("max_resource", static_cast<f64>(cb->max_resource));
+            cb_obj.set("resource_regen", static_cast<f64>(cb->resource_regen));
+            cb_obj.set("armor", static_cast<f64>(cb->armor));
+            cb_obj.set("crit_chance", static_cast<f64>(cb->crit_chance));
+            cb_obj.set("crit_multiplier", static_cast<f64>(cb->crit_multiplier));
+            cb_obj.set("gcd_duration", static_cast<f64>(cb->gcd_duration));
+            cb_obj.set("nameplate_height", static_cast<f64>(cb->nameplate_height));
+            cb_obj.set("target_name", cb->target_name);
+            cb_obj.set("allow_respawn", cb->allow_respawn);
+            cb_obj.set("respawn_delay_sec", static_cast<f64>(cb->respawn_delay_sec));
+            io::JsonValue skills_arr = io::JsonValue::array();
+            for (const auto& sk : cb->skills) {
+                io::JsonValue so = io::JsonValue::object();
+                so.set("id", sk.id);
+                so.set("display_name", sk.display_name);
+                so.set("hotkey_label", sk.hotkey_label);
+                so.set("type", static_cast<i64>(sk.type));
+                so.set("damage_or_heal", static_cast<f64>(sk.damage_or_heal));
+                so.set("resource_cost", static_cast<f64>(sk.resource_cost));
+                so.set("cooldown_sec", static_cast<f64>(sk.cooldown_sec));
+                so.set("cast_time_sec", static_cast<f64>(sk.cast_time_sec));
+                so.set("range", static_cast<f64>(sk.range));
+                so.set("radius", static_cast<f64>(sk.radius));
+                so.set("arc_deg", static_cast<f64>(sk.arc_deg));
+                so.set("projectile_speed", static_cast<f64>(sk.projectile_speed));
+                so.set("triggers_gcd", sk.triggers_gcd);
+                so.set("requires_target", sk.requires_target);
+                so.set("requires_facing", sk.requires_facing);
+                so.set("vfx_color", color_to_json(sk.vfx_color));
+                skills_arr.push(std::move(so));
+            }
+            cb_obj.set("skills", std::move(skills_arr));
+            item.set("combatant", std::move(cb_obj));
+        }
+
+        if (const auto* ai = world.try_get<CombatEnemyAiComponent>(e)) {
+            io::JsonValue ai_obj = io::JsonValue::object();
+            ai_obj.set("enabled", ai->enabled);
+            ai_obj.set("aggro_radius", static_cast<f64>(ai->aggro_radius));
+            ai_obj.set("leash_radius", static_cast<f64>(ai->leash_radius));
+            ai_obj.set("attack_range", static_cast<f64>(ai->attack_range));
+            ai_obj.set("patrol_speed", static_cast<f64>(ai->patrol_speed));
+            ai_obj.set("chase_speed", static_cast<f64>(ai->chase_speed));
+            ai_obj.set("attack_interval", static_cast<f64>(ai->attack_interval));
+            io::JsonValue pts = io::JsonValue::array();
+            for (const auto& p : ai->patrol_points) {
+                pts.push(vec3_to_json(p));
+            }
+            ai_obj.set("patrol_points", std::move(pts));
+            item.set("combat_enemy_ai", std::move(ai_obj));
         }
 
         if (const auto* bc = world.try_get<BoundsComponent>(e); bc && bc->local_bounds.is_valid()) {
@@ -781,6 +845,8 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                 anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_beacon());
             } else if (anim.asset_path == "procedural:demo_humanoid") {
                 anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+            } else if (anim.asset_path == "procedural:demo_combat_humanoid") {
+                anim.asset = std::make_shared<SkeletonAsset>(make_demo_combat_humanoid());
             } else if (anim.asset_path.starts_with('/') && vfs != nullptr) {
                 if (auto loaded = load_gltf_skinned_asset(*vfs, anim.asset_path)) {
                     anim.asset = std::make_shared<SkeletonAsset>(std::move(*loaded));
@@ -883,7 +949,12 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_str("run_clip_name", cc.run_clip_name);
             load_str("backward_clip_name", cc.backward_clip_name);
             load_str("jump_clip_name", cc.jump_clip_name);
+            load_str("jump_start_clip_name", cc.jump_start_clip_name);
+            load_str("jump_end_clip_name", cc.jump_end_clip_name);
             load_str("attack_clip_name", cc.attack_clip_name);
+            load_str("cast_clip_name", cc.cast_clip_name);
+            load_str("hit_clip_name", cc.hit_clip_name);
+            load_str("death_clip_name", cc.death_clip_name);
             if (cc.drive_animator) {
                 if (auto* anim = world.try_get<AnimatorComponent>(e);
                     anim && anim->asset && anim->state_machine.states.empty()) {
@@ -961,6 +1032,110 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             }
             nav.repath_requested = true;
             world.emplace<NavAgentComponent>(e, std::move(nav));
+        }
+
+        if (const auto* cb_val = item.find("combatant"); cb_val && cb_val->is_object()) {
+            CombatantComponent cb{};
+            auto load_f32 = [&](std::string_view key, f32& dst) {
+                if (const auto* jv = cb_val->find(key)) {
+                    if (auto v = jv->as_f64()) dst = static_cast<f32>(*v);
+                }
+            };
+            auto load_bool = [&](std::string_view key, bool& dst) {
+                if (const auto* jv = cb_val->find(key)) {
+                    if (auto b = jv->as_bool()) dst = *b;
+                }
+            };
+            if (const auto* fac = cb_val->find("faction")) {
+                if (auto v = fac->as_i64()) cb.faction = static_cast<CombatFaction>(*v);
+            }
+            if (const auto* lv = cb_val->find("level")) {
+                if (auto v = lv->as_i64()) cb.level = static_cast<i32>(*v);
+            }
+            load_f32("hp", cb.hp);
+            load_f32("max_hp", cb.max_hp);
+            load_f32("resource", cb.resource);
+            load_f32("max_resource", cb.max_resource);
+            load_f32("resource_regen", cb.resource_regen);
+            load_f32("armor", cb.armor);
+            load_f32("crit_chance", cb.crit_chance);
+            load_f32("crit_multiplier", cb.crit_multiplier);
+            load_f32("gcd_duration", cb.gcd_duration);
+            load_f32("nameplate_height", cb.nameplate_height);
+            if (const auto* tn = cb_val->find("target_name")) {
+                if (auto s = tn->as_string()) cb.target_name = std::string{*s};
+            }
+            load_bool("allow_respawn", cb.allow_respawn);
+            load_f32("respawn_delay_sec", cb.respawn_delay_sec);
+            if (const auto* s_arr = cb_val->find("skills"); s_arr && s_arr->is_array()) {
+                for (const auto& sv : *s_arr->as_array()) {
+                    if (!sv.is_object()) continue;
+                    SkillDefinition sk{};
+                    auto sf = [&](std::string_view k, f32& d) {
+                        if (const auto* j = sv.find(k)) {
+                            if (auto v = j->as_f64()) d = static_cast<f32>(*v);
+                        }
+                    };
+                    auto sb = [&](std::string_view k, bool& d) {
+                        if (const auto* j = sv.find(k)) {
+                            if (auto b = j->as_bool()) d = *b;
+                        }
+                    };
+                    auto ss = [&](std::string_view k, std::string& d) {
+                        if (const auto* j = sv.find(k)) {
+                            if (auto s = j->as_string()) d = std::string{*s};
+                        }
+                    };
+                    ss("id", sk.id);
+                    ss("display_name", sk.display_name);
+                    ss("hotkey_label", sk.hotkey_label);
+                    if (const auto* tv = sv.find("type")) {
+                        if (auto v = tv->as_i64()) sk.type = static_cast<SkillType>(*v);
+                    }
+                    sf("damage_or_heal", sk.damage_or_heal);
+                    sf("resource_cost", sk.resource_cost);
+                    sf("cooldown_sec", sk.cooldown_sec);
+                    sf("cast_time_sec", sk.cast_time_sec);
+                    sf("range", sk.range);
+                    sf("radius", sk.radius);
+                    sf("arc_deg", sk.arc_deg);
+                    sf("projectile_speed", sk.projectile_speed);
+                    sb("triggers_gcd", sk.triggers_gcd);
+                    sb("requires_target", sk.requires_target);
+                    sb("requires_facing", sk.requires_facing);
+                    if (const auto* vc = sv.find("vfx_color")) {
+                        if (auto c = json_to_color(*vc)) sk.vfx_color = *c;
+                    }
+                    cb.skills.push_back(std::move(sk));
+                }
+            }
+            world.emplace<CombatantComponent>(e, std::move(cb));
+        }
+
+        if (const auto* ai_val = item.find("combat_enemy_ai"); ai_val && ai_val->is_object()) {
+            CombatEnemyAiComponent ai{};
+            auto af = [&](std::string_view k, f32& d) {
+                if (const auto* j = ai_val->find(k)) {
+                    if (auto v = j->as_f64()) d = static_cast<f32>(*v);
+                }
+            };
+            if (const auto* en = ai_val->find("enabled")) {
+                if (auto b = en->as_bool()) ai.enabled = *b;
+            }
+            af("aggro_radius", ai.aggro_radius);
+            af("leash_radius", ai.leash_radius);
+            af("attack_range", ai.attack_range);
+            af("patrol_speed", ai.patrol_speed);
+            af("chase_speed", ai.chase_speed);
+            af("attack_interval", ai.attack_interval);
+            if (const auto* pts = ai_val->find("patrol_points"); pts && pts->is_array()) {
+                for (const auto& pv : *pts->as_array()) {
+                    if (auto v = json_to_vec3(pv)) {
+                        ai.patrol_points.push_back(*v);
+                    }
+                }
+            }
+            world.emplace<CombatEnemyAiComponent>(e, std::move(ai));
         }
 
         if (const auto* bc_val = item.find("bounds"); bc_val && bc_val->is_object() && !world.has<BoundsComponent>(e)) {

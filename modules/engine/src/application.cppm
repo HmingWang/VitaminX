@@ -32,6 +32,7 @@ import :components;
 import :assets;
 import :character;
 import :scene;
+import :combat;
 import :renderer;
 import :hot_reload;
 import :inspector;
@@ -139,6 +140,8 @@ public:
     const ScriptEventBus& script_events() const noexcept { return script_events_; }
     platform::InputActionMap& actions() noexcept { return actions_; }
     const platform::InputActionMap& actions() const noexcept { return actions_; }
+    CombatSystemState& combat_state() noexcept { return combat_state_; }
+    const CombatSystemState& combat_state() const noexcept { return combat_state_; }
     AsyncAssetLoader& async_loader() noexcept { return *async_loader_; }
     void set_inspected_entity(ecs::Entity entity) noexcept { inspected_entity_ = entity; }
     ecs::Entity inspected_entity() const noexcept { return inspected_entity_; }
@@ -186,6 +189,7 @@ private:
     std::unique_ptr<script::ScriptEngine> scripts_{};
     ScriptEventBus script_events_{};
     platform::InputActionMap actions_{};
+    CombatSystemState combat_state_{};
     std::unique_ptr<AsyncAssetLoader> async_loader_{};
     ecs::Entity inspected_entity_{ecs::Entity::invalid()};
     OverlayStats last_overlay_stats_{};

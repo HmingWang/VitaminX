@@ -301,6 +301,7 @@ add_executable(vx_tools_tests
     tools/test_phase25.cpp
     tools/test_phase27.cpp
     tools/test_phase28.cpp
+    tools/test_phase29.cpp
     tools/test_gltf_scene.cpp
 )
 

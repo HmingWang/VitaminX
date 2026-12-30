@@ -2,7 +2,7 @@
 
 一个从零打造的模块化 **C++23（`import std;`）** 瑞士军刀工具库。基础层保持零第三方依赖，面向 **Windows / macOS / Linux** 跨平台设计，最终目标是一个现代通用 3D/2D 游戏引擎（Vulkan 优先的 RHI 抽象、ECS 与工作窃取 `JobSystem` 驱动）。
 
-## 模块特性（Phase 1 – Phase 28）
+## 模块特性（Phase 1 – Phase 29）
 
 - **`vx.core`**（纯 C++23 模块，零导出宏）：
   - `:types` — 定宽标量别名、字节单位辅助函数、`NonCopyable` / `NonMovable`、带代际校验的强类型 `Handle<Tag>`、类型安全位标志 `Flags<Enum>`、`ScopeExit`、`Overloaded`、编译期 FNV-1a 与 `StringHash` / `_h32` / `_h64` 字面量。
@@ -58,7 +58,9 @@
   - `:debug_draw` — `DebugDraw` 3D 线框调试绘制器（线段/射线/AABB/坐标轴/网格/球体/视锥体）。
   - `:renderer2d` — `Renderer2D` 2D 精灵批渲染器（按 `(layer, texture)` 自动排序合批、旋转/锚点/UV 图集与 Alpha 混合）。
   - `:animation` — **256 骨骼**蒙皮动画（`SkinnedVertex3D`、`Joint::pre_transform` 兼容中间 Pivot 父节点、记忆化任意顺序求值、二分关键帧采样、双剪辑 Crossfade 交叉融合、`AnimationStateMachine` 含浮点阈值与 `OnClipFinished` 转移、时间轴事件、多材质贴图 `SkinnedSubMesh` 与高速流式 **glTF 2.0 `skins` + `animations` 完整加载器**）。
-  - `:character` — **第三人称角色控制**：胶囊体 `CharacterControllerComponent`（土狼时间、跳跃缓冲、相机相对移动、平滑转向与速度驱动动画状态机）、带 **5 射线探针防穿墙**的 `SpringArmCameraComponent`、13 骨骼程序化人形资产 `make_demo_skinned_humanoid()` 及面向外部 glTF 骨骼模型的动作剪辑/挂点骨骼智能适配；配套独立可玩演示 **`examples/third_person_demo/`**（`vx_third_person_demo`，优先加载 `bloodelffemale_hd.glb` 并自动回退程序化人形）与编辑器第三人称场景模板。
+  - `:character` — **第三人称角色控制**：胶囊体 `CharacterControllerComponent`（土狼时间、跳跃缓冲、相机相对移动、平滑转向、默认 **WoW 经典操作与跳跃物理**及 **三段跳 `JumpStart -> Jump -> JumpEnd` + 施法/受击/死亡状态机**）、带 **5 射线探针防穿墙**的 `SpringArmCameraComponent`、13 骨骼程序化人形资产 `make_demo_skinned_humanoid()` / `make_demo_combat_humanoid()` 及面向外部 glTF 骨骼模型的动作剪辑/朝向偏航/挂点骨骼智能适配；配套独立可玩演示 **`examples/third_person_demo/`**（`vx_third_person_demo`，优先加载 `bloodelffemale_hd.glb` 并自动回退程序化战斗人形）与编辑器第三人称战斗场景模板。
+  - `:combat` — **WoW 风格战斗与 AI 敌怪闭环**：阵营与敌对判定、Tab 智能切换/左键射线目标锁定、GCD 与独立技能冷却、瞬发/读条施法（含移动打断）、近战扇形/AOE/治疗/追踪弹道投射物、护甲减伤与暴击、巡逻/警戒/追击/攻击/脱战回巢/死亡复活 `CombatEnemyAiComponent`、命中粒子与 VFX 自动回收、飘字队列与 `CombatDamageEvent`。
+  - `:game_hud` — **游戏内运行时 HUD**：通过 `vx.ui` 透明叠加层矢量 API 绘制主角/目标头像血条框、底部 1–4 技能栏（含冷却遮罩与 GCD）、施法读条、3D 投影头顶姓名板/血条、上浮飘字伤害及状态横幅，在 `vx_third_person_demo` 与 `vx_editor` PIE 视口内无差异复用。
   - `:particles` — 3D 广告牌粒子发射器（`ParticleEmitterComponent` + `ParticleRenderer`，HDR 叠加发光自动触发 Bloom）。
   - `:async_loader` — 基于 `vx.async` 的多线程异步纹理/网格加载器（后台解码、主线程 GPU 上传）。
   - `:renderer` — `SceneRenderer`（592 B 场景 UBO、多贴图 PBR + 真实 **Split-Sum IBL**、`.hdr`/程序化天空盒、**3 级联 PSSM CSM** `D32_Float` 阴影图集 + 3×3 PCF、**SSAO + 5×5 双边滤波**、HDR `R16G16B16A16_Float` + 半分辨率 Bloom + ACES Filmic 色调映射 + **FXAA 3.11 抗锯齿**多 Pass `RenderGraph`）。

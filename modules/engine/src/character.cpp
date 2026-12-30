@@ -476,6 +476,121 @@ SkeletonAsset make_demo_skinned_humanoid() {
     return asset;
 }
 
+SkeletonAsset make_demo_combat_humanoid(math::Color armor_color) {
+    SkeletonAsset asset = make_demo_skinned_humanoid();
+
+    // 覆盖胸甲与双臂上段颜色（默认蓝色为第 3/5/8 组包围盒，每组 24 个顶点）
+    const auto recolor_range = [&](usize box_idx) {
+        const usize begin = box_idx * 24u;
+        const usize end = std::min(begin + 24u, asset.vertices.size());
+        for (usize i = begin; i < end; ++i) {
+            asset.vertices[i].color = armor_color;
+        }
+    };
+    recolor_range(2u); // 胸甲
+    recolor_range(4u); // 左大臂
+    recolor_range(7u); // 右大臂
+
+    // 5: JumpStart（起跳下蹲蓄力爆发，0.18s）
+    {
+        AnimationClip clip{.name = "JumpStart", .duration = 0.18f};
+        clip.channels.push_back(make_pos_channel(
+            1, {0.0f, 0.08f, 0.18f},
+            {{0.0f, 0.92f, 0.0f}, {0.0f, 0.78f, 0.0f}, {0.0f, 0.98f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            11, {0.0f, 0.08f, 0.18f},
+            {{0.0f, 0.0f, 0.0f}, {-26.0f, 0.0f, 0.0f}, {18.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            12, {0.0f, 0.08f, 0.18f},
+            {{0.0f, 0.0f, 0.0f}, {-26.0f, 0.0f, 0.0f}, {18.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            5, {0.0f, 0.08f, 0.18f},
+            {{0.0f, 0.0f, 4.0f}, {25.0f, 0.0f, 10.0f}, {-65.0f, 0.0f, 18.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            8, {0.0f, 0.08f, 0.18f},
+            {{0.0f, 0.0f, -4.0f}, {25.0f, 0.0f, -10.0f}, {-65.0f, 0.0f, -18.0f}}));
+        asset.clips.push_back(std::move(clip));
+    }
+
+    // 6: JumpEnd（落地屈膝缓冲回正，0.24s）
+    {
+        AnimationClip clip{.name = "JumpEnd", .duration = 0.24f};
+        clip.channels.push_back(make_pos_channel(
+            1, {0.0f, 0.10f, 0.24f},
+            {{0.0f, 0.90f, 0.0f}, {0.0f, 0.76f, 0.0f}, {0.0f, 0.92f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            2, {0.0f, 0.10f, 0.24f},
+            {{0.0f, 0.0f, 0.0f}, {-16.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            11, {0.0f, 0.10f, 0.24f},
+            {{-10.0f, 0.0f, 0.0f}, {-24.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            12, {0.0f, 0.10f, 0.24f},
+            {{-10.0f, 0.0f, 0.0f}, {-24.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
+        clip.events.push_back({.time_sec = 0.02f, .name = "footstep_land"});
+        asset.clips.push_back(std::move(clip));
+    }
+
+    // 7: SpellCast（双手前伸聚能施法，0.65s）
+    {
+        AnimationClip clip{.name = "SpellCast", .duration = 0.65f};
+        clip.channels.push_back(make_rot_channel(
+            3, {0.0f, 0.32f, 0.65f},
+            {{-8.0f, 0.0f, 0.0f}, {-14.0f, 0.0f, 0.0f}, {-8.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            5, {0.0f, 0.32f, 0.65f},
+            {{-78.0f, 16.0f, 14.0f}, {-96.0f, 22.0f, 18.0f}, {-78.0f, 16.0f, 14.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            8, {0.0f, 0.32f, 0.65f},
+            {{-78.0f, -16.0f, -14.0f}, {-96.0f, -22.0f, -18.0f}, {-78.0f, -16.0f, -14.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            6, {0.0f, 0.32f, 0.65f},
+            {{-24.0f, 0.0f, 0.0f}, {-36.0f, 0.0f, 0.0f}, {-24.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            9, {0.0f, 0.32f, 0.65f},
+            {{-24.0f, 0.0f, 0.0f}, {-36.0f, 0.0f, 0.0f}, {-24.0f, 0.0f, 0.0f}}));
+        asset.clips.push_back(std::move(clip));
+    }
+
+    // 8: CombatWound（受击后仰硬直，0.32s）
+    {
+        AnimationClip clip{.name = "CombatWound", .duration = 0.32f};
+        clip.channels.push_back(make_rot_channel(
+            2, {0.0f, 0.10f, 0.32f},
+            {{0.0f, 0.0f, 0.0f}, {22.0f, -10.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            4, {0.0f, 0.10f, 0.32f},
+            {{0.0f, 0.0f, 0.0f}, {26.0f, 8.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            5, {0.0f, 0.10f, 0.32f},
+            {{0.0f, 0.0f, 4.0f}, {32.0f, 0.0f, 22.0f}, {0.0f, 0.0f, 4.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            8, {0.0f, 0.10f, 0.32f},
+            {{0.0f, 0.0f, -4.0f}, {32.0f, 0.0f, -22.0f}, {0.0f, 0.0f, -4.0f}}));
+        asset.clips.push_back(std::move(clip));
+    }
+
+    // 9: Death（倒地阵亡，0.70s）
+    {
+        AnimationClip clip{.name = "Death", .duration = 0.70f};
+        clip.channels.push_back(make_pos_channel(
+            1, {0.0f, 0.35f, 0.70f},
+            {{0.0f, 0.92f, 0.0f}, {0.0f, 0.56f, -0.25f}, {0.0f, 0.18f, -0.45f}}));
+        clip.channels.push_back(make_rot_channel(
+            1, {0.0f, 0.35f, 0.70f},
+            {{0.0f, 0.0f, 0.0f}, {45.0f, 0.0f, 0.0f}, {86.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            5, {0.0f, 0.70f},
+            {{0.0f, 0.0f, 4.0f}, {-25.0f, 0.0f, 48.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            8, {0.0f, 0.70f},
+            {{0.0f, 0.0f, -4.0f}, {-20.0f, 0.0f, -48.0f}}));
+        asset.clips.push_back(std::move(clip));
+    }
+
+    return asset;
+}
+
 LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noexcept {
     LocomotionClipBindings out{};
     if (asset.clips.empty()) {
@@ -530,15 +645,33 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
         out.backward_clip = out.walk_clip;
     }
 
-    const std::array<std::string_view, 4> jump_exact{"jump", "jumpstart", "jump_start", "fall"};
+    const std::array<std::string_view, 2> jump_exact{"jump", "fall"};
     const std::array<std::string_view, 2> jump_prefix{"jump", "fall"};
     const std::array<std::string_view, 2> jump_sub{"jump", "fall"};
-    const std::array<std::string_view, 3> jump_excl{"end", "land", "double"};
+    const std::array<std::string_view, 4> jump_excl{"start", "end", "land", "double"};
     if (auto idx = find_clip_by_priority(lower_names, jump_exact, jump_prefix, jump_sub, jump_excl)) {
         out.jump_clip = *idx;
         out.has_jump = true;
     } else {
         out.jump_clip = out.idle_clip;
+    }
+
+    const std::array<std::string_view, 2> js_exact{"jumpstart", "jump_start"};
+    const std::array<std::string_view, 2> js_prefix{"jumpstart", "jump_start"};
+    if (auto idx = find_clip_by_priority(lower_names, js_exact, js_prefix, js_prefix, {})) {
+        out.jump_start_clip = *idx;
+        out.has_jump_start = true;
+        if (!out.has_jump) {
+            out.jump_clip = *idx;
+            out.has_jump = true;
+        }
+    }
+
+    const std::array<std::string_view, 5> je_exact{"jumpend", "jump_end", "jumpland", "jump_land", "land"};
+    const std::array<std::string_view, 5> je_prefix{"jumpend", "jump_end", "jumpland", "jump_land", "land"};
+    if (auto idx = find_clip_by_priority(lower_names, je_exact, je_prefix, je_prefix, {})) {
+        out.jump_end_clip = *idx;
+        out.has_jump_end = true;
     }
 
     const std::array<std::string_view, 7> atk_exact{
@@ -550,6 +683,38 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
         out.has_attack = true;
     } else {
         out.attack_clip = out.idle_clip;
+    }
+
+    const std::array<std::string_view, 5> cast_exact{
+        "spellcastdirected", "spellcastomni", "channelcastdirected", "spellcast", "cast"};
+    const std::array<std::string_view, 4> cast_prefix{"spellcast", "channelcast", "cast", "spell"};
+    const std::array<std::string_view, 3> cast_sub{"spellcast", "channelcast", "cast"};
+    if (auto idx = find_clip_by_priority(lower_names, cast_exact, cast_prefix, cast_sub, {})) {
+        out.cast_clip = *idx;
+        out.has_cast = true;
+    } else {
+        out.cast_clip = out.attack_clip;
+    }
+
+    const std::array<std::string_view, 4> hit_exact{"combatwound", "wound", "hit", "hurt"};
+    const std::array<std::string_view, 4> hit_prefix{"combatwound", "wound", "hit", "hurt"};
+    const std::array<std::string_view, 4> hit_sub{"combatwound", "wound", "hit", "hurt"};
+    if (auto idx = find_clip_by_priority(lower_names, hit_exact, hit_prefix, hit_sub, {})) {
+        out.hit_clip = *idx;
+        out.has_hit = true;
+    } else {
+        out.hit_clip = out.idle_clip;
+    }
+
+    const std::array<std::string_view, 3> death_exact{"death", "dead", "die"};
+    const std::array<std::string_view, 3> death_prefix{"death", "dead", "die"};
+    const std::array<std::string_view, 3> death_sub{"death", "dead", "die"};
+    const std::array<std::string_view, 1> death_excl{"stand"};
+    if (auto idx = find_clip_by_priority(lower_names, death_exact, death_prefix, death_sub, death_excl)) {
+        out.death_clip = *idx;
+        out.has_death = true;
+    } else {
+        out.death_clip = out.idle_clip;
     }
 
     return out;
@@ -581,9 +746,29 @@ LocomotionClipBindings resolve_locomotion_clips(
         out.jump_clip = *idx;
         out.has_jump = true;
     }
+    if (auto idx = find_clip_by_name(asset, cc.jump_start_clip_name)) {
+        out.jump_start_clip = *idx;
+        out.has_jump_start = true;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.jump_end_clip_name)) {
+        out.jump_end_clip = *idx;
+        out.has_jump_end = true;
+    }
     if (auto idx = find_clip_by_name(asset, cc.attack_clip_name)) {
         out.attack_clip = *idx;
         out.has_attack = true;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.cast_clip_name)) {
+        out.cast_clip = *idx;
+        out.has_cast = true;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.hit_clip_name)) {
+        out.hit_clip = *idx;
+        out.has_hit = true;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.death_clip_name)) {
+        out.death_clip = *idx;
+        out.has_death = true;
     }
     return out;
 }
@@ -661,25 +846,88 @@ void configure_locomotion_state_machine(
     sm.add_state({"Run", bindings.run_clip, 1.0f, true});
     sm.add_state({"WalkBack", bindings.has_backward ? bindings.backward_clip : bindings.walk_clip, 1.0f, true});
     sm.add_state({"Jump", bindings.jump_clip, 1.0f, true});
+    if (bindings.has_jump_start) {
+        sm.add_state({"JumpStart", bindings.jump_start_clip, 1.0f, false});
+    }
+    if (bindings.has_jump_end) {
+        sm.add_state({"JumpEnd", bindings.jump_end_clip, 1.0f, false});
+    }
     sm.add_state({"Attack", bindings.attack_clip, 1.0f, false});
+    sm.add_state({"Cast", bindings.has_cast ? bindings.cast_clip : bindings.attack_clip, 1.0f, true});
+    sm.add_state({"Hit", bindings.has_hit ? bindings.hit_clip : bindings.idle_clip, 1.0f, false});
+    sm.add_state({"Death", bindings.has_death ? bindings.death_clip : bindings.idle_clip, 1.0f, false});
 
-    // 高优先级一次性动作与空中状态转移
-    sm.add_transition({"*", "Attack", "attack", true, true, 0.10f, TransitionCompare::BoolOrTrigger, 0.0f});
+    // 显式存活状态集合，避免使用 "*" 通配符让 Death 状态被误触发切出
+    const std::initializer_list<std::string_view> kAliveStates =
+        bindings.has_jump_end
+            ? std::initializer_list<std::string_view>{"Idle", "Walk", "Run", "WalkBack", "Jump", "JumpEnd", "Attack", "Cast", "Hit"}
+            : std::initializer_list<std::string_view>{"Idle", "Walk", "Run", "WalkBack", "Jump", "Attack", "Cast", "Hit"};
+    const std::initializer_list<std::string_view> kGroundStates =
+        bindings.has_jump_end
+            ? std::initializer_list<std::string_view>{"Idle", "Walk", "Run", "WalkBack", "JumpEnd"}
+            : std::initializer_list<std::string_view>{"Idle", "Walk", "Run", "WalkBack"};
+
+    // 1. 最高优先级：死亡锁定与复活
+    sm.add_transition({"*", "Death", "dead", true, false, 0.12f, TransitionCompare::BoolOrTrigger, 0.0f});
+    sm.add_transition({"Death", "Idle", "dead", false, false, 0.18f, TransitionCompare::BoolOrTrigger, 0.0f});
+
+    // 2. 战斗动作：受击、施法、普攻（仅允许存活状态进入）
+    for (const auto st_name : kAliveStates) {
+        if (st_name != "Hit") {
+            sm.add_transition({std::string{st_name}, "Hit", "hit", true, true, 0.08f, TransitionCompare::BoolOrTrigger, 0.0f});
+        }
+    }
+    sm.add_transition({"Hit", "Idle", "", true, false, 0.14f, TransitionCompare::OnClipFinished, 0.0f});
+
+    for (const auto st_name : kGroundStates) {
+        sm.add_transition({std::string{st_name}, "Cast", "casting", true, false, 0.12f, TransitionCompare::BoolOrTrigger, 0.0f});
+    }
+    sm.add_transition({"Cast", "Idle", "casting", false, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
+
+    for (const auto st_name : kAliveStates) {
+        if (st_name != "Attack") {
+            sm.add_transition({std::string{st_name}, "Attack", "attack", true, true, 0.10f, TransitionCompare::BoolOrTrigger, 0.0f});
+        }
+    }
     sm.add_transition({"Attack", "Idle", "", true, false, 0.16f, TransitionCompare::OnClipFinished, 0.0f});
-    sm.add_transition({"*", "Jump", "jump", true, true, 0.10f, TransitionCompare::BoolOrTrigger, 0.0f});
-    sm.add_transition({"Idle", "Jump", "grounded", false, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
-    sm.add_transition({"Walk", "Jump", "grounded", false, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
-    sm.add_transition({"Run", "Jump", "grounded", false, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
-    sm.add_transition({"WalkBack", "Jump", "grounded", false, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
-    sm.add_transition({"Jump", "Idle", "grounded", true, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
 
-    // 倒退移动优先级高于速度融合，避免按 S 误进 Walk/Run
+    // 3. 跳跃三段衔接（JumpStart -> Jump -> JumpEnd -> Walk/Idle）
+    if (bindings.has_jump_start) {
+        for (const auto st_name : kGroundStates) {
+            sm.add_transition({std::string{st_name}, "JumpStart", "jump", true, true, 0.08f, TransitionCompare::BoolOrTrigger, 0.0f});
+        }
+        sm.add_transition({"JumpStart", "Jump", "", true, false, 0.10f, TransitionCompare::OnClipFinished, 0.0f});
+    } else {
+        for (const auto st_name : kAliveStates) {
+            if (st_name != "Jump") {
+                sm.add_transition({std::string{st_name}, "Jump", "jump", true, true, 0.10f, TransitionCompare::BoolOrTrigger, 0.0f});
+            }
+        }
+    }
+
+    for (const auto st_name : std::initializer_list<std::string_view>{"Idle", "Walk", "Run", "WalkBack"}) {
+        sm.add_transition({std::string{st_name}, "Jump", "grounded", false, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
+    }
+
+    if (bindings.has_jump_end) {
+        sm.add_transition({"Jump", "JumpEnd", "grounded", true, false, 0.08f, TransitionCompare::BoolOrTrigger, 0.0f});
+        if (bindings.has_jump_start) {
+            sm.add_transition({"JumpStart", "JumpEnd", "grounded", true, false, 0.08f, TransitionCompare::BoolOrTrigger, 0.0f});
+        }
+        // 落地移动立即打断缓冲后摇
+        sm.add_transition({"JumpEnd", "Walk", "speed", true, false, 0.12f, TransitionCompare::FloatGreaterEqual, walk_threshold});
+        sm.add_transition({"JumpEnd", "Idle", "", true, false, 0.16f, TransitionCompare::OnClipFinished, 0.0f});
+    } else {
+        sm.add_transition({"Jump", "Idle", "grounded", true, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
+    }
+
+    // 4. 倒退移动优先级高于速度融合，避免按 S 误进 Walk/Run
     sm.add_transition({"Idle", "WalkBack", "backward", true, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
     sm.add_transition({"Walk", "WalkBack", "backward", true, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
     sm.add_transition({"Run", "WalkBack", "backward", true, false, 0.14f, TransitionCompare::BoolOrTrigger, 0.0f});
     sm.add_transition({"WalkBack", "Idle", "backward", false, false, 0.16f, TransitionCompare::BoolOrTrigger, 0.0f});
 
-    // 速度阈值驱动的 Idle <-> Walk <-> Run 移动融合（更严格的 Run->Idle 须优先于 Run->Walk）
+    // 5. 速度阈值驱动的 Idle <-> Walk <-> Run 移动融合（更严格的 Run->Idle 须优先于 Run->Walk）
     sm.add_transition({"Idle", "Walk", "speed", true, false, 0.18f, TransitionCompare::FloatGreaterEqual, walk_threshold});
     sm.add_transition({"Walk", "Run", "speed", true, false, 0.18f, TransitionCompare::FloatGreaterEqual, run_threshold});
     sm.add_transition({"Run", "Idle", "speed", true, false, 0.22f, TransitionCompare::FloatLess, walk_threshold});
@@ -692,6 +940,8 @@ void configure_locomotion_state_machine(
     sm.set_bool("backward", false);
     sm.set_bool("grounded", true);
     sm.set_bool("falling", false);
+    sm.set_bool("casting", false);
+    sm.set_bool("dead", false);
 
     anim.clip_index = bindings.idle_clip;
     anim.time_sec = 0.0f;
@@ -1043,6 +1293,15 @@ void step_character_controller(
     const bool was_grounded = cc.grounded;
     const f32 prev_air_time = cc.air_time;
 
+    const bool is_dead = (anim != nullptr && anim->state_machine.get_bool("dead"));
+    if (is_dead) {
+        cc.jump_requested = false;
+        cc.jump_buffer_timer = 0.0f;
+        cc.attack_requested = false;
+        cc.auto_run = false;
+        cc.moving_backward = false;
+    }
+
     // 跳跃缓冲与土狼时间处理
     if (cc.jump_requested) {
         cc.jump_buffer_timer = cc.jump_buffer_sec;
@@ -1071,7 +1330,10 @@ void step_character_controller(
     math::Vec2 new_horiz{cc.velocity.x, cc.velocity.z};
     const math::Vec2 cur_horiz{cc.velocity.x, cc.velocity.z};
 
-    if (cc.control_mode == CharacterControlMode::WowMmo) {
+    if (is_dead) {
+        new_horiz = move_towards_vec2(cur_horiz, {0.0f, 0.0f}, std::max(cc.deceleration, 0.0f) * dt);
+        cc.air_launch_velocity = new_horiz;
+    } else if (cc.control_mode == CharacterControlMode::WowMmo) {
         // WoW 键盘原地转向（未按住鼠标右键转向时生效，空中同样允许转向但不改变惯性轨迹）
         if (!cc.mouse_steer_active && std::abs(cc.turn_input) > 1e-4f) {
             cc.facing_yaw_rad = wrap_angle_rad(

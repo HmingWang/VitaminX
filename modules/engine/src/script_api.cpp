@@ -1111,6 +1111,144 @@ Status bind_engine_script_api(script::ScriptEngine& engine, ScriptApiContext ctx
         return st;
     }
 
+    // ------------------------------------------------------------------------
+    // 魔兽世界风格战斗系统 API（Phase 29）
+    // ------------------------------------------------------------------------
+    if (auto st = bind(
+            {"vx_combat_get_hp", "获取战斗单位当前生命值 HP",
+             {{"entity_id", "number", false}}, "number"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return 0.0;
+                auto raw = arg_number(args, 0);
+                if (!raw) return 0.0;
+                if (const auto* cb = scene->world().try_get<CombatantComponent>(entity_from_number(*raw))) {
+                    return static_cast<f64>(cb->hp);
+                }
+                return 0.0;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_combat_get_max_hp", "获取战斗单位最大生命值 Max HP",
+             {{"entity_id", "number", false}}, "number"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return 0.0;
+                auto raw = arg_number(args, 0);
+                if (!raw) return 0.0;
+                if (const auto* cb = scene->world().try_get<CombatantComponent>(entity_from_number(*raw))) {
+                    return static_cast<f64>(cb->max_hp);
+                }
+                return 0.0;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_combat_get_target", "获取战斗单位当前锁定目标的实体 ID（无目标返回 0）",
+             {{"entity_id", "number", false}}, "number"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return 0.0;
+                auto raw = arg_number(args, 0);
+                if (!raw) return 0.0;
+                if (auto* cb = scene->world().try_get<CombatantComponent>(entity_from_number(*raw))) {
+                    const ecs::Entity tgt = resolve_combat_target(scene->world(), *cb);
+                    return tgt.is_valid() ? static_cast<f64>(tgt.raw()) : 0.0;
+                }
+                return 0.0;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_combat_set_target", "设置战斗单位的锁定目标实体（传 0 清除目标）",
+             {{"entity_id", "number", false}, {"target_id", "number", false}}, "boolean"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return false;
+                auto raw = arg_number(args, 0);
+                auto tgt_raw = arg_number(args, 1);
+                if (!raw || !tgt_raw) return false;
+                const ecs::Entity actor = entity_from_number(*raw);
+                auto* cb = scene->world().try_get<CombatantComponent>(actor);
+                if (!cb) return false;
+                if (*tgt_raw <= 0.0) {
+                    clear_combat_target(scene->world(), actor);
+                    return true;
+                }
+                const ecs::Entity tgt = entity_from_number(*tgt_raw);
+                if (!scene->world().alive(tgt) || !scene->world().has<CombatantComponent>(tgt)) {
+                    return false;
+                }
+                cb->target_entity = tgt;
+                if (const auto* nc = scene->world().try_get<NameComponent>(tgt)) {
+                    cb->target_name = nc->name;
+                }
+                return true;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_combat_cycle_target", "按 Tab 智能逻辑切换最近/下一个敌对目标并返回其 ID",
+             {{"entity_id", "number", false}, {"max_range", "number", true}}, "number"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return 0.0;
+                auto raw = arg_number(args, 0);
+                if (!raw) return 0.0;
+                const f32 range = static_cast<f32>(arg_number(args, 1).value_or(28.0));
+                const ecs::Entity tgt = cycle_combat_target(scene->world(), entity_from_number(*raw), range);
+                return tgt.is_valid() ? static_cast<f64>(tgt.raw()) : 0.0;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_combat_cast_skill", "释放指定槽位索引（0 起始）的战斗技能",
+             {{"entity_id", "number", false}, {"skill_index", "number", false}}, "boolean"},
+            [scene = ctx.scene, combat = ctx.combat, audio = ctx.audio](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return false;
+                auto raw = arg_number(args, 0);
+                auto slot = arg_number(args, 1);
+                if (!raw || !slot || *slot < 0.0) return false;
+                return try_cast_skill(*scene, entity_from_number(*raw), static_cast<usize>(*slot), combat, audio);
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_combat_apply_damage", "对目标实体直接结算一次伤害或治疗并返回实际生效数值",
+             {{"attacker_id", "number", false}, {"target_id", "number", false}, {"amount", "number", false},
+              {"is_crit", "boolean", true}, {"is_heal", "boolean", true}},
+             "number"},
+            [scene = ctx.scene, combat = ctx.combat, audio = ctx.audio](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return 0.0;
+                auto att = arg_number(args, 0);
+                auto tgt = arg_number(args, 1);
+                auto amt = arg_number(args, 2);
+                if (!att || !tgt || !amt) return 0.0;
+                const bool crit = arg_bool(args, 3).value_or(false);
+                const bool heal = arg_bool(args, 4).value_or(false);
+                return static_cast<f64>(apply_combat_damage(
+                    *scene,
+                    entity_from_number(*att),
+                    entity_from_number(*tgt),
+                    static_cast<f32>(*amt),
+                    "lua_script",
+                    crit,
+                    heal,
+                    combat,
+                    audio));
+            });
+        !st) {
+        return st;
+    }
+
     return ok();
 }
 

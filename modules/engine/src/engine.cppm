@@ -20,6 +20,8 @@
 //   :inspector   — 基于 vx.reflect 的实时实体属性检查、字符串编辑与 JSON 导出器
 //   :overlay     — 纯 C++23 内置 8x8 位图字体图集与实时 Profiler/RenderStats/检查器 HUD
 //   :editor      — 可视化编辑器核心（自由相机、射线拾取、3D Gizmo 与内存日志缓冲）
+//   :combat      — 魔兽世界风格目标锁定、技能释放、弹道投射物、AI 敌怪闭环与飘字伤害
+//   :game_hud    — 透明叠加层 WoW 风格游戏内运行时 HUD（头像/目标框、技能栏、读条、姓名板、飘字）
 //   :script_api  — 完整引擎脚本 API 绑定、自定义事件队列与 LuaLS（vx_api.lua）生成器
 //   :packager    — 项目资产打包、manifest.json 生成、.vxpak 完整性校验与解包工具
 //   :application — EngineConfig、RendererBackend 与 Application 主循环生命周期框架
@@ -49,6 +51,8 @@ export import :async_loader;
 export import :renderer;
 export import :hot_reload;
 export import :editor;
+export import :combat;
+export import :game_hud;
 export import :script_api;
 export import :packager;
 export import :inspector;

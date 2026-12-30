@@ -162,7 +162,12 @@ void register_builtin_components(reflect::TypeRegistry& registry) {
         .property("run_clip_name", &CharacterControllerComponent::run_clip_name)
         .property("backward_clip_name", &CharacterControllerComponent::backward_clip_name)
         .property("jump_clip_name", &CharacterControllerComponent::jump_clip_name)
-        .property("attack_clip_name", &CharacterControllerComponent::attack_clip_name);
+        .property("jump_start_clip_name", &CharacterControllerComponent::jump_start_clip_name)
+        .property("jump_end_clip_name", &CharacterControllerComponent::jump_end_clip_name)
+        .property("attack_clip_name", &CharacterControllerComponent::attack_clip_name)
+        .property("cast_clip_name", &CharacterControllerComponent::cast_clip_name)
+        .property("hit_clip_name", &CharacterControllerComponent::hit_clip_name)
+        .property("death_clip_name", &CharacterControllerComponent::death_clip_name);
 
     registry.register_type<SpringArmCameraComponent>("vx::engine::SpringArmCameraComponent")
         .property("enabled", &SpringArmCameraComponent::enabled)
@@ -197,6 +202,30 @@ void register_builtin_components(reflect::TypeRegistry& registry) {
         .property("arrival_radius", &NavAgentComponent::arrival_radius)
         .property("loop_patrol", &NavAgentComponent::loop_patrol)
         .property("target_position", &NavAgentComponent::target_position);
+
+    registry.register_type<CombatantComponent>("vx::engine::CombatantComponent")
+        .property("level", &CombatantComponent::level)
+        .property("hp", &CombatantComponent::hp)
+        .property("max_hp", &CombatantComponent::max_hp)
+        .property("resource", &CombatantComponent::resource)
+        .property("max_resource", &CombatantComponent::max_resource)
+        .property("resource_regen", &CombatantComponent::resource_regen)
+        .property("armor", &CombatantComponent::armor)
+        .property("crit_chance", &CombatantComponent::crit_chance)
+        .property("crit_multiplier", &CombatantComponent::crit_multiplier)
+        .property("gcd_duration", &CombatantComponent::gcd_duration)
+        .property("nameplate_height", &CombatantComponent::nameplate_height)
+        .property("allow_respawn", &CombatantComponent::allow_respawn)
+        .property("respawn_delay_sec", &CombatantComponent::respawn_delay_sec);
+
+    registry.register_type<CombatEnemyAiComponent>("vx::engine::CombatEnemyAiComponent")
+        .property("enabled", &CombatEnemyAiComponent::enabled)
+        .property("aggro_radius", &CombatEnemyAiComponent::aggro_radius)
+        .property("leash_radius", &CombatEnemyAiComponent::leash_radius)
+        .property("attack_range", &CombatEnemyAiComponent::attack_range)
+        .property("patrol_speed", &CombatEnemyAiComponent::patrol_speed)
+        .property("chase_speed", &CombatEnemyAiComponent::chase_speed)
+        .property("attack_interval", &CombatEnemyAiComponent::attack_interval);
 }
 
 } // namespace vx::engine

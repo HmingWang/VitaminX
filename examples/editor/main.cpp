@@ -381,6 +381,13 @@ protected:
                              {0.18f, 0.94f, 0.78f, 0.95f});
                 }
             });
+        // PIE 模式下绘制锁定目标脚下光圈
+        if (editor_state_ != EditorState::Edit) {
+            const auto player_e = find_first_character_entity();
+            if (player_e.is_valid()) {
+                vx::engine::draw_combat_debug_gizmos(dbg, scene().world(), player_e);
+            }
+        }
         if (is_selected_valid() && editor_state_ == EditorState::Edit) {
             const auto& tf = scene().world().get<vx::engine::TransformComponent>(selected_);
             vx::math::Aabb local_b = vx::math::Aabb::from_center_extents(vx::math::Vec3::zero(), {0.5f, 0.5f, 0.5f});
@@ -650,7 +657,8 @@ private:
             }
         }
         if (!hero_asset) {
-            hero_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_humanoid());
+            hero_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_combat_humanoid());
+            hero_key = "procedural:demo_combat_humanoid";
         }
         const auto bindings = vx::engine::resolve_locomotion_clips(*hero_asset);
         const std::string socket_bone = vx::engine::resolve_socket_bone_name(*hero_asset);
@@ -672,6 +680,55 @@ private:
         vx::engine::apply_character_rotation(
             scene().world().get<vx::engine::TransformComponent>(hero_e), hero_cc);
         scene().world().emplace<vx::engine::CharacterControllerComponent>(hero_e, std::move(hero_cc));
+        scene().world().emplace<vx::engine::CombatantComponent>(hero_e, vx::engine::CombatantComponent{
+            .faction = vx::engine::CombatFaction::Player,
+            .level = 60,
+            .hp = 240.0f,
+            .max_hp = 240.0f,
+            .resource = 100.0f,
+            .max_resource = 100.0f,
+            .resource_regen = 16.0f,
+            .armor = 35.0f,
+            .crit_chance = 0.25f,
+            .skills = vx::engine::make_default_wow_skills(),
+            .allow_respawn = true,
+            .respawn_delay_sec = 4.0f,
+        });
+
+        // 2.1 添加 2 个巡逻敌对怪物（Phase 29 战斗与 AI 闭环）
+        auto add_demo_enemy = [&](std::string ename, vx::math::Vec3 epos, vx::math::Color ecol, std::vector<vx::math::Vec3> patrol) {
+            auto e_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_combat_humanoid(ecol));
+            const auto ee = scene().spawn(std::move(ename)).with_position(epos).entity();
+            vx::engine::AnimatorComponent ea{};
+            ea.asset = e_asset;
+            ea.asset_path = "procedural:demo_combat_humanoid";
+            vx::engine::configure_locomotion_state_machine(ea, vx::engine::resolve_locomotion_clips(*e_asset), 0.20f, 3.6f);
+            scene().world().emplace<vx::engine::AnimatorComponent>(ee, std::move(ea));
+            scene().world().emplace<vx::engine::BoundsComponent>(ee, vx::engine::BoundsComponent{.local_bounds = e_asset->bounds});
+            scene().world().emplace<vx::engine::CombatantComponent>(ee, vx::engine::CombatantComponent{
+                .faction = vx::engine::CombatFaction::Enemy,
+                .level = 58,
+                .hp = 120.0f,
+                .max_hp = 120.0f,
+                .armor = 15.0f,
+                .nameplate_height = 2.15f,
+                .skills = vx::engine::make_default_enemy_skills(),
+                .allow_respawn = true,
+                .respawn_delay_sec = 6.0f,
+            });
+            scene().world().emplace<vx::engine::CombatEnemyAiComponent>(ee, vx::engine::CombatEnemyAiComponent{
+                .enabled = true,
+                .aggro_radius = 8.0f,
+                .leash_radius = 16.0f,
+                .attack_range = 2.5f,
+                .patrol_points = std::move(patrol),
+            });
+        };
+        add_demo_enemy("暗影哨兵 (Enemy)", {-2.4f, 0.02f, -2.0f}, {0.72f, 0.18f, 0.24f, 1.0f},
+                       {{-2.4f, 0.02f, -2.0f}, {-4.2f, 0.02f, -0.5f}});
+        add_demo_enemy("赤焰法师 (Enemy)", {2.2f, 0.02f, -3.2f}, {0.88f, 0.36f, 0.12f, 1.0f},
+                       {{2.2f, 0.02f, -3.2f}, {3.8f, 0.02f, -1.6f}});
+        scene().rebuild_nav_grid_from_static_bodies(0.45f);
 
         // 3. 右手骨骼挂点武器 + 剑尖 HDR 粒子
         const auto weapon_e = spawn_primitive(
@@ -769,6 +826,46 @@ private:
             return nc->name;
         }
         return std::format("实体 #{}", e.index());
+    }
+
+    void spawn_combat_enemy(vx::math::Vec3 pos) {
+        const auto before = scene().to_json();
+        auto enemy_asset = std::make_shared<vx::engine::SkeletonAsset>(
+            vx::engine::make_demo_combat_humanoid({0.78f, 0.20f, 0.22f, 1.0f}));
+        const auto enemy_e = scene().spawn("敌对怪物 (Enemy)").with_position(pos).entity();
+
+        vx::engine::AnimatorComponent anim{};
+        anim.asset = enemy_asset;
+        anim.asset_path = "procedural:demo_combat_humanoid";
+        vx::engine::configure_locomotion_state_machine(
+            anim, vx::engine::resolve_locomotion_clips(*enemy_asset), 0.20f, 3.6f);
+        scene().world().emplace<vx::engine::AnimatorComponent>(enemy_e, std::move(anim));
+        scene().world().emplace<vx::engine::BoundsComponent>(enemy_e, vx::engine::BoundsComponent{
+            .local_bounds = enemy_asset->bounds,
+        });
+        scene().world().emplace<vx::engine::CombatantComponent>(enemy_e, vx::engine::CombatantComponent{
+            .faction = vx::engine::CombatFaction::Enemy,
+            .level = 58,
+            .hp = 120.0f,
+            .max_hp = 120.0f,
+            .armor = 15.0f,
+            .nameplate_height = 2.15f,
+            .skills = vx::engine::make_default_enemy_skills(),
+            .allow_respawn = true,
+            .respawn_delay_sec = 6.0f,
+        });
+        scene().world().emplace<vx::engine::CombatEnemyAiComponent>(enemy_e, vx::engine::CombatEnemyAiComponent{
+            .enabled = true,
+            .aggro_radius = 8.5f,
+            .leash_radius = 16.0f,
+            .attack_range = 2.5f,
+            .patrol_points = {pos, {pos.x + 2.5f, pos.y, pos.z}},
+        });
+        scene().update_transforms();
+        selected_ = enemy_e;
+        set_inspected_entity(selected_);
+        push_scene_undo("新建敌对怪物", before);
+        vx::log::info("[Editor] 已在当前场景添加敌对怪物（AI + 战斗闭环）");
     }
 
     void spawn_third_person_character(vx::math::Vec3 pos) {
@@ -1347,6 +1444,7 @@ private:
         set_simulation_paused(true);
         audio().stop_all();
         script_events().clear();
+        combat_state().clear();
         preview_voice_ = vx::audio::VoiceHandle::invalid();
         cleanup_animator_gpu_meshes();
         physics().clear();
@@ -1626,6 +1724,9 @@ private:
             ui_ctx.separator();
             if (ui_ctx.menu_item("新建第三人称角色 (人形)")) {
                 spawn_third_person_character({0.0f, 0.02f, 1.5f});
+            }
+            if (ui_ctx.menu_item("新建敌对怪物 (AI + 战斗)")) {
+                spawn_combat_enemy({0.0f, 0.02f, -2.5f});
             }
             if (ui_ctx.menu_item("新建第三人称弹簧臂相机")) {
                 spawn_spring_arm_camera(is_selected_valid() ? selected_ : vx::ecs::Entity::invalid());
@@ -1957,18 +2058,53 @@ private:
                 {0.92f, 0.95f, 1.0f, 0.88f});
         } else {
             const bool paused = (editor_state_ == EditorState::Pause);
-            bool has_character = false;
-            scene().world().view<vx::engine::CharacterControllerComponent>().each(
-                [&](const vx::engine::CharacterControllerComponent& cc) {
-                    if (cc.enabled) has_character = true;
-                });
+            const auto player_e = find_first_character_entity();
+            const bool has_character = player_e.is_valid();
+
+            if (has_character) {
+                (void)vx::engine::render_wow_combat_hud(
+                    ui_ctx, scene(), player_e, combat_state(), origin, {vw, vh});
+
+                // PIE 左键单击射线选中战斗目标
+                if (viewport_hovered_ && ui_ctx.is_mouse_clicked(0)) {
+                    pie_lmb_down_pos_ = ui_ctx.mouse_pos();
+                }
+                if (viewport_hovered_ && !ui_ctx.is_mouse_down(0) &&
+                    window() && window()->input().is_mouse_released(vx::platform::MouseButton::Left)) {
+                    const vx::math::Vec2 diff = ui_ctx.mouse_pos() - pie_lmb_down_pos_;
+                    if (vx::math::length(diff) < 5.0f && vw > 1.0f && vh > 1.0f) {
+                        const vx::math::Vec2 uv{
+                            (ui_ctx.mouse_pos().x - origin.x) / vw,
+                            (ui_ctx.mouse_pos().y - origin.y) / vh,
+                        };
+                        if (uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f) {
+                            const vx::f32 aspect = vw / vh;
+                            if (const auto vp_mat = vx::engine::compute_primary_camera_view_proj(scene(), aspect)) {
+                                if (auto inv_vp = vp_mat->inverse()) {
+                                    const vx::f32 nx = uv.x * 2.0f - 1.0f;
+                                    const vx::f32 ny = 1.0f - uv.y * 2.0f;
+                                    auto unproj = [&](vx::f32 nz) -> vx::math::Vec3 {
+                                        const vx::math::Vec4 p = (*inv_vp) * vx::math::Vec4{nx, ny, nz, 1.0f};
+                                        return std::abs(p.w) > 1e-6f ? p.xyz() * (1.0f / p.w) : p.xyz();
+                                    };
+                                    const vx::math::Vec3 p0 = unproj(0.0f);
+                                    const vx::math::Vec3 p1 = unproj(1.0f);
+                                    const vx::math::Ray ray{p0, vx::math::normalize_safe(p1 - p0, vx::math::Vec3::forward())};
+                                    (void)vx::engine::pick_combat_target_by_ray(scene(), player_e, ray);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             const char* hint = paused
                                    ? "● 已暂停 (PIE) — 点击停止自动回滚编辑态快照"
                                    : (has_character
-                                          ? "● 运行中 (PIE) — WASD 移动 | Shift 奔跑 | Space 跳跃 | F 攻击 | 右键旋转视角 | 滚轮缩放"
+                                          ? "● 运行中 (PIE) — Tab 切目标 | 1-4 技能 | Space 跳跃 | 右键转向 | 滚轮缩放"
                                           : "● 运行中 (PIE) — 点击停止自动回滚编辑态快照");
             ui_ctx.draw_text_at(
-                {origin.x + 12.0f, origin.y + 10.0f},
+                {origin.x + 12.0f, origin.y + 6.0f},
                 hint,
                 paused ? vx::math::Color{1.0f, 0.82f, 0.28f, 0.96f}
                        : vx::math::Color{0.34f, 0.96f, 0.56f, 0.96f});
@@ -2282,6 +2418,7 @@ private:
     bool rmb_navigating_{false};
     bool mmb_panning_{false};
     bool pie_mouse_dragging_{false};
+    vx::math::Vec2 pie_lmb_down_pos_{0.0f, 0.0f};
 
     std::array<vx::f32, 60> fps_history_{};
     vx::usize fps_cursor_{0};
