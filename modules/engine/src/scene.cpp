@@ -114,6 +114,22 @@ MeshHandle resolve_mesh_asset(AssetManager& assets, std::string_view key, math::
         auto data = make_quad(1.0f, 1.0f);
         out_bounds = data.bounds;
         res = assets.get_or_create_mesh("primitive:quad", data);
+    } else if (key == "landmark:seamless_inn") {
+        auto lm = build_seamless_inn_mesh();
+        out_bounds = lm.mesh_data.bounds;
+        res = assets.get_or_create_mesh(std::string{key}, lm.mesh_data);
+    } else if (key == "landmark:seamless_cave") {
+        auto lm = build_seamless_cave_mesh();
+        out_bounds = lm.mesh_data.bounds;
+        res = assets.get_or_create_mesh(std::string{key}, lm.mesh_data);
+    } else if (key == "landmark:underwater_ruins") {
+        auto lm = build_underwater_ruins_mesh();
+        out_bounds = lm.mesh_data.bounds;
+        res = assets.get_or_create_mesh(std::string{key}, lm.mesh_data);
+    } else if (key == "landmark:floating_island") {
+        auto lm = build_floating_island_mesh();
+        out_bounds = lm.mesh_data.bounds;
+        res = assets.get_or_create_mesh(std::string{key}, lm.mesh_data);
     } else if (key.starts_with('/')) {
         if (const MeshHandle existing = assets.find_mesh(key); existing.is_valid()) {
             if (const auto* gm = assets.get_mesh(existing); gm && gm->bounds.is_valid()) {
@@ -137,6 +153,11 @@ MeshHandle resolve_mesh_asset(AssetManager& assets, std::string_view key, math::
                 out_bounds = gm->bounds;
             }
         }
+    } else if (const MeshHandle existing = assets.find_mesh(key); existing.is_valid()) {
+        if (const auto* gm = assets.get_mesh(existing); gm && gm->bounds.is_valid()) {
+            out_bounds = gm->bounds;
+        }
+        return existing;
     }
     if (!res) {
         return MeshHandle::invalid();
@@ -1215,6 +1236,16 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             if (const auto* ma = mc_val->find("mesh_asset")) {
                 if (auto s = ma->as_string()) mc.mesh_asset = std::string{*s};
             }
+            if (mc.mesh_asset == "landmark:seamless_inn") {
+                mc.bvh = build_seamless_inn_mesh().bvh;
+            } else if (mc.mesh_asset == "landmark:seamless_cave") {
+                mc.bvh = build_seamless_cave_mesh().bvh;
+            } else if (mc.mesh_asset == "landmark:underwater_ruins") {
+                mc.bvh = build_underwater_ruins_mesh().bvh;
+            } else if (mc.mesh_asset == "landmark:floating_island") {
+                mc.bvh = build_floating_island_mesh().bvh;
+            }
+            mc.dirty = true;
             world.emplace<MeshColliderComponent>(e, std::move(mc));
         }
 

@@ -113,7 +113,9 @@ void Application::register_builtin_systems() {
                                              }
                                              return;
                                          }
-                                         if (!mc.handle.is_valid()) {
+                                         const bool exists_in_physics =
+                                             mc.handle.is_valid() && physics_->has_static_mesh(mc.handle);
+                                         if (!exists_in_physics) {
                                              const math::Mat4 wm = tf.dirty ? tf.local.to_mat4() : tf.world_matrix;
                                              mc.handle = physics_->add_static_mesh(mc.bvh, wm, mc.layer_mask, e);
                                              mc.dirty = false;

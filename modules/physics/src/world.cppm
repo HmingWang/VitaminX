@@ -160,6 +160,9 @@ public:
         MeshColliderHandle handle,
         const math::Mat4& world_matrix,
         u32 layer_mask = 0xFFFFFFFFu);
+    bool has_static_mesh(MeshColliderHandle handle) const noexcept {
+        return static_meshes_.get(handle) != nullptr;
+    }
     usize static_mesh_count() const noexcept { return static_meshes_.size(); }
 
     usize body_count() const noexcept { return bodies_.size(); }

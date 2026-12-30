@@ -519,6 +519,11 @@ void VitaminXEditorApp::enter_play_mode() {
         physics().clear();
         scene().world().view<vx::engine::RigidBodyComponent>().each(
             [](vx::engine::RigidBodyComponent& rb) { rb.handle = vx::physics::BodyHandle::invalid(); });
+        scene().world().view<vx::engine::MeshColliderComponent>().each(
+            [](vx::engine::MeshColliderComponent& mc) {
+                mc.handle = vx::physics::MeshColliderHandle::invalid();
+                mc.dirty = true;
+            });
         scene().world().view<vx::engine::AudioSourceComponent>().each(
             [](vx::engine::AudioSourceComponent& as) {
                 as.started = false;
@@ -551,6 +556,8 @@ void VitaminXEditorApp::stop_play_mode() {
     script_events().clear();
     combat_state().clear();
     preview_voice_ = vx::audio::VoiceHandle::invalid();
+    const bool was_seamless = seamless_world().is_enabled();
+    const auto saved_sw_cfg = seamless_world().config();
     cleanup_animator_gpu_meshes();
     physics().clear();
     if (play_snapshot_.active()) {
@@ -561,6 +568,39 @@ void VitaminXEditorApp::stop_play_mode() {
             selected_ = vx::ecs::Entity::invalid();
         }
     }
+    if (was_seamless) {
+        // 清理 JSON 快照恢复出的无 BVH 流式地形实体，再由 SeamlessWorldManager 重新同步预热
+        std::vector<vx::ecs::Entity> stale_tiles;
+        scene().world().view<vx::engine::MeshColliderComponent>().each(
+            [&](vx::ecs::Entity e, const vx::engine::MeshColliderComponent& mc) {
+                if (mc.mesh_asset.starts_with("terrain_tile_")) {
+                    stale_tiles.push_back(e);
+                }
+            });
+        for (const auto e : stale_tiles) {
+            (void)scene().destroy_recursive(e);
+        }
+        seamless_world().reset(scene(), &assets(), &physics());
+        seamless_world().configure(saved_sw_cfg);
+        vx::math::Vec3 focus_pos = vx::engine::WowLandmarkLayout::kHeroSpawn;
+        if (const auto hero_e = find_first_character_entity(); hero_e.is_valid()) {
+            if (const auto* tf = scene().world().try_get<vx::engine::TransformComponent>(hero_e)) {
+                focus_pos = tf->local.position;
+            }
+        }
+        seamless_world().preload_tiles_sync(scene(), assets(), &physics(), focus_pos);
+    }
+    scene().update_transforms();
+    scene().world().view<vx::engine::TransformComponent, vx::engine::MeshColliderComponent>().each(
+        [this](vx::ecs::Entity e, vx::engine::TransformComponent& tf, vx::engine::MeshColliderComponent& mc) {
+            mc.handle = vx::physics::MeshColliderHandle::invalid();
+            mc.dirty = true;
+            if (mc.enabled && mc.bvh && !mc.bvh->empty()) {
+                const vx::math::Mat4 wm = tf.dirty ? tf.local.to_mat4() : tf.world_matrix;
+                mc.handle = physics().add_static_mesh(mc.bvh, wm, mc.layer_mask, e);
+                mc.dirty = false;
+            }
+        });
     set_inspected_entity(selected_);
     vx::log::info("[Editor] 停止运行并完整回滚编辑态快照（含选中项与后处理参数）");
 }

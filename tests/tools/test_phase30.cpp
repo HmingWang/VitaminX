@@ -204,4 +204,97 @@ const test::TestRegistrar kPhase30JsonAndLuaApis{
         test::expect_true(lua.execute(code).has_value());
     }};
 
+const test::TestRegistrar kPhase30EditorPieClearAndRestoreNoFall{
+    "phase30", "phase30_editor_pie_clear_and_restore_no_fall", [] {
+        auto device = rhi::create_null_device("phase30_pie");
+        io::VirtualFileSystem vfs;
+        AssetManager assets{*device, vfs};
+        physics::PhysicsWorld physics;
+        Scene scene;
+        SeamlessWorldManager mgr;
+
+        const auto h = setup_wow_seamless_world(scene, assets, physics, mgr, true);
+        const auto saved_sw_cfg = mgr.config();
+
+        PlaySessionSnapshot snapshot;
+        test::expect_true(snapshot.capture(scene, h.hero, nullptr).has_value());
+
+        // 1. 模拟编辑器 enter_play_mode(): 清空物理世界并重置刚体/网格碰撞体句柄
+        physics.clear();
+        scene.world().view<RigidBodyComponent>().each([](RigidBodyComponent& rb) {
+            rb.handle = physics::BodyHandle::invalid();
+        });
+        scene.world().view<MeshColliderComponent>().each([](MeshColliderComponent& mc) {
+            mc.handle = physics::MeshColliderHandle::invalid();
+            mc.dirty = true;
+        });
+
+        // 执行与 engine.physics_step 一致的 MeshColliderComponent 自动重建逻辑
+        auto sync_mesh_colliders = [&]() {
+            scene.world().view<TransformComponent, MeshColliderComponent>().each(
+                [&](ecs::Entity e, TransformComponent& tf, MeshColliderComponent& mc) {
+                    if (!mc.enabled || !mc.bvh || mc.bvh->empty()) return;
+                    if (!mc.handle.is_valid() || !physics.has_static_mesh(mc.handle)) {
+                        const math::Mat4 wm = tf.dirty ? tf.local.to_mat4() : tf.world_matrix;
+                        mc.handle = physics.add_static_mesh(mc.bvh, wm, mc.layer_mask, e);
+                        mc.dirty = false;
+                    }
+                });
+        };
+
+        sync_mesh_colliders();
+        test::expect_true(physics.static_mesh_count() >= 29u);
+
+        auto* tf = scene.world().try_get<TransformComponent>(h.hero);
+        auto* cc = scene.world().try_get<CharacterControllerComponent>(h.hero);
+        test::expect_true(tf != nullptr && cc != nullptr);
+        for (int i = 0; i < 60; ++i) {
+            step_character_controller(*tf, *cc, nullptr, physics, 1.0f / 60.0f, h.hero, nullptr);
+        }
+        test::expect_true(cc->grounded);
+        test::expect_near(tf->local.position.y, 3.5f, 0.35f);
+
+        // 2. 模拟 stop_play_mode(): 快照还原 + 重建无缝地块与地标 BVH，再次验证播放不坠落
+        physics.clear();
+        auto restored = snapshot.restore(scene, &assets, nullptr, &vfs, nullptr);
+        test::expect_true(restored.has_value());
+
+        std::vector<ecs::Entity> stale_tiles;
+        scene.world().view<MeshColliderComponent>().each(
+            [&](ecs::Entity e, const MeshColliderComponent& mc) {
+                if (mc.mesh_asset.starts_with("terrain_tile_")) {
+                    stale_tiles.push_back(e);
+                }
+            });
+        for (const auto e : stale_tiles) {
+            (void)scene.destroy_recursive(e);
+        }
+        mgr.reset(scene, &assets, &physics);
+        mgr.configure(saved_sw_cfg);
+        mgr.preload_tiles_sync(scene, assets, &physics, WowLandmarkLayout::kHeroSpawn);
+        scene.update_transforms();
+        scene.world().view<MeshColliderComponent>().each([](MeshColliderComponent& mc) {
+            mc.handle = physics::MeshColliderHandle::invalid();
+            mc.dirty = true;
+        });
+        sync_mesh_colliders();
+
+        const ecs::Entity hero2 = scene.find_by_name("Hero");
+        test::expect_true(hero2.is_valid());
+        auto* tf2 = scene.world().try_get<TransformComponent>(hero2);
+        auto* cc2 = scene.world().try_get<CharacterControllerComponent>(hero2);
+        test::expect_true(tf2 != nullptr && cc2 != nullptr);
+        for (int i = 0; i < 60; ++i) {
+            step_character_controller(*tf2, *cc2, nullptr, physics, 1.0f / 60.0f, hero2, nullptr);
+        }
+        test::expect_true(cc2->grounded);
+        test::expect_near(tf2->local.position.y, 3.5f, 0.35f);
+
+        // 确认地标 BVH（石炉旅店二楼）在快照还原后依然有效
+        const auto inn_f2 = physics.raycast(
+            {WowLandmarkLayout::kInnOrigin + math::Vec3{0.0f, 5.5f, 2.0f}, {0.0f, -1.0f, 0.0f}}, 10.0f);
+        test::expect_true(inn_f2.has_value());
+        test::expect_near(inn_f2->point.y, WowLandmarkLayout::kInnOrigin.y + 3.6f, 0.1f);
+    }};
+
 } // namespace

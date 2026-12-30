@@ -677,6 +677,27 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
         }
     }
 
+    // 贴地吸附探针：角色下降或静置且距可站立表面极近（<= 4cm）时稳定接地，消除偶数帧 grounded 闪烁
+    if (!out.grounded && out.velocity.y <= 0.0f) {
+        const f32 snap_dist = 0.04f;
+        const math::Vec3 foot_ray_origin = out.position - math::Vec3{0.0f, half_height, 0.0f};
+        const auto down_hits = raycast_all({foot_ray_origin, -math::Vec3::up()}, radius + snap_dist, solid_layer_mask, false);
+        for (const auto& dh : down_hits) {
+            if (!ignore_entity.is_valid() || dh.entity != ignore_entity) {
+                if (dh.normal.y >= max_slope_cos) {
+                    const f32 target_center_y = dh.point.y + radius + half_height;
+                    if (out.position.y >= target_center_y - 0.02f && out.position.y <= target_center_y + snap_dist) {
+                        out.position.y = target_center_y;
+                        out.velocity.y = 0.0f;
+                        out.grounded = true;
+                        out.ground_normal = dh.normal;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     return out;
 }
 
