@@ -419,6 +419,8 @@ private:
     rhi::PipelineHandle shadow_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle transparent_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle grass_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle hdr_grass_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle hdr_mesh_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle hdr_transparent_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle water_pipeline_{rhi::PipelineHandle::invalid()};

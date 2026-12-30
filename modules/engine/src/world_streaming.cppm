@@ -73,6 +73,7 @@ struct TerrainWorldSpec {
     u32 seed{3030u};
     bool enable_wow_landmarks{true};
     std::vector<TerrainHoleRect> holes{};
+    bool enable_grass{true};
 };
 
 // 单个流式地形地块的纯 CPU 生成产物（线程安全，不含 GPU/ECS 对象）
@@ -83,6 +84,7 @@ struct TerrainTileMeshResult {
     std::shared_ptr<physics::TriangleMeshBvh> bvh{};
     std::vector<math::Vec3> tree_positions{};
     std::vector<f32> tree_scales{};
+    MeshData grass{};
 };
 
 // 程序化地标建筑/洞穴/遗迹/浮空岛统一产物
@@ -222,6 +224,7 @@ private:
         ecs::Entity entity{ecs::Entity::invalid()};
         MeshHandle mesh{MeshHandle::invalid()};
         std::string mesh_key{};
+        MeshHandle grass{MeshHandle::invalid()};
     };
 
     void upload_tile(

@@ -71,6 +71,7 @@ struct GpuMesh {
     u32 vertex_count{0};
     u32 index_count{0};
     math::Aabb bounds{math::Aabb::empty()};
+    bool grass_instances{false};
 };
 
 // GPU 纹理资产描述
@@ -113,7 +114,7 @@ public:
     ~AssetManager();
 
     // 网格资产管理
-    Result<MeshHandle> create_mesh(std::string name, const MeshData& data);
+    Result<MeshHandle> create_mesh(std::string name, const MeshData& data, bool grass_instances = false);
     Result<MeshHandle> get_or_create_mesh(std::string name, const MeshData& data);
     Result<MeshHandle> load_gltf_mesh(std::string_view virtual_path);
     // 加载完整 glTF 2.0 多部件场景（自动缓存子网格与内嵌 PBR 贴图）

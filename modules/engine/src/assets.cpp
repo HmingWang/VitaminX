@@ -228,7 +228,7 @@ AssetManager::~AssetManager() {
     clear();
 }
 
-Result<MeshHandle> AssetManager::create_mesh(std::string name, const MeshData& data) {
+Result<MeshHandle> AssetManager::create_mesh(std::string name, const MeshData& data, bool grass_instances) {
     if (data.vertices.empty() || data.indices.empty()) {
         return err(ErrorCode::InvalidArgument, "网格顶点或索引数组不能为空");
     }
@@ -281,6 +281,7 @@ Result<MeshHandle> AssetManager::create_mesh(std::string name, const MeshData& d
     gpu.vertex_count = static_cast<u32>(data.vertices.size());
     gpu.index_count = static_cast<u32>(data.indices.size());
     gpu.bounds = bounds;
+    gpu.grass_instances = grass_instances;
 
     const MeshHandle handle = meshes_.emplace(std::move(gpu));
     if (!name.empty()) {

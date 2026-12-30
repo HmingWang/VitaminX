@@ -11,6 +11,8 @@ namespace vx::engine {
 
 namespace {
 
+constexpr f32 kGrassDistance = 42.0f;
+
 struct DrawItem {
     const GpuMesh* mesh{nullptr};
     TextureAssetHandle albedo{TextureAssetHandle::invalid()};
@@ -335,6 +337,15 @@ Status SceneRenderer::initialize(
     }
     pipeline_ = *pipe_res;
 
+    // 每个实例读取一个根部，叶片按顶点编号展开。
+    auto make_grass_pipeline = [&](rhi::Format format) {
+        auto desc = make_pbr_desc(format, "engine_grass_instances");
+        desc.vertex_bindings[0].per_instance = true;
+        desc.cull_mode = rhi::CullMode::None;
+        return device.create_graphics_pipeline(desc);
+    };
+    if (auto gp = make_grass_pipeline(device.swapchain_format())) grass_pipeline_ = *gp;
+
     // 双面 Alpha 混合半透明 PBR 管线（不写深度，供水面俯视与水下仰望共用）
     auto make_transparent_desc = [&](rhi::Format color_fmt, std::string_view name) {
         auto desc = make_pbr_desc(color_fmt, name);
@@ -390,6 +401,7 @@ Status SceneRenderer::initialize(
         auto tm_fs = assets.load_shader(config_.post_tonemap_fragment_shader_path, rhi::ShaderStage::Fragment);
         if (hdr_p && fvs && b_fs && bl_fs && tm_fs) {
             hdr_mesh_pipeline_ = *hdr_p;
+            if (auto gp = make_grass_pipeline(rhi::Format::R16G16B16A16_Float)) hdr_grass_pipeline_ = *gp;
             auto bp = device.create_graphics_pipeline({
                 .vertex_shader = *fvs,
                 .fragment_shader = *b_fs,
@@ -928,6 +940,8 @@ void SceneRenderer::shutdown(rhi::IDevice& device) {
     safe_destroy_pipe(device, water_pipeline_);
     safe_destroy_pipe(device, hdr_transparent_pipeline_);
     safe_destroy_pipe(device, hdr_mesh_pipeline_);
+    safe_destroy_pipe(device, grass_pipeline_);
+    safe_destroy_pipe(device, hdr_grass_pipeline_);
     safe_destroy_pipe(device, transparent_pipeline_);
     safe_destroy_pipe(device, pipeline_);
     safe_destroy_pipe(device, shadow_pipeline_);
@@ -1272,7 +1286,17 @@ Result<RenderStats> SceneRenderer::render_scene(
                 .material = mr.material,
                 .view_depth = view.transform_point(tf.world_matrix.cols[3].xyz()).z,
             };
-            if (!is_transparent && !is_water) {
+            if (gpu_mesh->grass_instances) {
+                const auto box = gpu_mesh->bounds.transformed(item.model);
+                const auto delta = camera_pos - math::Vec3{
+                    std::clamp(camera_pos.x, box.min.x, box.max.x),
+                    std::clamp(camera_pos.y, box.min.y, box.max.y),
+                    std::clamp(camera_pos.z, box.min.z, box.max.z)};
+                if (math::dot(delta, delta) > kGrassDistance * kGrassDistance) {
+                    ++stats.culled_count;
+                    return;
+                }
+            } else if (!is_transparent && !is_water) {
                 shadow_list.push_back(item);
             }
 
@@ -1289,7 +1313,7 @@ Result<RenderStats> SceneRenderer::render_scene(
             }
             if (is_water) {
                 water_list.push_back(WaterDrawItem{item, *wv});
-            } else if (is_transparent) {
+            } else if (is_transparent && !gpu_mesh->grass_instances) {
                 transparent_list.push_back(item);
             } else {
                 draw_list.push_back(item);
@@ -1297,6 +1321,7 @@ Result<RenderStats> SceneRenderer::render_scene(
         });
 
     std::sort(draw_list.begin(), draw_list.end(), [](const DrawItem& a, const DrawItem& b) {
+        if (a.mesh->grass_instances != b.mesh->grass_instances) return !a.mesh->grass_instances;
         return a.view_depth < b.view_depth;
     });
     std::sort(water_list.begin(), water_list.end(), [](const WaterDrawItem& a, const WaterDrawItem& b) {
@@ -1332,7 +1357,10 @@ Result<RenderStats> SceneRenderer::render_scene(
     stats.shadow_draw_calls = shadows_active
                                   ? static_cast<u32>(shadow_list.size() * kMaxShadowCascades)
                                   : 0u;
-    for (const auto& item : draw_list) stats.triangle_count += item.mesh->index_count / 3u;
+    for (const auto& item : draw_list) {
+        const u32 instances = item.mesh->grass_instances ? item.mesh->vertex_count : 1u;
+        stats.triangle_count += item.mesh->index_count / 3u * instances;
+    }
     for (const auto& item : water_list) stats.triangle_count += item.draw.mesh->index_count / 3u;
     for (const auto& item : transparent_list) stats.triangle_count += item.mesh->index_count / 3u;
     for (const auto& sk : skinned_list) stats.triangle_count += sk.anim->gpu_mesh.index_count / 3u;
@@ -1445,10 +1473,19 @@ Result<RenderStats> SceneRenderer::render_scene(
         }
 
         // 绘制静态/动态 PBR 网格
-        c->bind_pipeline(mesh_pipe);
+        const auto grass_pipe = mesh_pipe == hdr_mesh_pipeline_ ? hdr_grass_pipeline_ : grass_pipeline_;
+        auto active_pipe = mesh_pipe;
+        c->bind_pipeline(active_pipe);
         for (usize i = 0; i < draw_list.size(); ++i) {
             const auto& item = draw_list[i];
-            const DrawPushConstants pc{
+            const bool grass = item.mesh->grass_instances;
+            const auto next_pipe = grass ? grass_pipe : mesh_pipe;
+            if (!next_pipe.is_valid()) continue;
+            if (active_pipe != next_pipe) {
+                active_pipe = next_pipe;
+                c->bind_pipeline(active_pipe);
+            }
+            DrawPushConstants pc{
                 .model = item.model,
                 .base_color = item.base_color.to_vec4(),
                 .pbr_params = {
@@ -1460,11 +1497,12 @@ Result<RenderStats> SceneRenderer::render_scene(
                 .extra_params = {item.normal_scale, item.material.terrain_sea_level ? 1.0f : 0.0f,
                                      item.material.terrain_sea_level.value_or(0.0f), 0.0f},
             };
-            c->bind_group(mesh_pipe, 0, groups[i]);
+            if (grass) pc.extra_params = {0.0f, 0.0f, elapsed_time_sec_, kGrassDistance};
+            c->bind_group(active_pipe, 0, groups[i]);
             c->bind_vertex_buffer(0, item.mesh->vertex_buffer, 0);
             c->bind_index_buffer(item.mesh->index_buffer, 0, false);
-            c->push_constants(mesh_pipe, std::as_bytes(std::span{&pc, 1}), 0);
-            c->draw_indexed(item.mesh->index_count);
+            c->push_constants(active_pipe, std::as_bytes(std::span{&pc, 1}), 0);
+            c->draw_indexed(item.mesh->index_count, grass ? item.mesh->vertex_count : 1u);
         }
 
         // 绘制骨骼蒙皮网格（每实体独立 SkinUBO 槽位 + 子网格 PBR 贴图）

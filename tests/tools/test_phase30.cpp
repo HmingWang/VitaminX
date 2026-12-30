@@ -78,6 +78,27 @@ const test::TestRegistrar kPhase30TerrainContinuityAndHoles{
 
         const auto tile0 = build_terrain_tile_cpu(spec, {0, -1}); // 覆盖 x in [0, 64], z in [-64, 0]
         test::expect_true(tile0.bvh != nullptr && !tile0.bvh->empty());
+        test::expect_true(!tile0.grass.vertices.empty());
+        test::expect_eq(tile0.grass.indices.size(), usize{15});
+        bool lower = false, upper = false;
+        for (usize i = 0; i < tile0.grass.vertices.size(); i += 31) {
+            const auto& root = tile0.grass.vertices[i];
+            const f32 cell = spec.tile_size / static_cast<f32>(spec.tile_resolution);
+            const f32 diagonal = std::fmod(root.position.x, cell) + std::fmod(root.position.z + spec.tile_size, cell);
+            lower |= diagonal < cell - 0.01f;
+            upper |= diagonal > cell + 0.01f;
+            test::expect_false(is_terrain_hole(spec, root.position.x, root.position.z));
+            test::expect_true(root.position.y >= spec.sea_level + 2.45f && root.normal.y >= 0.82f);
+            const auto hit = tile0.bvh->raycast({root.position + math::Vec3::up(), -math::Vec3::up()}, 2.0f);
+            test::expect_true(hit.has_value());
+            if (hit) test::expect_near(hit->point.y, root.position.y, 0.001f);
+        }
+        test::expect_true(lower && upper);
+        auto bare_spec = spec;
+        bare_spec.enable_grass = false;
+        const auto bare = build_terrain_tile_cpu(bare_spec, {0, -1});
+        test::expect_true(bare.grass.vertices.empty() && bare.grass.indices.empty());
+        test::expect_true(bare.mesh_data.indices == tile0.mesh_data.indices);
 
         // 矿洞地表挖洞中心应无地形三角形，射线直接穿透至地下
         const math::Vec3 hole_center{21.0f, 20.0f, -20.0f};
@@ -115,11 +136,22 @@ const test::TestRegistrar kPhase30SeamlessStreamingAndHysteresis{
         mgr.update(scene, assets, &jobs, &physics, nullptr, {0.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f}, 0.016f);
         test::expect_eq(mgr.stats().loaded_tiles, u32{9});
         test::expect_eq(physics.static_mesh_count(), usize{9});
+        std::vector<MeshHandle> grass_handles;
+        scene.world().view<MeshRendererComponent>().each(
+            [&](ecs::Entity e, const MeshRendererComponent& mesh) {
+                if (!mesh.mesh_asset.starts_with("grass_tile_")) return;
+                const auto* gpu = assets.get_mesh(mesh.mesh);
+                test::expect_true(gpu && gpu->grass_instances && gpu->vertex_count > 0 && gpu->index_count == 15);
+                test::expect_true(scene.world().try_get<MeshColliderComponent>(e) == nullptr);
+                grass_handles.push_back(mesh.mesh);
+            });
+        test::expect_true(!grass_handles.empty() && grass_handles.size() <= 9);
 
         // 移动到远处 (200, 0, 0)，旧地块应被滞回卸载并流式加载新地块
         mgr.update(scene, assets, &jobs, &physics, nullptr, {200.0f, 0.0f, 0.0f}, {200.0f, 2.0f, 0.0f}, 0.016f);
         test::expect_eq(mgr.stats().loaded_tiles, u32{9});
         test::expect_true(mgr.stats().total_tiles_unloaded >= 9u);
+        for (const auto handle : grass_handles) test::expect_true(assets.get_mesh(handle) == nullptr);
         usize terrain_count = 0;
         scene.world().view<MeshRendererComponent>().each(
             [&](ecs::Entity, const MeshRendererComponent& mesh) {

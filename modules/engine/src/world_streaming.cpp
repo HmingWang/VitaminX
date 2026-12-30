@@ -403,6 +403,60 @@ TerrainTileMeshResult build_terrain_tile_cpu(
     out.mesh_data.recompute_bounds();
     out.bvh = build_bvh_from_mesh_data(out.mesh_data);
 
+    // 每个实例只存一条根部数据。按实际网格对角线插值，避免解析高度与渲染面不一致。
+    if (spec.enable_grass) {
+        const u32 side = static_cast<u32>(std::min(128.0f, std::ceil(tile_sz * 2.0f)));
+        auto& grass = out.grass;
+        for (u32 z = 0; z < side; ++z) {
+            for (u32 x = 0; x < side; ++x) {
+                const i32 ix = static_cast<i32>(x), iz = static_cast<i32>(z);
+                const u32 seed = spec.seed + static_cast<u32>(coord.x) * 7919u + static_cast<u32>(coord.z) * 104729u;
+                const f32 count = static_cast<f32>(res);
+                const f32 u = (static_cast<f32>(x) + hash2d_01(ix, iz, seed)) * count / static_cast<f32>(side);
+                const f32 v = (static_cast<f32>(z) + hash2d_01(ix, iz, seed + 1u)) * count / static_cast<f32>(side);
+                const u32 gx = std::min(static_cast<u32>(u), res - 1u);
+                const u32 gz = std::min(static_cast<u32>(v), res - 1u);
+                const f32 fx = u - static_cast<f32>(gx), fz = v - static_cast<f32>(gz);
+                const u32 base = gz * stride + gx;
+                const auto& verts = out.mesh_data.vertices;
+                const auto& a = verts[base];
+                const auto& b = verts[base + 1];
+                const auto& c = verts[base + stride];
+                const auto& d = verts[base + stride + 1];
+                const bool lower = fx + fz <= 1.0f;
+                const auto& p = lower ? a.position : d.position;
+                const auto dx = (lower ? b.position : c.position) - p;
+                const auto dz = (lower ? c.position : b.position) - p;
+                const auto root = p + dx * (lower ? fx : 1.0f - fx) + dz * (lower ? fz : 1.0f - fz);
+                if (root.y < spec.sea_level + 2.45f || root.y > spec.sea_level + 15.0f) continue;
+                const auto n = math::normalize_safe(math::cross(dz, dx), math::Vec3::up());
+                if (n.y < 0.82f || is_terrain_hole(spec, root.x, root.z) ||
+                    is_terrain_hole(spec, a.position.x + cell_sz * 0.5f, a.position.z + cell_sz * 0.5f)) continue;
+                if (spec.enable_wow_landmarks) {
+                    const auto inn = root - WowLandmarkLayout::kInnOrigin;
+                    const auto cave = root - WowLandmarkLayout::kCaveMouthCenter;
+                    const auto spawn = root - WowLandmarkLayout::kHeroSpawn;
+                    if ((std::abs(inn.x) < 6.6f && std::abs(inn.z) < 7.5f) ||
+                        std::hypot(cave.x, cave.z) < 6.0f || std::hypot(spawn.x, spawn.z) < 2.0f) continue;
+                }
+                const f32 patch = value_noise2d(root.x * 0.22f, root.z * 0.22f, spec.seed);
+                if (hash2d_01(ix, iz, seed + 2u) > patch * 1.45f) continue;
+                const f32 phase = hash2d_01(ix, iz, seed + 3u);
+                const f32 height = 0.13f + 0.19f * patch + 0.12f * phase;
+                grass.vertices.push_back(Vertex3D{root, n,
+                    {0.10f + 0.18f * phase, 0.26f + 0.19f * patch, 0.055f + 0.07f * phase, 1.0f},
+                    {phase, height}});
+            }
+        }
+        if (!grass.vertices.empty()) {
+            // 五片双面叶，每片三个顶点，顶点编号供着色器展开。
+            for (u32 i = 0; i < 15; ++i) grass.indices.push_back(i);
+            grass.recompute_bounds();
+            grass.bounds.min -= math::Vec3{0.45f, 0.20f, 0.45f};
+            grass.bounds.max += math::Vec3{0.45f, 0.55f, 0.45f};
+        }
+    }
+
     // 确定性点缀树木坐标（避开海面、陡坡、洞口、旅店与出生广场）
     for (u32 tz = 0; tz < 2u; ++tz) {
         for (u32 tx = 0; tx < 2u; ++tx) {
@@ -672,6 +726,7 @@ void SeamlessWorldManager::unload_tile(
     if (assets && rec.mesh.is_valid()) {
         (void)assets->destroy_mesh(rec.mesh);
     }
+    if (assets && rec.grass.is_valid()) (void)assets->destroy_mesh(rec.grass);
 }
 
 void SeamlessWorldManager::reset(
@@ -757,7 +812,19 @@ void SeamlessWorldManager::upload_tile(
         }
     }
 
-    loaded_tiles_.emplace(tile.coord, LoadedTileRecord{e, *mesh_res, mesh_key});
+    MeshHandle grass = MeshHandle::invalid();
+    if (!tile.grass.vertices.empty()) {
+        const auto key = std::format("grass_tile_{}_{}", tile.coord.x, tile.coord.z);
+        if (auto result = assets.create_mesh(key, tile.grass, true)) {
+            grass = *result;
+            const auto child = scene.spawn("草丛").with_parent(e).entity();
+            scene.world().emplace<MeshRendererComponent>(child, MeshRendererComponent{
+                .mesh = grass, .mesh_asset = key, .material = {.roughness = 0.92f}});
+        } else {
+            log::warn("草丛上传失败：{}", result.error().format());
+        }
+    }
+    loaded_tiles_.emplace(tile.coord, LoadedTileRecord{e, *mesh_res, mesh_key, grass});
     ++stats_.total_tiles_streamed;
     stats_.loaded_tiles = static_cast<u32>(loaded_tiles_.size());
 }
