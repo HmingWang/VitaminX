@@ -131,7 +131,7 @@ protected:
                          .with_mesh(box_mesh, col, true, box_data.bounds)
                          .with<vx::engine::RigidBodyComponent>(vx::engine::RigidBodyComponent{
                              .body_type = vx::physics::BodyType::Static,
-                             .shape = vx::physics::ColliderShape::make_box(size * 0.5f),
+                             .shape = vx::physics::ColliderShape::make_box({0.5f, 0.5f, 0.5f}),
                              .material = {.restitution = 0.1f, .friction = 0.5f},
                          })
                          .entity();

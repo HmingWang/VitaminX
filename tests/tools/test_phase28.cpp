@@ -306,4 +306,72 @@ const test::TestRegistrar kPhase28JsonAndScript{"phase28", "phase28_json_v2_and_
     test::expect_true(meta.find("function vx_spring_arm_set_angles(") != std::string::npos);
 }};
 
+const test::TestRegistrar kPhase28ScaledFloorAndRb{"phase28", "phase28_scaled_floor_and_same_entity_rigidbody", [] {
+    class ScaledFloorApp final : public Application {
+    public:
+        ecs::Entity hero{ecs::Entity::invalid()};
+        ecs::Entity hybrid{ecs::Entity::invalid()};
+
+    protected:
+        Status on_init() override {
+            // 复现编辑器缩放地板配置：缩放 22x1x22 配局部单位盒碰撞体 {0.5, 0.5, 0.5}
+            const auto floor_e = scene().spawn("Floor")
+                                     .with_position({0.0f, -0.5f, 0.0f})
+                                     .with_scale({22.0f, 1.0f, 22.0f})
+                                     .entity();
+            scene().world().emplace<RigidBodyComponent>(floor_e, RigidBodyComponent{
+                .body_type = physics::BodyType::Static,
+                .shape = physics::ColliderShape::make_box({0.5f, 0.5f, 0.5f}),
+                .mass = 0.0f,
+            });
+
+            // 实体 1：主角出生在 {0, 0.02, 2.2}（超出未缩放 1x1 范围）
+            hero = scene().spawn("Hero").with_position({0.0f, 0.02f, 2.2f}).entity();
+            scene().world().emplace<CharacterControllerComponent>(hero, CharacterControllerComponent{
+                .accept_input = false,
+            });
+
+            // 实体 2：同时挂载动态 RigidBody 与 CharacterController，出生在 {-3.6, 0.5, -2.0}
+            hybrid = scene().spawn("HybridChar").with_position({-3.6f, 0.5f, -2.0f}).entity();
+            scene().world().emplace<RigidBodyComponent>(hybrid, RigidBodyComponent{
+                .body_type = physics::BodyType::Dynamic,
+                .shape = physics::ColliderShape::make_box({0.4f, 0.9f, 0.4f}),
+                .mass = 1.0f,
+            });
+            scene().world().emplace<CharacterControllerComponent>(hybrid, CharacterControllerComponent{
+                .accept_input = false,
+            });
+            return ok();
+        }
+    };
+
+    ScaledFloorApp app;
+    EngineConfig cfg{};
+    cfg.app_name = "Phase28ScaledFloorTest";
+    cfg.headless = true;
+    cfg.backend = RendererBackend::Null;
+    cfg.enable_ui = false;
+    cfg.enable_hot_reload = false;
+    test::require_true(app.initialize(cfg).has_value());
+
+    for (int i = 0; i < 60; ++i) {
+        test::require_true(app.step_frame().has_value());
+    }
+
+    ecs::World& w = app.scene().world();
+    const auto& hero_tf = w.get<TransformComponent>(app.hero);
+    const auto& hero_cc = w.get<CharacterControllerComponent>(app.hero);
+    test::expect_true(hero_cc.grounded);
+    test::expect_near(hero_tf.local.position.y, 0.0f, 0.08f);
+
+    const auto& hybrid_tf = w.get<TransformComponent>(app.hybrid);
+    const auto& hybrid_cc = w.get<CharacterControllerComponent>(app.hybrid);
+    test::expect_true(hybrid_cc.grounded);
+    test::expect_near(hybrid_tf.local.position.y, 0.0f, 0.08f);
+    test::expect_near(hybrid_tf.local.position.x, -3.6f, 0.08f);
+    test::expect_near(hybrid_tf.local.position.z, -2.0f, 0.08f);
+
+    app.shutdown();
+}};
+
 } // namespace

@@ -17,6 +17,36 @@ import vx.rhi;
 
 namespace vx::engine {
 
+namespace {
+
+// 按实体局部缩放变换碰撞体几何尺寸，与 ColliderShape::compute_world_aabb 语义保持一致
+physics::ColliderShape scale_collider_shape(
+    const physics::ColliderShape& local_shape,
+    const math::Vec3& scale) noexcept {
+    const math::Vec3 abs_scale{
+        std::max(0.001f, math::abs_f32(scale.x)),
+        std::max(0.001f, math::abs_f32(scale.y)),
+        std::max(0.001f, math::abs_f32(scale.z)),
+    };
+    const math::Vec3 offset = local_shape.center_offset * abs_scale;
+    switch (local_shape.type) {
+    case physics::ShapeType::Sphere: {
+        const f32 max_s = std::max({abs_scale.x, abs_scale.y, abs_scale.z});
+        return physics::ColliderShape::make_sphere(local_shape.radius * max_s, offset);
+    }
+    case physics::ShapeType::Box:
+        return physics::ColliderShape::make_box(local_shape.half_extents * abs_scale, offset);
+    case physics::ShapeType::Capsule: {
+        const f32 r = local_shape.radius * std::max(abs_scale.x, abs_scale.z);
+        const f32 hh = local_shape.half_height * abs_scale.y;
+        return physics::ColliderShape::make_capsule(r, hh, offset);
+    }
+    }
+    return local_shape;
+}
+
+} // namespace
+
 bool has_vulkan_backend() noexcept {
     return detail::has_vulkan_backend_impl();
 }
@@ -63,14 +93,21 @@ void Application::register_builtin_systems() {
                                      (void)physics_->destroy_body(h);
                                  }
 
-                                 // 2) 自动创建未绑定句柄的刚体，并把静态/运动学实体位置同步进物理世界
+                                 // 2) 自动创建未绑定句柄的刚体，并把静态/运动学实体位置同步进物理世界（应用 TransformComponent::local.scale）
                                  ctx.world.view<TransformComponent, RigidBodyComponent>().each(
-                                     [this](ecs::Entity e, TransformComponent& tf, RigidBodyComponent& rb) {
+                                     [this, &ctx](ecs::Entity e, TransformComponent& tf, RigidBodyComponent& rb) {
+                                         const auto* cc = ctx.world.try_get<CharacterControllerComponent>(e);
+                                         const bool driven_by_cc = (cc != nullptr && cc->enabled);
+                                         const physics::BodyType effective_type =
+                                             driven_by_cc ? physics::BodyType::Kinematic : rb.body_type;
+                                         const physics::ColliderShape world_shape =
+                                             scale_collider_shape(rb.shape, tf.local.scale);
+
                                          auto* existing = rb.handle.is_valid() ? physics_->get_body(rb.handle) : nullptr;
                                          if (!existing) {
                                              physics::BodyState st{};
-                                             st.type = rb.body_type;
-                                             st.shape = rb.shape;
+                                             st.type = effective_type;
+                                             st.shape = world_shape;
                                              st.material = rb.material;
                                              st.position = tf.local.position;
                                              st.mass = rb.mass;
@@ -82,8 +119,8 @@ void Application::register_builtin_systems() {
                                              rb.handle = physics_->create_body(st);
                                              return;
                                          }
-                                         existing->type = rb.body_type;
-                                         existing->shape = rb.shape;
+                                         existing->type = effective_type;
+                                         existing->shape = world_shape;
                                          existing->material = rb.material;
                                          existing->mass = rb.mass;
                                          existing->linear_damping = rb.linear_damping;
@@ -91,7 +128,7 @@ void Application::register_builtin_systems() {
                                          existing->layer_mask = rb.layer_mask;
                                          existing->is_trigger = rb.is_trigger;
                                          existing->sync_inv_mass();
-                                         if (rb.body_type != physics::BodyType::Dynamic) {
+                                         if (effective_type != physics::BodyType::Dynamic) {
                                              existing->position = tf.local.position;
                                          }
                                      });
@@ -99,10 +136,14 @@ void Application::register_builtin_systems() {
                                  // 3) 推进物理仿真并派发碰撞/触发器事件
                                  (void)physics_->step(static_cast<f32>(ctx.dt), &ctx.world.events());
 
-                                 // 4) 将动态刚体位置回写到 ECS 变换组件
+                                 // 4) 将动态刚体位置回写到 ECS 变换组件（跳过由 CharacterController 驱动的实体）
                                  ctx.world.view<TransformComponent, RigidBodyComponent>().each(
-                                     [this](TransformComponent& tf, RigidBodyComponent& rb) {
+                                     [this, &ctx](ecs::Entity e, TransformComponent& tf, RigidBodyComponent& rb) {
                                          if (rb.body_type != physics::BodyType::Dynamic || !rb.handle.is_valid()) {
+                                             return;
+                                         }
+                                         if (const auto* cc = ctx.world.try_get<CharacterControllerComponent>(e);
+                                             cc != nullptr && cc->enabled) {
                                              return;
                                          }
                                          if (const auto* body = physics_->get_body(rb.handle)) {
@@ -124,15 +165,9 @@ void Application::register_builtin_systems() {
                                              const auto& input = window_->input();
                                              cc.move_input = actions_.axis_2d(input, "MoveX", "MoveY");
                                              cc.sprint_requested = actions_.is_action_down(input, "Sprint");
-                                             if (actions_.is_action_pressed(input, "Jump")) {
-                                                 cc.jump_requested = true;
-                                             }
-                                             if (actions_.is_action_pressed(input, "Attack")) {
-                                                 cc.attack_requested = true;
-                                             }
                                          }
                                          auto* anim = ctx.world.try_get<AnimatorComponent>(e);
-                                         step_character_controller(tf, cc, anim, *physics_, dt);
+                                         step_character_controller(tf, cc, anim, *physics_, dt, e);
                                      });
                              })
             .exclusive();
@@ -540,6 +575,21 @@ Status Application::step_frame() {
     const f64 dt = config_.headless
                        ? timer_.advance(time::Duration::from_nanoseconds(headless_step_ns))
                        : timer_.tick();
+
+    // 逐帧捕获跳跃/攻击瞬时边沿，避免高刷帧漏键或多固定步重复触发
+    if (!simulation_paused_ && window_ != nullptr && !(ui_ && ui_->wants_text_input())) {
+        const auto& input = window_->input();
+        const bool jump_pressed = actions_.is_action_pressed(input, "Jump");
+        const bool attack_pressed = actions_.is_action_pressed(input, "Attack");
+        if (jump_pressed || attack_pressed) {
+            scene_.world().view<CharacterControllerComponent>().each(
+                [jump_pressed, attack_pressed](CharacterControllerComponent& cc) {
+                    if (!cc.enabled || !cc.accept_input) return;
+                    if (jump_pressed) cc.jump_requested = true;
+                    if (attack_pressed) cc.attack_requested = true;
+                });
+        }
+    }
 
     while (timer_.consume_fixed_step()) {
         if (!simulation_paused_) {

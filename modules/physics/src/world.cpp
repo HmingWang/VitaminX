@@ -306,7 +306,8 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
     f32 half_height,
     f32 dt,
     u32 solid_layer_mask,
-    f32 max_slope_cos) const {
+    f32 max_slope_cos,
+    ecs::Entity ignore_entity) const {
     CharacterMoveResult out{};
     out.position = position;
     out.velocity = {
@@ -323,6 +324,9 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
         bool any_hit = false;
         bodies_.for_each([&](BodyHandle, const BodyState& b) {
             if (b.is_trigger || (b.layer_mask & solid_layer_mask) == 0u) {
+                return;
+            }
+            if (ignore_entity.is_valid() && b.user_entity == ignore_entity) {
                 return;
             }
             if (const auto m = collide_shapes(cap, out.position, b.shape, b.position)) {

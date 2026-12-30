@@ -312,6 +312,31 @@ protected:
                                                 : vx::math::Color{0.98f, 0.48f, 0.64f, 0.90f};
                 dbg.aabb(vx::math::Aabb::from_center_extents(pos, {0.20f, 0.20f, 0.20f}), col);
             });
+        // 可视化第三人称角色控制器胶囊包围盒
+        scene().world().view<vx::engine::TransformComponent, vx::engine::CharacterControllerComponent>().each(
+            [&](vx::ecs::Entity, const vx::engine::TransformComponent& tf, const vx::engine::CharacterControllerComponent& cc) {
+                const vx::math::Vec3 center =
+                    tf.world_matrix.cols[3].xyz() + vx::math::Vec3{0.0f, cc.capsule_center_offset_y(), 0.0f};
+                const vx::f32 half_y = cc.capsule_half_height + cc.capsule_radius;
+                dbg.aabb(
+                    vx::math::Aabb::from_center_extents(center, {cc.capsule_radius, half_y, cc.capsule_radius}),
+                    cc.grounded ? vx::math::Color{0.24f, 0.96f, 0.48f, 0.90f}
+                                : vx::math::Color{1.0f, 0.78f, 0.22f, 0.90f});
+            });
+        // 编辑态可视化弹簧臂相机枢轴与连线
+        if (editor_state_ == EditorState::Edit) {
+            scene().world().view<vx::engine::TransformComponent, vx::engine::SpringArmCameraComponent>().each(
+                [&](vx::ecs::Entity, const vx::engine::TransformComponent& cam_tf, const vx::engine::SpringArmCameraComponent& arm) {
+                    if (!arm.target_entity.is_valid() || !scene().world().alive(arm.target_entity)) return;
+                    const auto* target_tf = scene().world().try_get<vx::engine::TransformComponent>(arm.target_entity);
+                    if (!target_tf) return;
+                    const vx::math::Vec3 pivot = target_tf->world_matrix.cols[3].xyz() + arm.target_offset;
+                    const vx::math::Vec3 cam_pos = cam_tf.world_matrix.cols[3].xyz();
+                    dbg.line(pivot, cam_pos, {0.22f, 0.88f, 1.0f, 0.92f});
+                    dbg.aabb(vx::math::Aabb::from_center_extents(pivot, {0.10f, 0.10f, 0.10f}),
+                             {0.22f, 0.88f, 1.0f, 0.92f});
+                });
+        }
         // 可视化 AI 寻路 A* 航点路径
         scene().world().view<vx::engine::NavAgentComponent>().each(
             [&](const vx::engine::NavAgentComponent& nav) {
@@ -1705,11 +1730,19 @@ private:
                 {0.92f, 0.95f, 1.0f, 0.88f});
         } else {
             const bool paused = (editor_state_ == EditorState::Pause);
+            bool has_character = false;
+            scene().world().view<vx::engine::CharacterControllerComponent>().each(
+                [&](const vx::engine::CharacterControllerComponent& cc) {
+                    if (cc.enabled) has_character = true;
+                });
+            const char* hint = paused
+                                   ? "● 已暂停 (PIE) — 点击停止自动回滚编辑态快照"
+                                   : (has_character
+                                          ? "● 运行中 (PIE) — WASD 移动 | Shift 奔跑 | Space 跳跃 | F 攻击 | 右键旋转视角 | 滚轮缩放"
+                                          : "● 运行中 (PIE) — 点击停止自动回滚编辑态快照");
             ui_ctx.draw_text_at(
                 {origin.x + 12.0f, origin.y + 10.0f},
-                paused
-                    ? "● 已暂停 (PIE) — 点击停止自动回滚编辑态快照"
-                    : "● 运行中 (PIE) — 点击停止自动回滚编辑态快照",
+                hint,
                 paused ? vx::math::Color{1.0f, 0.82f, 0.28f, 0.96f}
                        : vx::math::Color{0.34f, 0.96f, 0.56f, 0.96f});
         }

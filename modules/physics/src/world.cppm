@@ -124,7 +124,7 @@ public:
         u32 collision_count{0};
     };
 
-    // 基于 Y 轴胶囊体的角色碰撞滑动与贴地检测（忽略触发器）
+    // 基于 Y 轴胶囊体的角色碰撞滑动与贴地检测（忽略触发器及可选 ignore_entity 自身刚体）
     CharacterMoveResult move_capsule_character(
         const math::Vec3& position,
         const math::Vec3& velocity,
@@ -133,7 +133,8 @@ public:
         f32 half_height,
         f32 dt,
         u32 solid_layer_mask = 0xFFFFFFFFu,
-        f32 max_slope_cos = 0.65f) const;
+        f32 max_slope_cos = 0.65f,
+        ecs::Entity ignore_entity = ecs::Entity::invalid()) const;
 
     usize body_count() const noexcept { return bodies_.size(); }
     void clear() noexcept;

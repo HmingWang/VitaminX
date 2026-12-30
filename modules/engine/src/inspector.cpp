@@ -439,6 +439,27 @@ void draw_component_ui_if_present(
                 } else if (prop.name == "pitch") {
                     lo = 0.25f;
                     hi = 2.5f;
+                } else if (prop.name == "walk_speed" || prop.name == "run_speed" || prop.name == "jump_speed") {
+                    lo = 0.0f;
+                    hi = 20.0f;
+                } else if (prop.name == "capsule_radius" || prop.name == "probe_radius") {
+                    lo = 0.05f;
+                    hi = 2.0f;
+                } else if (prop.name == "capsule_half_height") {
+                    lo = 0.1f;
+                    hi = 4.0f;
+                } else if (prop.name == "arm_length" || prop.name == "min_arm_length" || prop.name == "max_arm_length") {
+                    lo = 0.3f;
+                    hi = 25.0f;
+                } else if (prop.name == "yaw_deg" || prop.name == "model_yaw_offset_deg") {
+                    lo = -180.0f;
+                    hi = 180.0f;
+                } else if (prop.name == "pitch_deg") {
+                    lo = -89.0f;
+                    hi = 89.0f;
+                } else if (prop.name == "turn_speed_rad") {
+                    lo = 0.5f;
+                    hi = 30.0f;
                 }
                 if (ui.slider_float(prop.name, fv, lo, hi)) {
                     (void)prop.set_as<f32>(comp, fv);

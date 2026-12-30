@@ -180,7 +180,8 @@ void step_character_controller(
     CharacterControllerComponent& cc,
     AnimatorComponent* anim,
     const physics::PhysicsWorld& physics,
-    f32 dt);
+    f32 dt,
+    ecs::Entity ignore_entity = ecs::Entity::invalid());
 
 // 推进单个带 5 射线探针防穿墙的弹簧臂相机并回写目标参考朝向
 void step_spring_arm_camera(

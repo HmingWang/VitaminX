@@ -150,7 +150,7 @@ protected:
                           .with_mesh(wall_mesh_, {0.42f, 0.54f, 0.72f, 1.0f}, true, wall_bounds_)
                           .with<vx::engine::RigidBodyComponent>(vx::engine::RigidBodyComponent{
                               .body_type = vx::physics::BodyType::Static,
-                              .shape = vx::physics::ColliderShape::make_box(size * 0.5f),
+                              .shape = vx::physics::ColliderShape::make_box({0.5f, 0.5f, 0.5f}),
                               .material = {.restitution = 0.5f, .friction = 0.3f},
                           })
                           .entity();

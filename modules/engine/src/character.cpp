@@ -519,7 +519,8 @@ void step_character_controller(
     CharacterControllerComponent& cc,
     AnimatorComponent* anim,
     const physics::PhysicsWorld& physics,
-    f32 dt) {
+    f32 dt,
+    ecs::Entity ignore_entity) {
     if (!cc.enabled || dt <= 0.0f) {
         return;
     }
@@ -591,7 +592,8 @@ void step_character_controller(
         cc.capsule_half_height,
         dt,
         cc.collision_layer_mask,
-        cc.max_slope_cos);
+        cc.max_slope_cos,
+        ignore_entity);
 
     tf.set_position(move_res.position - center_offset);
     cc.velocity = move_res.velocity;

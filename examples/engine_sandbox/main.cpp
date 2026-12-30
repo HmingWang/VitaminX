@@ -95,7 +95,7 @@ protected:
                                  .with_mesh(*cube_mesh, {0.45f, 0.9f, 0.55f, 1.0f}, true, cube_data.bounds)
                                  .with<vx::engine::RigidBodyComponent>(vx::engine::RigidBodyComponent{
                                      .body_type = vx::physics::BodyType::Dynamic,
-                                     .shape = vx::physics::ColliderShape::make_box({0.33f, 0.33f, 0.33f}),
+                                     .shape = vx::physics::ColliderShape::make_box({0.55f, 0.55f, 0.55f}),
                                      .material = {.restitution = 0.35f, .friction = 0.6f},
                                      .mass = 1.5f,
                                  })
