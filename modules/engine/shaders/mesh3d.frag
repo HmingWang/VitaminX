@@ -182,6 +182,49 @@ vec3 aces_tonemap(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+// 共用世界坐标，地块边界不重置纹理相位。按像素覆盖范围衰减高频细节。
+float ground_noise(vec2 p, float footprint) {
+    vec2 cell = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    vec4 h = vec4(cell.x, cell.x + 1.0, cell.x, cell.x + 1.0) * 0.1031
+           + vec4(cell.y, cell.y, cell.y + 1.0, cell.y + 1.0) * 0.13787;
+    h = fract(h);
+    h *= h + 33.33;
+    h = fract(h * (h + h));
+    return (mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y) - 0.5)
+         * (1.0 - smoothstep(0.25, 0.85, footprint));
+}
+
+void shade_ground(vec3 p, float sea, inout vec3 color, inout float rough, inout vec3 n) {
+    vec3 dx = dFdx(p), dy = dFdy(p);
+    float span = max(length(dx), length(dy));
+    vec2 q = p.xz + p.y * vec2(0.37, -0.63);
+    float patchiness = ground_noise(q * 0.15, span * 0.15);
+    vec2 r = mat2(0.8, 0.6, -0.6, 0.8) * q;
+    float clump = ground_noise(r * 1.6, span * 1.6);
+    float grit = ground_noise(q * 9.0, span * 9.0);
+    float grain = ground_noise(r * 42.0, span * 42.0);
+    float h = p.y - sea;
+    float edge = patchiness + 0.55 * clump + 0.22 * grit;
+    float rock = 1.0 - smoothstep(0.68, 0.92, n.y + edge * 0.18);
+    float meadow = smoothstep(1.7, 3.4, h + edge) * (1.0 - smoothstep(12.0, 18.0, h));
+    float wet = (1.0 - smoothstep(0.1, 1.05, h + clump * 0.25)) * (1.0 - rock);
+    vec3 grass = color * mix(vec3(0.42, 0.56, 0.37), vec3(1.04, 0.86, 0.46), 0.5 + patchiness);
+    grass = mix(grass, vec3(0.24, 0.155, 0.083), smoothstep(0.24, 0.55, edge));
+    color = mix(color, grass, meadow);
+    color = mix(color, vec3(0.29, 0.265, 0.235), rock);
+    color *= (1.0 - wet * 0.32) * (1.0 + 0.28 * edge + 0.34 * grit + 0.29 * grain);
+    rough = mix(clamp(rough - rock * 0.16 + grit * 0.16, 0.4, 0.98), 0.31, wet);
+
+    // 从毫米级高度变化计算表面梯度，在掠射角和远景抑制法线闪烁。
+    float bump = (0.023 * clump + 0.009 * grit + 0.002 * grain) * (1.0 + rock - 0.7 * wet);
+    vec3 a = cross(dy, n), b = cross(n, dx);
+    float det = dot(dx, a);
+    vec3 slope = (a * dFdx(bump) + b * dFdy(bump)) * sign(det) / max(abs(det), 1e-10);
+    n = normalize(n - slope * (1.0 - smoothstep(0.08, 0.45, span)) / max(1.0, length(slope) * 2.0));
+}
+
 void main() {
     vec4 tex = texture(u_albedo, in_uv);
     vec3 albedo = tex.rgb * in_color.rgb;
@@ -199,6 +242,9 @@ void main() {
 
     vec3 geom_n = normalize(in_world_normal);
     vec3 N = perturb_normal(in_world_pos, geom_n, in_uv, in_extra_params.x);
+    if (in_extra_params.y > 0.5) {
+        shade_ground(in_world_pos, in_extra_params.z, albedo, roughness, N);
+    }
     vec3 V = normalize(u_scene.camera_pos_light_count.xyz - in_world_pos);
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
 

@@ -1457,7 +1457,8 @@ Result<RenderStats> SceneRenderer::render_scene(
                     math::saturate(item.material.ao),
                     std::max(item.material.emissive_strength, 0.0f),
                 },
-                .extra_params = {item.normal_scale, 0.0f, 0.0f, 0.0f},
+                .extra_params = {item.normal_scale, item.material.terrain_sea_level ? 1.0f : 0.0f,
+                                     item.material.terrain_sea_level.value_or(0.0f), 0.0f},
             };
             c->bind_group(mesh_pipe, 0, groups[i]);
             c->bind_vertex_buffer(0, item.mesh->vertex_buffer, 0);
@@ -1571,7 +1572,8 @@ Result<RenderStats> SceneRenderer::render_scene(
                             math::saturate(item.material.ao),
                             std::max(item.material.emissive_strength, 0.0f),
                         },
-                        .extra_params = {item.normal_scale, 0.0f, 0.0f, 0.0f},
+                        .extra_params = {item.normal_scale, item.material.terrain_sea_level ? 1.0f : 0.0f,
+                                     item.material.terrain_sea_level.value_or(0.0f), 0.0f},
                     };
                     c->push_constants(active_wp, std::as_bytes(std::span{&pc, 1}), 0);
                 }
@@ -1594,7 +1596,8 @@ Result<RenderStats> SceneRenderer::render_scene(
                         math::saturate(item.material.ao),
                         std::max(item.material.emissive_strength, 0.0f),
                     },
-                    .extra_params = {item.normal_scale, 0.0f, 0.0f, 0.0f},
+                    .extra_params = {item.normal_scale, item.material.terrain_sea_level ? 1.0f : 0.0f,
+                                     item.material.terrain_sea_level.value_or(0.0f), 0.0f},
                 };
                 c->bind_group(active_tp, 0, trans_groups[i]);
                 c->bind_vertex_buffer(0, item.mesh->vertex_buffer, 0);

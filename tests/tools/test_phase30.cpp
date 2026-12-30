@@ -62,6 +62,7 @@ const test::TestRegistrar kPhase30SeamlessStreamingAndHysteresis{
         cfg.async_generation = false;
         cfg.terrain.tile_size = 32.0f;
         cfg.terrain.tile_resolution = 8;
+        cfg.terrain.sea_level = -1.25f;
         mgr.configure(cfg);
 
         mgr.update(scene, assets, &jobs, &physics, nullptr, {0.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f}, 0.016f);
@@ -72,6 +73,17 @@ const test::TestRegistrar kPhase30SeamlessStreamingAndHysteresis{
         mgr.update(scene, assets, &jobs, &physics, nullptr, {200.0f, 0.0f, 0.0f}, {200.0f, 2.0f, 0.0f}, 0.016f);
         test::expect_eq(mgr.stats().loaded_tiles, u32{9});
         test::expect_true(mgr.stats().total_tiles_unloaded >= 9u);
+        usize terrain_count = 0;
+        scene.world().view<MeshRendererComponent>().each(
+            [&](ecs::Entity, const MeshRendererComponent& mesh) {
+                if (mesh.mesh_asset.starts_with("terrain_tile_")) {
+                    ++terrain_count;
+                    test::expect_true(mesh.material.terrain_sea_level == cfg.terrain.sea_level);
+                } else {
+                    test::expect_true(!mesh.material.terrain_sea_level.has_value());
+                }
+            });
+        test::expect_eq(terrain_count, usize{9});
 
         mgr.reset(scene, &assets, &physics);
         test::expect_eq(mgr.stats().loaded_tiles, u32{0});

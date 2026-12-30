@@ -103,6 +103,7 @@ struct MaterialParams {
     f32 roughness{0.5f};
     f32 ao{1.0f};
     f32 emissive_strength{0.0f};
+    std::optional<f32> terrain_sea_level{}; // 流式地形启用世界空间材质时的海平面
 };
 
 // 网格渲染组件

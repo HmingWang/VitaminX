@@ -76,6 +76,44 @@ std::shared_ptr<physics::TriangleMeshBvh> build_bvh_from_mesh_data(const MeshDat
     return bvh;
 }
 
+// 树干和五层错开的枝裙共享网格。根部下沉，避免斜坡上露出树底。
+MeshData make_world_pine() {
+    MeshData md{};
+    constexpr u32 sides = 24;
+    for (u32 layer = 0; layer <= 5; ++layer) {
+        const bool trunk = layer == 0;
+        const f32 t = static_cast<f32>(layer);
+        const f32 radius = trunk ? 0.22f : 1.95f - 0.24f * t;
+        const f32 bottom = trunk ? -0.6f : 0.52f + t * 0.72f;
+        const f32 height = trunk ? 5.4f : 2.75f - t * 0.17f;
+        const auto start = static_cast<u32>(md.vertices.size());
+        for (u32 i = 0; i < sides; ++i) {
+            const f32 angle = 6.2831853f * static_cast<f32>(i) / static_cast<f32>(sides) + t * 0.71f;
+            const f32 x = std::cos(angle), z = std::sin(angle);
+            const f32 noise = hash2d_01(static_cast<i32>(i), static_cast<i32>(layer), 231u);
+            const f32 reach = trunk ? 1.0f : (i % 2 ? 0.62f : 0.88f) + noise * 0.2f;
+            const f32 shade = 0.48f + t * 0.075f + noise * 0.25f;
+            const math::Color edge = trunk ? math::Color{0.17f, 0.09f, 0.042f, 1.0f}
+                : math::Color{0.073f * shade, 0.23f * shade, 0.107f * shade, 1.0f};
+            const math::Vec3 normal = math::normalize_safe({x, radius / height, z}, math::Vec3::up());
+            md.vertices.push_back(Vertex3D{{x * radius * reach, bottom + (1.0f - reach), z * radius * reach},
+                                           normal, edge, {}});
+            const f32 tip = trunk ? 0.075f : 0.0f;
+            md.vertices.push_back(Vertex3D{{x * tip, bottom + height, z * tip}, normal,
+                trunk ? edge : math::Color{0.12f, 0.29f, 0.11f, 1.0f}, {}});
+        }
+        const auto center = static_cast<u32>(md.vertices.size());
+        md.vertices.push_back(Vertex3D{{0, bottom + 0.32f, 0}, {0, -1, 0}, {0.028f, 0.062f, 0.031f, 1}, {}});
+        for (u32 i = 0; i < sides; ++i) {
+            const u32 a = start + i * 2, b = start + ((i + 1) % sides) * 2;
+            md.indices.insert(md.indices.end(), {a, a + 1, b, center, a, b});
+            if (trunk) md.indices.insert(md.indices.end(), {b, a + 1, b + 1});
+        }
+    }
+    md.recompute_bounds();
+    return md;
+}
+
 // 向 MeshData 追加一个实体轴对齐盒子（带法线与 UV，正面 CCW）
 void append_box(
     MeshData& md,
@@ -677,6 +715,7 @@ void SeamlessWorldManager::upload_tile(
             .roughness = 0.88f,
             .ao = 1.0f,
             .emissive_strength = 0.0f,
+            .terrain_sea_level = config_.terrain.sea_level,
         },
     });
     scene.world().emplace<BoundsComponent>(e, BoundsComponent{
@@ -695,25 +734,17 @@ void SeamlessWorldManager::upload_tile(
 
     // 生成轻量树木点缀作为地块子实体（卸载地块时自动连带清理）
     if (!tile.tree_positions.empty()) {
-        auto trunk_mesh = assets.get_or_create_mesh("primitive:cube", make_cube(1.0f));
-        auto crown_mesh = assets.get_or_create_mesh("primitive:pyramid", make_pyramid(1.0f, 1.0f));
-        if (trunk_mesh && crown_mesh) {
+        static const MeshData pine = make_world_pine();
+        if (auto mesh = assets.get_or_create_mesh("world:pine", pine)) {
             for (usize i = 0; i < tile.tree_positions.size(); ++i) {
-                const math::Vec3 pos = tile.tree_positions[i];
+                const auto pos = tile.tree_positions[i];
                 const f32 sc = tile.tree_scales[i];
-                const ecs::Entity trunk = scene.spawn("树干")
-                                              .with_position({pos.x, pos.y + 1.3f * sc, pos.z})
-                                              .with_scale({0.42f * sc, 2.6f * sc, 0.42f * sc})
-                                              .with_parent(e)
-                                              .with_mesh(*trunk_mesh, {0.38f, 0.25f, 0.14f, 1.0f}, true,
-                                                         math::Aabb::from_center_extents(math::Vec3::zero(), {0.5f, 0.5f, 0.5f}))
-                                              .entity();
-                (void)scene.spawn("树冠")
-                    .with_position({0.0f, 0.55f, 0.0f})
-                    .with_scale({4.8f, 1.5f, 4.8f})
-                    .with_parent(trunk)
-                    .with_mesh(*crown_mesh, {0.16f, 0.46f, 0.19f, 1.0f}, true,
-                               math::Aabb::from_center_extents({0.0f, 0.5f, 0.0f}, {0.5f, 0.5f, 0.5f}))
+                const f32 width = 0.85f + 0.15f * std::sin(pos.x + pos.z);
+                (void)scene.spawn("松树")
+                    .with_position(pos)
+                    .with_scale({width * sc, sc, width * sc})
+                    .with_parent(e)
+                    .with_mesh(*mesh, math::Color::white(), true, pine.bounds)
                     .entity();
             }
         }
