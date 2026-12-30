@@ -34,6 +34,7 @@ void VitaminXEditorApp::load_scene(std::string_view vfs_path) {
     }
     cleanup_animator_gpu_meshes();
     audio().stop_all();
+    seamless_world().reset(scene(), &assets(), &physics());
     physics().clear();
     if (auto st = scene().from_json(*json_res, &assets(), &audio(), &vfs()); !st) {
         vx::log::error("[Editor] 加载场景失败 ({}): {}", vfs_path, st.error().format());

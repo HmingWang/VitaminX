@@ -1,0 +1,223 @@
+// ============================================================================
+// 示例：vx_seamless_world_demo（Phase 30 魔兽世界风格无缝大世界实战演示）
+// 功能：在单一连续世界坐标系下零加载无缝漫游：
+//       - 跨地块后台流式高度图地形 + 地表洞穴挖洞
+//       - 走进双层石炉旅店并沿楼梯登上二楼
+//       - 穿过地表洞口斜坡步入地下水晶矿洞
+//       - 从沙滩游入无尽之海并下潜海底神殿遗迹（水下滤镜 + 氧气条）
+//       - 按 G 开启自由飞行直冲 +42m 云巅浮空岛并安全降落
+// ============================================================================
+import std;
+import vx.core;
+import vx.math;
+import vx.io;
+import vx.ecs;
+import vx.physics;
+import vx.platform;
+import vx.ui;
+import vx.engine;
+
+namespace {
+
+struct DemoOptions {
+    bool autoplay{false};
+    bool headless{false};
+    bool use_null{false};
+    vx::u64 max_frames{0};
+};
+
+class SeamlessWorldDemoApp final : public vx::engine::Application {
+public:
+    explicit SeamlessWorldDemoApp(DemoOptions opts) : options_(opts) {}
+
+protected:
+    vx::Status on_mount_vfs(vx::io::VirtualFileSystem& vfs) override {
+#if defined(VX_ENGINE_SHADER_DIR)
+        const std::filesystem::path shader_dir{VX_ENGINE_SHADER_DIR};
+        std::error_code ec;
+        if (std::filesystem::exists(shader_dir, ec)) {
+            if (auto st = vfs.mount("/shaders", std::make_shared<vx::io::PhysicalMount>(shader_dir, true)); !st) {
+                return st;
+            }
+        }
+#endif
+        return vx::ok();
+    }
+
+    vx::Status on_init() override {
+        handles_ = vx::engine::setup_wow_seamless_world(
+            scene(), assets(), physics(), seamless_world(), true);
+
+        // 若本地存在 bloodelffemale_hd.glb，可选自动挂载（未存在时无缝使用程序化战斗人形）
+#if defined(VX_PROJECT_ROOT)
+        const std::filesystem::path glb_path =
+            std::filesystem::path{VX_PROJECT_ROOT} / "editor/assets/bloodelffemale_hd.glb";
+        std::error_code ec;
+        if (std::filesystem::exists(glb_path, ec)) {
+            if (auto st = vfs().mount("/models", std::make_shared<vx::io::PhysicalMount>(glb_path.parent_path(), true)); st) {
+                if (vx::engine::has_gltf_skin(vfs(), "/models/bloodelffemale_hd.glb")) {
+                    if (auto loaded = vx::engine::load_gltf_skinned_asset(vfs(), "/models/bloodelffemale_hd.glb")) {
+                        auto asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(*loaded));
+                        if (auto* anim = scene().world().try_get<vx::engine::AnimatorComponent>(handles_.hero)) {
+                            anim->asset = asset;
+                            anim->asset_path = "/models/bloodelffemale_hd.glb";
+                            anim->state_machine.states.clear();
+                            if (auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(handles_.hero)) {
+                                cc->model_yaw_offset_deg = vx::engine::estimate_model_yaw_offset_deg(*asset);
+                                vx::engine::apply_character_locomotion(*anim, *cc);
+                            }
+                            vx::engine::advance_animator(*anim, 0.0f);
+                        }
+                    }
+                }
+            }
+        }
+#endif
+        vx::log::info("[SeamlessDemo] 无缝大世界初始化完成: 已预热 {} 个地块, BVH 碰撞体 {} 个",
+                      seamless_world().stats().loaded_tiles, physics().static_mesh_count());
+        return vx::ok();
+    }
+
+    void on_fixed_update(vx::f64 dt) override {
+        auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(handles_.hero);
+        auto* tf = scene().world().try_get<vx::engine::TransformComponent>(handles_.hero);
+        if (!cc || !tf) return;
+
+        // 实时同步遥测按键
+        if (window() && window()->input().is_key_pressed(vx::platform::KeyCode::F4)) {
+            show_telemetry_ = !show_telemetry_;
+        }
+
+        if (!options_.autoplay) return;
+
+        auto_timer_ += static_cast<vx::f32>(dt);
+        // 自动演练：0~1s 陆地奔跑 -> 1~1.6s 传送进洞穴验证低海拔 -> 1.6~2.2s 入海潜水 -> 2.2~3.0s 飞向浮空岛
+        if (auto_timer_ < 1.0f) {
+            cc->move_input = {0.0f, 1.0f};
+            cc->turn_input = 0.0f;
+            cc->vertical_input = 0.0f;
+        } else if (auto_timer_ < 1.6f) {
+            if (!entered_cave_) {
+                tf->set_position(vx::engine::WowLandmarkLayout::kCaveMouthCenter + vx::math::Vec3{0.0f, -12.0f, -36.0f});
+                cc->velocity = vx::math::Vec3::zero();
+                entered_cave_ = true;
+            }
+            cc->move_input = {0.0f, 0.0f};
+        } else if (auto_timer_ < 2.2f) {
+            if (!entered_ocean_) {
+                tf->set_position(vx::engine::WowLandmarkLayout::kUnderwaterRuinsOrigin + vx::math::Vec3{0.0f, 4.0f, 0.0f});
+                cc->velocity = vx::math::Vec3::zero();
+                entered_ocean_ = true;
+            }
+            cc->move_input = {0.0f, 0.4f};
+            cc->vertical_input = -0.5f;
+        } else {
+            if (!entered_flight_) {
+                tf->set_position(vx::engine::WowLandmarkLayout::kFloatingIslandOrigin + vx::math::Vec3{0.0f, 2.0f, 0.0f});
+                cc->movement_mode = vx::engine::MovementMode::Flying;
+                cc->velocity = vx::math::Vec3::zero();
+                entered_flight_ = true;
+            }
+            cc->move_input = {0.0f, 0.0f};
+            cc->vertical_input = 0.35f;
+        }
+    }
+
+    void on_ui(vx::ui::UiContext& ui) override {
+        const auto fb = window() ? window()->framebuffer_size() : vx::math::Vec2u{1280, 720};
+        const auto lg = window() ? window()->size() : fb;
+        const vx::math::Vec2 vp{static_cast<vx::f32>(lg.x), static_cast<vx::f32>(lg.y)};
+
+        const auto& zs = seamless_world().zone_state();
+        const auto& st = seamless_world().stats();
+        vx::engine::SeamlessWorldHudInfo hud_info{};
+        hud_info.enabled = true;
+        hud_info.zone_name = zs.active_zone_name;
+        hud_info.banner_zone_name = zs.banner_zone_name;
+        hud_info.banner_alpha = std::clamp(zs.banner_timer / 1.2f, 0.0f, 1.0f);
+        hud_info.loaded_tiles = st.loaded_tiles;
+        hud_info.pending_tiles = st.pending_tiles;
+        hud_info.screen_tint = zs.current_screen_tint;
+
+        auto* tf = scene().world().try_get<vx::engine::TransformComponent>(handles_.hero);
+        auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(handles_.hero);
+        if (tf) hud_info.player_pos = tf->local.position;
+        if (cc) {
+            hud_info.movement_mode = cc->movement_mode;
+            hud_info.head_underwater = cc->head_underwater;
+            hud_info.breath_ratio = cc->max_breath_sec > 1e-4f ? (cc->breath_remaining_sec / cc->max_breath_sec) : 1.0f;
+        }
+
+        (void)vx::engine::render_wow_combat_hud(
+            ui, scene(), handles_.hero, combat_state(), {0.0f, 0.0f}, vp, {}, &hud_info);
+
+        if (show_telemetry_ && ui.begin_window("无缝大世界控制台 [F4]", {16.0f, 118.0f}, {280.0f, 290.0f}, &show_telemetry_)) {
+            ui.label(std::format("当前区域: {}", zs.active_zone_name), {1.0f, 0.88f, 0.42f, 1.0f});
+            ui.label(std::format("流式地块: {} | 排队: {} | 卸载: {}",
+                                 st.loaded_tiles, st.pending_tiles, st.total_tiles_unloaded));
+            ui.label(std::format("静态 BVH 碰撞体: {}", physics().static_mesh_count()));
+            if (tf) {
+                const vx::f32 gh = seamless_world().sample_ground_height(tf->local.position.x, tf->local.position.z);
+                ui.label(std::format("角色坐标: ({:.1f}, {:.1f}, {:.1f})",
+                                     tf->local.position.x, tf->local.position.y, tf->local.position.z));
+                ui.label(std::format("当前地表高度: {:.1f} m", gh));
+            }
+            ui.separator();
+            ui.label("快速无缝传送（零加载）：", {0.70f, 0.86f, 1.0f, 1.0f});
+            auto teleport = [&](vx::math::Vec3 dst, bool fly = false) {
+                if (tf) tf->set_position(dst);
+                if (cc) {
+                    cc->velocity = vx::math::Vec3::zero();
+                    cc->movement_mode = fly ? vx::engine::MovementMode::Flying : vx::engine::MovementMode::Ground;
+                }
+            };
+            if (ui.button("出生广场")) teleport(vx::engine::WowLandmarkLayout::kHeroSpawn);
+            ui.same_line();
+            if (ui.button("石炉旅店门口")) teleport(vx::engine::WowLandmarkLayout::kInnOrigin + vx::math::Vec3{0.0f, 0.2f, 7.6f});
+            if (ui.button("水晶矿洞入口")) teleport(vx::engine::WowLandmarkLayout::kCaveMouthCenter + vx::math::Vec3{0.0f, 0.2f, 2.5f});
+            ui.same_line();
+            if (ui.button("矿洞溶洞大厅")) teleport(vx::engine::WowLandmarkLayout::kCaveMouthCenter + vx::math::Vec3{0.0f, -12.6f, -36.0f});
+            if (ui.button("无尽之海 (水下遗迹)")) teleport(vx::engine::WowLandmarkLayout::kUnderwaterRuinsOrigin + vx::math::Vec3{0.0f, 4.0f, 0.0f});
+            if (ui.button("云巅浮空岛 (+42m)")) teleport(vx::engine::WowLandmarkLayout::kFloatingIslandOrigin + vx::math::Vec3{0.0f, 1.2f, 0.0f});
+            ui.end_window();
+        }
+    }
+
+private:
+    DemoOptions options_{};
+    vx::engine::SeamlessWowWorldHandles handles_{};
+    bool show_telemetry_{true};
+    vx::f32 auto_timer_{0.0f};
+    bool entered_cave_{false};
+    bool entered_ocean_{false};
+    bool entered_flight_{false};
+};
+
+} // namespace
+
+int main(int argc, char** argv) {
+    DemoOptions opts{};
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg{argv[i]};
+        if (arg == "--autoplay") opts.autoplay = true;
+        else if (arg == "--headless") opts.headless = true;
+        else if (arg == "--null") {
+            opts.use_null = true;
+            opts.headless = true;
+        } else if (arg.starts_with("--frames=")) {
+            opts.max_frames = static_cast<vx::u64>(std::stoull(std::string{arg.substr(9)}));
+        }
+    }
+
+    vx::engine::EngineConfig cfg{};
+    cfg.app_name = "VitaminX 无缝大世界演示 (Phase 30)";
+    cfg.window_width = 1280;
+    cfg.window_height = 720;
+    cfg.headless = opts.headless;
+    cfg.max_frames = opts.max_frames;
+    cfg.backend = opts.use_null ? vx::engine::RendererBackend::Null : vx::engine::RendererBackend::Auto;
+    vx::engine::apply_default_shader_paths(cfg.renderer, "/shaders");
+
+    SeamlessWorldDemoApp app{opts};
+    return app.run(cfg);
+}

@@ -25,6 +25,7 @@ import vx.ecs;
 import :shapes;
 import :broadphase;
 import :narrowphase;
+import :bvh;
 
 export namespace vx::physics {
 
@@ -124,7 +125,7 @@ public:
         u32 collision_count{0};
     };
 
-    // 基于 Y 轴胶囊体的角色碰撞滑动与贴地检测（忽略触发器及可选 ignore_entity 自身刚体）
+    // 基于 Y 轴胶囊体的角色碰撞滑动、贴地检测与可选自动上台阶（忽略触发器及可选 ignore_entity 自身刚体）
     CharacterMoveResult move_capsule_character(
         const math::Vec3& position,
         const math::Vec3& velocity,
@@ -135,7 +136,31 @@ public:
         u32 solid_layer_mask = 0xFFFFFFFFu,
         f32 max_slope_cos = 0.65f,
         ecs::Entity ignore_entity = ecs::Entity::invalid(),
-        f32 gravity_scale = 1.0f) const;
+        f32 gravity_scale = 1.0f,
+        f32 step_height = 0.0f) const;
+
+    // 3D 无重力胶囊体自由移动碰撞滑动（供游泳潜水与自由飞行使用）
+    CharacterMoveResult move_capsule_free_3d(
+        const math::Vec3& position,
+        const math::Vec3& desired_velocity,
+        f32 radius,
+        f32 half_height,
+        f32 dt,
+        u32 solid_layer_mask = 0xFFFFFFFFu,
+        ecs::Entity ignore_entity = ecs::Entity::invalid()) const;
+
+    // 静态三角网格 BVH 碰撞体管理（地形块、建筑、洞穴、浮空岛）
+    MeshColliderHandle add_static_mesh(
+        std::shared_ptr<const TriangleMeshBvh> bvh,
+        const math::Mat4& world_matrix = math::Mat4::identity(),
+        u32 layer_mask = 0xFFFFFFFFu,
+        ecs::Entity user_entity = ecs::Entity::invalid());
+    bool remove_static_mesh(MeshColliderHandle handle);
+    bool update_static_mesh(
+        MeshColliderHandle handle,
+        const math::Mat4& world_matrix,
+        u32 layer_mask = 0xFFFFFFFFu);
+    usize static_mesh_count() const noexcept { return static_meshes_.size(); }
 
     usize body_count() const noexcept { return bodies_.size(); }
     void clear() noexcept;
@@ -143,10 +168,15 @@ public:
     void set_gravity(const math::Vec3& g) noexcept { config_.gravity = g; }
     const PhysicsWorldConfig& config() const noexcept { return config_; }
 
-    // 内部遍历全部存活刚体（供引擎 ECS 同步系统清理孤儿刚体）
+    // 内部遍历全部存活刚体与静态网格碰撞体（供引擎 ECS 同步系统清理孤儿句柄）
     template <typename Fn>
     void for_each_body(Fn&& fn) {
         bodies_.for_each(std::forward<Fn>(fn));
+    }
+
+    template <typename Fn>
+    void for_each_static_mesh(Fn&& fn) {
+        static_meshes_.for_each(std::forward<Fn>(fn));
     }
 
 private:
@@ -174,8 +204,18 @@ private:
         ContactManifold manifold{};
     };
 
+    struct StaticMeshColliderState {
+        std::shared_ptr<const TriangleMeshBvh> bvh{};
+        math::Mat4 world_matrix{math::Mat4::identity()};
+        math::Mat4 inv_world_matrix{math::Mat4::identity()};
+        math::Aabb world_aabb{math::Aabb::empty()};
+        u32 layer_mask{0xFFFFFFFFu};
+        ecs::Entity user_entity{ecs::Entity::invalid()};
+    };
+
     PhysicsWorldConfig config_{};
     SlotMap<BodyState, BodyHandleTag> bodies_{};
+    SlotMap<StaticMeshColliderState, MeshColliderTag> static_meshes_{};
     SpatialHashGrid broadphase_{};
     std::unordered_map<PairKey, ActivePairInfo, PairKeyHash> previous_pairs_{};
 };

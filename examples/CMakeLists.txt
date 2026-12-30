@@ -115,8 +115,28 @@ if (TARGET vx_engine_shaders)
     )
 endif ()
 
+# Phase 30: 魔兽世界风格无缝大世界（上天/入地/下海/进建筑/进洞穴零加载）演示
+add_executable(vx_seamless_world_demo seamless_world_demo/main.cpp)
+target_link_libraries(vx_seamless_world_demo
+    PRIVATE
+        VitaminX::Engine
+        VitaminX::ProjectOptions
+)
+target_compile_definitions(vx_seamless_world_demo
+    PRIVATE
+        VX_PROJECT_ROOT="${CMAKE_SOURCE_DIR}"
+)
+if (TARGET vx_engine_shaders)
+    add_dependencies(vx_seamless_world_demo vx_engine_shaders)
+    target_compile_definitions(vx_seamless_world_demo
+        PRIVATE
+            VX_ENGINE_SHADER_DIR="${VX_ENGINE_SHADER_DIR}"
+    )
+endif ()
+
 if (VX_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME vx_arena_game_smoke COMMAND vx_arena_game --null --autoplay --frames=180)
     add_test(NAME vx_benchmarks_smoke COMMAND vx_benchmarks --quick)
     add_test(NAME vx_third_person_demo_smoke COMMAND vx_third_person_demo --null --autoplay --frames=180)
+    add_test(NAME vx_seamless_world_demo_smoke COMMAND vx_seamless_world_demo --null --autoplay --frames=180)
 endif ()

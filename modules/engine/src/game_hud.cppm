@@ -22,10 +22,26 @@ import vx.math;
 import vx.ecs;
 import vx.ui;
 import :components;
+import :character;
 import :combat;
 import :scene;
 
 export namespace vx::engine {
+
+// 无缝大世界 HUD 轻量状态快照
+struct SeamlessWorldHudInfo {
+    bool enabled{false};
+    std::string_view zone_name{};
+    std::string_view banner_zone_name{};
+    f32 banner_alpha{0.0f};
+    MovementMode movement_mode{MovementMode::Ground};
+    bool head_underwater{false};
+    f32 breath_ratio{1.0f};
+    math::Vec3 player_pos{math::Vec3::zero()};
+    u32 loaded_tiles{0};
+    u32 pending_tiles{0};
+    math::Color screen_tint{0.0f, 0.0f, 0.0f, 0.0f};
+};
 
 // 游戏内运行时 HUD 元素开关配置
 struct GameHudConfig {
@@ -58,7 +74,7 @@ math::Vec2 project_world_to_screen(
     math::Vec2 vp_size,
     bool& out_visible) noexcept;
 
-// 渲染完整的魔兽世界风格战斗 HUD（支持在全屏窗口或编辑器 PIE 视口内无差异复用）
+// 渲染完整的魔兽世界风格战斗 HUD（支持可选无缝大世界区域横幅、移动形态与氧气条）
 GameHudStats render_wow_combat_hud(
     ui::UiContext& ui,
     const Scene& scene,
@@ -66,6 +82,7 @@ GameHudStats render_wow_combat_hud(
     const CombatSystemState& combat_state,
     math::Vec2 vp_origin,
     math::Vec2 vp_size,
-    const GameHudConfig& cfg = {});
+    const GameHudConfig& cfg = {},
+    const SeamlessWorldHudInfo* world_hud = nullptr);
 
 } // namespace vx::engine

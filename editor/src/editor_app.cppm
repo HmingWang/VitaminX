@@ -104,6 +104,7 @@ private:
     vx::engine::TextureAssetHandle make_floor_normal();
     void build_default_scene();
     void build_third_person_scene();
+    void build_seamless_world_scene();
     void spawn_combat_enemy(vx::math::Vec3 pos);
     void spawn_third_person_character(vx::math::Vec3 pos);
     void spawn_spring_arm_camera(vx::ecs::Entity target = vx::ecs::Entity::invalid());

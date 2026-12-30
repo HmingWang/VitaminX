@@ -7,6 +7,33 @@ import vx.event;
 
 namespace vx::physics {
 
+namespace {
+
+math::Vec3 transform_normal_by_inv_transpose(const math::Mat4& inv_m, const math::Vec3& n) noexcept {
+    // (inv_m)^T * n
+    const math::Vec3 out{
+        inv_m[0].x * n.x + inv_m[0].y * n.y + inv_m[0].z * n.z,
+        inv_m[1].x * n.x + inv_m[1].y * n.y + inv_m[1].z * n.z,
+        inv_m[2].x * n.x + inv_m[2].y * n.y + inv_m[2].z * n.z,
+    };
+    return math::normalize_safe(out, math::Vec3::up());
+}
+
+// 近似获取动态刚体用于静态三角网格碰撞检测的世界空间球体/胶囊参数
+f32 approx_body_radius(const ColliderShape& s) noexcept {
+    switch (s.type) {
+    case ShapeType::Sphere:
+        return s.radius;
+    case ShapeType::Box:
+        return std::min({s.half_extents.x, s.half_extents.y, s.half_extents.z});
+    case ShapeType::Capsule:
+        return s.radius;
+    }
+    return 0.5f;
+}
+
+} // namespace
+
 PhysicsWorld::PhysicsWorld(const PhysicsWorldConfig& config)
     : config_(config), broadphase_(config.broadphase_cell_size) {}
 
@@ -41,8 +68,46 @@ void PhysicsWorld::apply_impulse(BodyHandle handle, const math::Vec3& impulse) n
     }
 }
 
+MeshColliderHandle PhysicsWorld::add_static_mesh(
+    std::shared_ptr<const TriangleMeshBvh> bvh,
+    const math::Mat4& world_matrix,
+    u32 layer_mask,
+    ecs::Entity user_entity) {
+    if (!bvh || bvh->empty()) {
+        return MeshColliderHandle::invalid();
+    }
+    StaticMeshColliderState st{};
+    st.bvh = std::move(bvh);
+    st.world_matrix = world_matrix;
+    st.inv_world_matrix = world_matrix.inverse().value_or(math::Mat4::identity());
+    st.world_aabb = st.bvh->bounds().transformed(world_matrix);
+    st.layer_mask = layer_mask;
+    st.user_entity = user_entity;
+    return static_meshes_.emplace(std::move(st));
+}
+
+bool PhysicsWorld::remove_static_mesh(MeshColliderHandle handle) {
+    return static_meshes_.erase(handle);
+}
+
+bool PhysicsWorld::update_static_mesh(
+    MeshColliderHandle handle,
+    const math::Mat4& world_matrix,
+    u32 layer_mask) {
+    auto* sm = static_meshes_.get(handle);
+    if (!sm || !sm->bvh) {
+        return false;
+    }
+    sm->world_matrix = world_matrix;
+    sm->inv_world_matrix = world_matrix.inverse().value_or(math::Mat4::identity());
+    sm->world_aabb = sm->bvh->bounds().transformed(world_matrix);
+    sm->layer_mask = layer_mask;
+    return true;
+}
+
 void PhysicsWorld::clear() noexcept {
     bodies_.clear();
+    static_meshes_.clear();
     broadphase_.clear();
     previous_pairs_.clear();
 }
@@ -211,6 +276,60 @@ PhysicsStepStats PhysicsWorld::step(f32 dt, event::EventBus* events) {
         bb->position += correction * bb->inv_mass;
     }
 
+    // 5. 动态刚体与静态三角网格 BVH 碰撞求解（防止物理球/箱/胶囊掉穿地形或建筑地板）
+    if (!static_meshes_.empty()) {
+        std::vector<u32> tri_indices;
+        tri_indices.reserve(64);
+        bodies_.for_each([&](BodyHandle, BodyState& b) {
+            if (b.type != BodyType::Dynamic || b.is_trigger) {
+                return;
+            }
+            const math::Aabb body_aabb = b.shape.compute_world_aabb(b.position);
+            const f32 radius = approx_body_radius(b.shape);
+            static_meshes_.for_each([&](MeshColliderHandle, const StaticMeshColliderState& sm) {
+                if (!sm.bvh || (sm.layer_mask & b.layer_mask) == 0u || !sm.world_aabb.intersects(body_aabb)) {
+                    return;
+                }
+                const math::Aabb local_aabb = body_aabb.transformed(sm.inv_world_matrix);
+                tri_indices.clear();
+                sm.bvh->query_aabb(local_aabb, tri_indices);
+                if (tri_indices.empty()) {
+                    return;
+                }
+                const auto tris = sm.bvh->triangles();
+                for (const u32 ti : tri_indices) {
+                    const auto& t = tris[ti];
+                    const math::Vec3 wa = sm.world_matrix.transform_point(t.a);
+                    const math::Vec3 wb = sm.world_matrix.transform_point(t.b);
+                    const math::Vec3 wc = sm.world_matrix.transform_point(t.c);
+                    std::optional<MeshContact> hit;
+                    if (b.shape.type == ShapeType::Capsule) {
+                        const math::Vec3 c_center = b.position + b.shape.center_offset;
+                        hit = collide_capsule_triangle(
+                            c_center - math::Vec3{0.0f, b.shape.half_height, 0.0f},
+                            c_center + math::Vec3{0.0f, b.shape.half_height, 0.0f},
+                            b.shape.radius, wa, wb, wc);
+                    } else {
+                        hit = collide_sphere_triangle(b.position + b.shape.center_offset, radius, wa, wb, wc);
+                    }
+                    if (!hit) {
+                        continue;
+                    }
+                    b.position += hit->normal * hit->penetration;
+                    const f32 vn = math::dot(b.linear_velocity, hit->normal);
+                    if (vn < 0.0f) {
+                        const f32 e = std::abs(vn) < 0.5f ? 0.0f : b.material.restitution;
+                        b.linear_velocity -= hit->normal * ((1.0f + e) * vn);
+                        // 切向阻尼摩擦
+                        const math::Vec3 tang = b.linear_velocity - hit->normal * math::dot(b.linear_velocity, hit->normal);
+                        b.linear_velocity -= tang * std::min(1.0f, b.material.friction * dt * 8.0f);
+                    }
+                    ++stats.active_contacts;
+                }
+            });
+        });
+    }
+
     return stats;
 }
 
@@ -232,6 +351,38 @@ std::optional<RaycastHit> PhysicsWorld::raycast(
             hit->body = handle;
             hit->entity = b.user_entity;
             best = hit;
+        }
+    });
+
+    const math::Vec3 world_dir = math::normalize_safe(ray.direction, math::Vec3::forward());
+    static_meshes_.for_each([&](MeshColliderHandle, const StaticMeshColliderState& sm) {
+        if (!sm.bvh || (sm.layer_mask & layer_mask) == 0u) {
+            return;
+        }
+        const f32 limit = best ? best->distance : max_distance;
+        if (!math::intersect_ray_aabb({ray.origin, world_dir}, sm.world_aabb).has_value() &&
+            !sm.world_aabb.contains(ray.origin)) {
+            return;
+        }
+        const math::Vec3 local_orig = sm.inv_world_matrix.transform_point(ray.origin);
+        const math::Vec3 local_dir_raw = sm.inv_world_matrix.transform_vector(world_dir);
+        const f32 local_scale = math::length(local_dir_raw);
+        if (local_scale <= 1e-8f) {
+            return;
+        }
+        const math::Ray local_ray{local_orig, local_dir_raw / local_scale};
+        if (auto mh = sm.bvh->raycast(local_ray, limit * local_scale)) {
+            const math::Vec3 hit_world = sm.world_matrix.transform_point(mh->point);
+            const f32 dist_world = math::distance(ray.origin, hit_world);
+            if (dist_world <= limit) {
+                best = RaycastHit{
+                    .body = BodyHandle::invalid(),
+                    .entity = sm.user_entity,
+                    .distance = dist_world,
+                    .point = hit_world,
+                    .normal = transform_normal_by_inv_transpose(sm.inv_world_matrix, mh->normal),
+                };
+            }
         }
     });
     return best;
@@ -256,6 +407,38 @@ std::vector<RaycastHit> PhysicsWorld::raycast_all(
             hits.push_back(*hit);
         }
     });
+
+    const math::Vec3 world_dir = math::normalize_safe(ray.direction, math::Vec3::forward());
+    static_meshes_.for_each([&](MeshColliderHandle, const StaticMeshColliderState& sm) {
+        if (!sm.bvh || (sm.layer_mask & layer_mask) == 0u) {
+            return;
+        }
+        if (!math::intersect_ray_aabb({ray.origin, world_dir}, sm.world_aabb).has_value() &&
+            !sm.world_aabb.contains(ray.origin)) {
+            return;
+        }
+        const math::Vec3 local_orig = sm.inv_world_matrix.transform_point(ray.origin);
+        const math::Vec3 local_dir_raw = sm.inv_world_matrix.transform_vector(world_dir);
+        const f32 local_scale = math::length(local_dir_raw);
+        if (local_scale <= 1e-8f) {
+            return;
+        }
+        const math::Ray local_ray{local_orig, local_dir_raw / local_scale};
+        if (auto mh = sm.bvh->raycast(local_ray, max_distance * local_scale)) {
+            const math::Vec3 hit_world = sm.world_matrix.transform_point(mh->point);
+            const f32 dist_world = math::distance(ray.origin, hit_world);
+            if (dist_world <= max_distance) {
+                hits.push_back(RaycastHit{
+                    .body = BodyHandle::invalid(),
+                    .entity = sm.user_entity,
+                    .distance = dist_world,
+                    .point = hit_world,
+                    .normal = transform_normal_by_inv_transpose(sm.inv_world_matrix, mh->normal),
+                });
+            }
+        }
+    });
+
     std::sort(hits.begin(), hits.end(), [](const RaycastHit& a, const RaycastHit& b) {
         return a.distance < b.distance;
     });
@@ -308,7 +491,8 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
     u32 solid_layer_mask,
     f32 max_slope_cos,
     ecs::Entity ignore_entity,
-    f32 gravity_scale) const {
+    f32 gravity_scale,
+    f32 step_height) const {
     CharacterMoveResult out{};
     out.position = position;
     const f32 safe_dt = std::max(dt, 0.0f);
@@ -321,9 +505,198 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
         desired_horizontal_vel.z,
     };
 
-    out.position += math::Vec3{desired_horizontal_vel.x, avg_vy, desired_horizontal_vel.z} * safe_dt;
+    const math::Vec3 horiz_delta{desired_horizontal_vel.x * safe_dt, 0.0f, desired_horizontal_vel.z * safe_dt};
+    out.position += math::Vec3{horiz_delta.x, avg_vy * safe_dt, horiz_delta.z};
 
     const ColliderShape cap = ColliderShape::make_capsule(radius, half_height);
+    std::vector<u32> tri_indices;
+    tri_indices.reserve(64);
+
+    auto resolve_depenetration = [&](math::Vec3& pos,
+                                     math::Vec3& vel,
+                                     bool& out_grounded,
+                                     math::Vec3& out_ground_n,
+                                     u32& out_col_count,
+                                     bool& out_hit_steep_wall) {
+        for (u32 iter = 0; iter < 4u; ++iter) {
+            bool any_hit = false;
+            bodies_.for_each([&](BodyHandle, const BodyState& b) {
+                if (b.is_trigger || (b.layer_mask & solid_layer_mask) == 0u) {
+                    return;
+                }
+                if (ignore_entity.is_valid() && b.user_entity == ignore_entity) {
+                    return;
+                }
+                if (const auto m = collide_shapes(cap, pos, b.shape, b.position)) {
+                    const math::Vec3 surf_n = -m->normal;
+                    pos += surf_n * m->penetration;
+                    ++out_col_count;
+                    any_hit = true;
+
+                    const f32 prev_vy = vel.y;
+                    const f32 vn = math::dot(vel, surf_n);
+                    if (vn < 0.0f) {
+                        vel -= surf_n * vn;
+                    }
+                    if (surf_n.y >= max_slope_cos) {
+                        out_grounded = true;
+                        out_ground_n = surf_n;
+                        if (vel.y < 0.0f) {
+                            vel.y = 0.0f;
+                        }
+                    } else if (surf_n.y < max_slope_cos && surf_n.y > -0.35f) {
+                        out_hit_steep_wall = true;
+                        // 防止水平撞到台阶棱角或陡坡时速度被反射为向上的弹跳初速
+                        if (vel.y > prev_vy) {
+                            vel.y = prev_vy;
+                        }
+                    }
+                }
+            });
+
+            if (!static_meshes_.empty()) {
+                const math::Aabb cap_aabb = cap.compute_world_aabb(pos);
+                const math::Vec3 seg_a = pos - math::Vec3{0.0f, half_height, 0.0f};
+                const math::Vec3 seg_b = pos + math::Vec3{0.0f, half_height, 0.0f};
+                static_meshes_.for_each([&](MeshColliderHandle, const StaticMeshColliderState& sm) {
+                    if (!sm.bvh || (sm.layer_mask & solid_layer_mask) == 0u || !sm.world_aabb.intersects(cap_aabb)) {
+                        return;
+                    }
+                    if (ignore_entity.is_valid() && sm.user_entity == ignore_entity) {
+                        return;
+                    }
+                    const math::Aabb local_aabb = cap_aabb.transformed(sm.inv_world_matrix);
+                    tri_indices.clear();
+                    sm.bvh->query_aabb(local_aabb, tri_indices);
+                    if (tri_indices.empty()) {
+                        return;
+                    }
+                    const auto tris = sm.bvh->triangles();
+                    for (const u32 ti : tri_indices) {
+                        const auto& t = tris[ti];
+                        const math::Vec3 wa = sm.world_matrix.transform_point(t.a);
+                        const math::Vec3 wb = sm.world_matrix.transform_point(t.b);
+                        const math::Vec3 wc = sm.world_matrix.transform_point(t.c);
+                        if (const auto m = collide_capsule_triangle(seg_a, seg_b, radius, wa, wb, wc)) {
+                            const math::Vec3 surf_n = m->normal;
+                            pos += surf_n * m->penetration;
+                            ++out_col_count;
+                            any_hit = true;
+
+                            const f32 prev_vy = vel.y;
+                            const f32 vn = math::dot(vel, surf_n);
+                            if (vn < 0.0f) {
+                                vel -= surf_n * vn;
+                            }
+                            if (surf_n.y >= max_slope_cos) {
+                                out_grounded = true;
+                                out_ground_n = surf_n;
+                                if (vel.y < 0.0f) {
+                                    vel.y = 0.0f;
+                                }
+                            } else if (surf_n.y < max_slope_cos && surf_n.y > -0.35f) {
+                                out_hit_steep_wall = true;
+                                // 防止水平撞到台阶棱角或陡坡时速度被反射为向上的弹跳初速
+                                if (vel.y > prev_vy) {
+                                    vel.y = prev_vy;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                });
+            }
+
+            if (!any_hit) {
+                break;
+            }
+        }
+    };
+
+    bool hit_steep_wall = false;
+    resolve_depenetration(out.position, out.velocity, out.grounded, out.ground_normal, out.collision_count, hit_steep_wall);
+
+    // 自动上台阶（Step-Up）：遇到不超过 step_height 的台阶且上方净空足够时平滑抬升
+    const f32 horiz_dist = std::hypot(horiz_delta.x, horiz_delta.z);
+    if (step_height > 0.01f && hit_steep_wall && horiz_dist > 1e-5f && velocity.y <= 0.5f) {
+        // 先检查原地向上抬升是否会被天花板阻挡
+        bool ceiling_blocked = false;
+        const math::Vec3 lift_pos = position + math::Vec3{0.0f, step_height, 0.0f};
+        const math::Vec3 top_origin = position + math::Vec3{0.0f, half_height + radius * 0.5f, 0.0f};
+        const auto ceil_hits = raycast_all({top_origin, math::Vec3::up()}, step_height + radius * 0.6f, solid_layer_mask, false);
+        for (const auto& ch : ceil_hits) {
+            if (!ignore_entity.is_valid() || ch.entity != ignore_entity) {
+                ceiling_blocked = true;
+                break;
+            }
+        }
+
+        if (!ceiling_blocked) {
+            math::Vec3 try_pos = lift_pos + horiz_delta;
+            math::Vec3 try_vel{desired_horizontal_vel.x, 0.0f, desired_horizontal_vel.z};
+            bool try_grounded = false;
+            math::Vec3 try_gn = math::Vec3::up();
+            u32 try_cols = 0;
+            bool try_wall = false;
+            resolve_depenetration(try_pos, try_vel, try_grounded, try_gn, try_cols, try_wall);
+
+            // 向下探测台阶表面落脚点（同时探测胶囊中心与前进方向前沿，避免细线漏过台阶边缘）
+            const f32 probe_dist = step_height + radius + 0.10f;
+            const math::Vec3 fwd_dir = math::Vec3{horiz_delta.x / horiz_dist, 0.0f, horiz_delta.z / horiz_dist};
+            const std::array<math::Vec3, 2> probe_origins{{
+                try_pos - math::Vec3{0.0f, half_height, 0.0f},
+                try_pos - math::Vec3{0.0f, half_height, 0.0f} + fwd_dir * (radius * 0.95f),
+            }};
+            std::optional<RaycastHit> floor_hit;
+            for (const auto& po : probe_origins) {
+                const auto down_hits = raycast_all({po, -math::Vec3::up()}, probe_dist, solid_layer_mask, false);
+                for (const auto& dh : down_hits) {
+                    if (!ignore_entity.is_valid() || dh.entity != ignore_entity) {
+                        if (dh.normal.y >= max_slope_cos) {
+                            if (!floor_hit.has_value() || dh.point.y > floor_hit->point.y) {
+                                floor_hit = dh;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (floor_hit.has_value()) {
+                const f32 snapped_center_y = floor_hit->point.y + radius + half_height;
+                const f32 rise = snapped_center_y - position.y;
+                const f32 old_progress = std::hypot(out.position.x - position.x, out.position.z - position.z);
+                const f32 new_progress = std::hypot(try_pos.x - position.x, try_pos.z - position.z);
+                if (rise > 0.01f && rise <= step_height + 0.03f && new_progress > old_progress + 1e-4f) {
+                    out.position = {try_pos.x, snapped_center_y, try_pos.z};
+                    out.velocity = {desired_horizontal_vel.x, 0.0f, desired_horizontal_vel.z};
+                    out.grounded = true;
+                    out.ground_normal = floor_hit->normal;
+                }
+            }
+        }
+    }
+
+    return out;
+}
+
+PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_free_3d(
+    const math::Vec3& position,
+    const math::Vec3& desired_velocity,
+    f32 radius,
+    f32 half_height,
+    f32 dt,
+    u32 solid_layer_mask,
+    ecs::Entity ignore_entity) const {
+    CharacterMoveResult out{};
+    const f32 safe_dt = std::max(dt, 0.0f);
+    out.position = position + desired_velocity * safe_dt;
+    out.velocity = desired_velocity;
+
+    const ColliderShape cap = ColliderShape::make_capsule(radius, half_height);
+    std::vector<u32> tri_indices;
+    tri_indices.reserve(64);
+
     for (u32 iter = 0; iter < 4u; ++iter) {
         bool any_hit = false;
         bodies_.for_each([&](BodyHandle, const BodyState& b) {
@@ -334,25 +707,63 @@ PhysicsWorld::CharacterMoveResult PhysicsWorld::move_capsule_character(
                 return;
             }
             if (const auto m = collide_shapes(cap, out.position, b.shape, b.position)) {
-                // m->normal 由胶囊体指向障碍物 b，因此分离方向为 -m->normal
                 const math::Vec3 surf_n = -m->normal;
                 out.position += surf_n * m->penetration;
                 ++out.collision_count;
                 any_hit = true;
-
                 const f32 vn = math::dot(out.velocity, surf_n);
                 if (vn < 0.0f) {
                     out.velocity -= surf_n * vn;
                 }
-                if (surf_n.y >= max_slope_cos) {
+                if (surf_n.y >= 0.65f) {
                     out.grounded = true;
                     out.ground_normal = surf_n;
-                    if (out.velocity.y < 0.0f) {
-                        out.velocity.y = 0.0f;
-                    }
                 }
             }
         });
+
+        if (!static_meshes_.empty()) {
+            const math::Aabb cap_aabb = cap.compute_world_aabb(out.position);
+            const math::Vec3 seg_a = out.position - math::Vec3{0.0f, half_height, 0.0f};
+            const math::Vec3 seg_b = out.position + math::Vec3{0.0f, half_height, 0.0f};
+            static_meshes_.for_each([&](MeshColliderHandle, const StaticMeshColliderState& sm) {
+                if (!sm.bvh || (sm.layer_mask & solid_layer_mask) == 0u || !sm.world_aabb.intersects(cap_aabb)) {
+                    return;
+                }
+                if (ignore_entity.is_valid() && sm.user_entity == ignore_entity) {
+                    return;
+                }
+                const math::Aabb local_aabb = cap_aabb.transformed(sm.inv_world_matrix);
+                tri_indices.clear();
+                sm.bvh->query_aabb(local_aabb, tri_indices);
+                if (tri_indices.empty()) {
+                    return;
+                }
+                const auto tris = sm.bvh->triangles();
+                for (const u32 ti : tri_indices) {
+                    const auto& t = tris[ti];
+                    const math::Vec3 wa = sm.world_matrix.transform_point(t.a);
+                    const math::Vec3 wb = sm.world_matrix.transform_point(t.b);
+                    const math::Vec3 wc = sm.world_matrix.transform_point(t.c);
+                    if (const auto m = collide_capsule_triangle(seg_a, seg_b, radius, wa, wb, wc)) {
+                        const math::Vec3 surf_n = m->normal;
+                        out.position += surf_n * m->penetration;
+                        ++out.collision_count;
+                        any_hit = true;
+                        const f32 vn = math::dot(out.velocity, surf_n);
+                        if (vn < 0.0f) {
+                            out.velocity -= surf_n * vn;
+                        }
+                        if (surf_n.y >= 0.65f) {
+                            out.grounded = true;
+                            out.ground_normal = surf_n;
+                        }
+                        break;
+                    }
+                }
+            });
+        }
+
         if (!any_hit) {
             break;
         }

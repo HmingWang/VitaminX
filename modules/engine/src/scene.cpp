@@ -396,6 +396,15 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             cc_obj.set("cast_clip_name", cc->cast_clip_name);
             cc_obj.set("hit_clip_name", cc->hit_clip_name);
             cc_obj.set("death_clip_name", cc->death_clip_name);
+            cc_obj.set("step_height", static_cast<f64>(cc->step_height));
+            cc_obj.set("swim_speed", static_cast<f64>(cc->swim_speed));
+            cc_obj.set("swim_backward_speed", static_cast<f64>(cc->swim_backward_speed));
+            cc_obj.set("swim_enter_depth", static_cast<f64>(cc->swim_enter_depth));
+            cc_obj.set("swim_exit_depth", static_cast<f64>(cc->swim_exit_depth));
+            cc_obj.set("fly_speed", static_cast<f64>(cc->fly_speed));
+            cc_obj.set("fly_vertical_speed", static_cast<f64>(cc->fly_vertical_speed));
+            cc_obj.set("can_fly", cc->can_fly);
+            cc_obj.set("max_breath_sec", static_cast<f64>(cc->max_breath_sec));
             item.set("character_controller", std::move(cc_obj));
         }
 
@@ -496,6 +505,53 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             }
             ai_obj.set("patrol_points", std::move(pts));
             item.set("combat_enemy_ai", std::move(ai_obj));
+        }
+
+        if (const auto* mc = world.try_get<MeshColliderComponent>(e)) {
+            io::JsonValue mc_obj = io::JsonValue::object();
+            mc_obj.set("enabled", mc->enabled);
+            mc_obj.set("layer_mask", static_cast<i64>(mc->layer_mask));
+            mc_obj.set("mesh_asset", mc->mesh_asset);
+            item.set("mesh_collider", std::move(mc_obj));
+        }
+
+        if (const auto* wv = world.try_get<WaterVolumeComponent>(e)) {
+            io::JsonValue w_obj = io::JsonValue::object();
+            w_obj.set("enabled", wv->enabled);
+            w_obj.set("is_ocean", wv->is_ocean);
+            w_obj.set("half_extents", vec3_to_json(wv->half_extents));
+            w_obj.set("surface_y", static_cast<f64>(wv->surface_y));
+            w_obj.set("floor_y", static_cast<f64>(wv->floor_y));
+            w_obj.set("buoyancy", static_cast<f64>(wv->buoyancy));
+            w_obj.set("wave_amplitude", static_cast<f64>(wv->wave_amplitude));
+            w_obj.set("wave_speed", static_cast<f64>(wv->wave_speed));
+            w_obj.set("shallow_color", color_to_json(wv->shallow_color));
+            w_obj.set("deep_color", color_to_json(wv->deep_color));
+            w_obj.set("zone_name", wv->zone_name);
+            item.set("water_volume", std::move(w_obj));
+        }
+
+        if (const auto* zv = world.try_get<ZoneVolumeComponent>(e)) {
+            io::JsonValue z_obj = io::JsonValue::object();
+            z_obj.set("enabled", zv->enabled);
+            z_obj.set("zone_name", zv->zone_name);
+            z_obj.set("priority", static_cast<i64>(zv->priority));
+            z_obj.set("half_extents", vec3_to_json(zv->half_extents));
+            z_obj.set("blend_distance", static_cast<f64>(zv->blend_distance));
+            z_obj.set("is_indoor", zv->is_indoor);
+            z_obj.set("is_cave", zv->is_cave);
+            z_obj.set("is_underwater", zv->is_underwater);
+            z_obj.set("is_high_altitude", zv->is_high_altitude);
+            z_obj.set("sky_zenith", color_to_json(zv->sky_zenith));
+            z_obj.set("sky_horizon", color_to_json(zv->sky_horizon));
+            z_obj.set("sky_ground", color_to_json(zv->sky_ground));
+            z_obj.set("dir_light_color", color_to_json(zv->dir_light_color));
+            z_obj.set("dir_light_intensity", static_cast<f64>(zv->dir_light_intensity));
+            z_obj.set("ambient_strength", static_cast<f64>(zv->ambient_strength));
+            z_obj.set("env_intensity", static_cast<f64>(zv->env_intensity));
+            z_obj.set("exposure", static_cast<f64>(zv->exposure));
+            z_obj.set("screen_tint", color_to_json(zv->screen_tint));
+            item.set("zone_volume", std::move(z_obj));
         }
 
         if (const auto* bc = world.try_get<BoundsComponent>(e); bc && bc->local_bounds.is_valid()) {
@@ -955,6 +1011,16 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_str("cast_clip_name", cc.cast_clip_name);
             load_str("hit_clip_name", cc.hit_clip_name);
             load_str("death_clip_name", cc.death_clip_name);
+            load_f32("step_height", cc.step_height);
+            load_f32("swim_speed", cc.swim_speed);
+            load_f32("swim_backward_speed", cc.swim_backward_speed);
+            load_f32("swim_enter_depth", cc.swim_enter_depth);
+            load_f32("swim_exit_depth", cc.swim_exit_depth);
+            load_f32("fly_speed", cc.fly_speed);
+            load_f32("fly_vertical_speed", cc.fly_vertical_speed);
+            load_bool("can_fly", cc.can_fly);
+            load_f32("max_breath_sec", cc.max_breath_sec);
+            cc.breath_remaining_sec = cc.max_breath_sec;
             if (cc.drive_animator) {
                 if (auto* anim = world.try_get<AnimatorComponent>(e);
                     anim && anim->asset && anim->state_machine.states.empty()) {
@@ -1136,6 +1202,74 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                 }
             }
             world.emplace<CombatEnemyAiComponent>(e, std::move(ai));
+        }
+
+        if (const auto* mc_val = item.find("mesh_collider"); mc_val && mc_val->is_object()) {
+            MeshColliderComponent mc{};
+            if (const auto* en = mc_val->find("enabled")) {
+                if (auto b = en->as_bool()) mc.enabled = *b;
+            }
+            if (const auto* lm = mc_val->find("layer_mask")) {
+                if (auto i = lm->as_i64()) mc.layer_mask = static_cast<u32>(*i);
+            }
+            if (const auto* ma = mc_val->find("mesh_asset")) {
+                if (auto s = ma->as_string()) mc.mesh_asset = std::string{*s};
+            }
+            world.emplace<MeshColliderComponent>(e, std::move(mc));
+        }
+
+        if (const auto* w_val = item.find("water_volume"); w_val && w_val->is_object()) {
+            WaterVolumeComponent w{};
+            auto wf = [&](std::string_view k, f32& d) {
+                if (const auto* j = w_val->find(k)) {
+                    if (auto v = j->as_f64()) d = static_cast<f32>(*v);
+                }
+            };
+            if (const auto* en = w_val->find("enabled")) { if (auto b = en->as_bool()) w.enabled = *b; }
+            if (const auto* oc = w_val->find("is_ocean")) { if (auto b = oc->as_bool()) w.is_ocean = *b; }
+            if (const auto* he = w_val->find("half_extents")) { if (auto v = json_to_vec3(*he)) w.half_extents = *v; }
+            wf("surface_y", w.surface_y);
+            wf("floor_y", w.floor_y);
+            wf("buoyancy", w.buoyancy);
+            wf("wave_amplitude", w.wave_amplitude);
+            wf("wave_speed", w.wave_speed);
+            if (const auto* sc = w_val->find("shallow_color")) { if (auto c = json_to_color(*sc)) w.shallow_color = *c; }
+            if (const auto* dc = w_val->find("deep_color")) { if (auto c = json_to_color(*dc)) w.deep_color = *c; }
+            if (const auto* zn = w_val->find("zone_name")) { if (auto s = zn->as_string()) w.zone_name = std::string{*s}; }
+            world.emplace<WaterVolumeComponent>(e, std::move(w));
+        }
+
+        if (const auto* z_val = item.find("zone_volume"); z_val && z_val->is_object()) {
+            ZoneVolumeComponent z{};
+            auto zf = [&](std::string_view k, f32& d) {
+                if (const auto* j = z_val->find(k)) {
+                    if (auto v = j->as_f64()) d = static_cast<f32>(*v);
+                }
+            };
+            auto zb = [&](std::string_view k, bool& d) {
+                if (const auto* j = z_val->find(k)) {
+                    if (auto b = j->as_bool()) d = *b;
+                }
+            };
+            zb("enabled", z.enabled);
+            if (const auto* zn = z_val->find("zone_name")) { if (auto s = zn->as_string()) z.zone_name = std::string{*s}; }
+            if (const auto* pr = z_val->find("priority")) { if (auto i = pr->as_i64()) z.priority = static_cast<i32>(*i); }
+            if (const auto* he = z_val->find("half_extents")) { if (auto v = json_to_vec3(*he)) z.half_extents = *v; }
+            zf("blend_distance", z.blend_distance);
+            zb("is_indoor", z.is_indoor);
+            zb("is_cave", z.is_cave);
+            zb("is_underwater", z.is_underwater);
+            zb("is_high_altitude", z.is_high_altitude);
+            if (const auto* c = z_val->find("sky_zenith")) { if (auto cv = json_to_color(*c)) z.sky_zenith = *cv; }
+            if (const auto* c = z_val->find("sky_horizon")) { if (auto cv = json_to_color(*c)) z.sky_horizon = *cv; }
+            if (const auto* c = z_val->find("sky_ground")) { if (auto cv = json_to_color(*c)) z.sky_ground = *cv; }
+            if (const auto* c = z_val->find("dir_light_color")) { if (auto cv = json_to_color(*c)) z.dir_light_color = *cv; }
+            zf("dir_light_intensity", z.dir_light_intensity);
+            zf("ambient_strength", z.ambient_strength);
+            zf("env_intensity", z.env_intensity);
+            zf("exposure", z.exposure);
+            if (const auto* c = z_val->find("screen_tint")) { if (auto cv = json_to_color(*c)) z.screen_tint = *cv; }
+            world.emplace<ZoneVolumeComponent>(e, std::move(z));
         }
 
         if (const auto* bc_val = item.find("bounds"); bc_val && bc_val->is_object() && !world.has<BoundsComponent>(e)) {

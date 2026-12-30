@@ -34,6 +34,7 @@ vx::engine::TextureAssetHandle VitaminXEditorApp::make_floor_normal() {
 void VitaminXEditorApp::build_default_scene() {
     cleanup_animator_gpu_meshes();
     audio().stop_all();
+    seamless_world().reset(scene(), &assets(), &physics());
     scene().clear();
     physics().clear();
     undo_stack_.clear();
@@ -179,7 +180,27 @@ void VitaminXEditorApp::build_default_scene() {
     set_inspected_entity(selected_);
 }
 
+void VitaminXEditorApp::build_seamless_world_scene() {
+    cleanup_animator_gpu_meshes();
+    audio().stop_all();
+    seamless_world().reset(scene(), &assets(), &physics());
+    scene().clear();
+    physics().clear();
+    undo_stack_.clear();
+    play_snapshot_.clear();
+    selected_ = vx::ecs::Entity::invalid();
+
+    const auto handles = vx::engine::setup_wow_seamless_world(
+        scene(), assets(), physics(), seamless_world(), true);
+    selected_ = handles.hero;
+    set_inspected_entity(selected_);
+    editor_cam_.far_plane = 600.0f;
+    editor_cam_.focus_on(vx::engine::WowLandmarkLayout::kHeroSpawn + vx::math::Vec3{0.0f, 1.5f, 0.0f}, 16.0f);
+    vx::log::info("[Editor] 已创建 Phase 30 无缝大世界演示场景（旅店/矿洞/无尽之海/云巅浮空岛）");
+}
+
 void VitaminXEditorApp::build_third_person_scene() {
+    seamless_world().reset(scene(), &assets(), &physics());
     scene().clear();
     physics().clear();
     selected_ = vx::ecs::Entity::invalid();

@@ -22,9 +22,11 @@ target_sources(vx_physics
                 src/shapes.cppm
                 src/broadphase.cppm
                 src/narrowphase.cppm
+                src/bvh.cppm
                 src/world.cppm
     PRIVATE
         src/broadphase.cpp
         src/narrowphase.cpp
+        src/bvh.cpp
         src/world.cpp
 )

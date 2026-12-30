@@ -38,6 +38,7 @@ import :animation;
 import :particles;
 import :scene;
 import :combat;
+import :world_streaming;
 import :inspector;
 
 export namespace vx::engine {
@@ -65,6 +66,7 @@ struct ScriptApiContext {
     ScriptEventBus* script_events{nullptr};
     const platform::InputActionMap* actions{nullptr};
     CombatSystemState* combat{nullptr};
+    SeamlessWorldManager* seamless_world{nullptr};
     const reflect::TypeRegistry* registry{&reflect::TypeRegistry::global()};
 };
 

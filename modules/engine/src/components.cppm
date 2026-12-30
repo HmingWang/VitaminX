@@ -206,6 +206,58 @@ struct BoundsComponent {
     math::Aabb local_bounds{math::Aabb::empty()};
 };
 
+// 静态三角网格 BVH 碰撞体组件（用于地形块、建筑 WMO、洞穴通道与浮空岛）
+struct MeshColliderComponent {
+    bool enabled{true};
+    u32 layer_mask{0xFFFFFFFFu};
+    std::string mesh_asset{};
+    std::shared_ptr<const physics::TriangleMeshBvh> bvh{};
+    physics::MeshColliderHandle handle{physics::MeshColliderHandle::invalid()};
+    bool dirty{true};
+};
+
+// 水体体积组件（海洋、湖泊、地下暗河）
+struct WaterVolumeComponent {
+    bool enabled{true};
+    bool is_ocean{false};
+    math::Vec3 half_extents{80.0f, 12.0f, 80.0f};
+    f32 surface_y{0.0f};
+    f32 floor_y{-16.0f};
+    f32 buoyancy{1.0f};
+    f32 wave_amplitude{0.18f};
+    f32 wave_speed{1.4f};
+    math::Color shallow_color{0.10f, 0.56f, 0.68f, 0.62f};
+    math::Color deep_color{0.03f, 0.18f, 0.34f, 0.86f};
+    std::string zone_name{"无尽之海"};
+
+    constexpr bool contains_xz(math::Vec3 center_world, f32 x, f32 z) const noexcept {
+        return x >= center_world.x - half_extents.x && x <= center_world.x + half_extents.x &&
+               z >= center_world.z - half_extents.z && z <= center_world.z + half_extents.z;
+    }
+};
+
+// 无缝环境区域体积组件（野外、洞穴、建筑室内、深海、高空平滑光照渐变）
+struct ZoneVolumeComponent {
+    bool enabled{true};
+    std::string zone_name{"艾尔文林地"};
+    i32 priority{0};
+    math::Vec3 half_extents{24.0f, 12.0f, 24.0f};
+    f32 blend_distance{4.0f};
+    bool is_indoor{false};
+    bool is_cave{false};
+    bool is_underwater{false};
+    bool is_high_altitude{false};
+    math::Color sky_zenith{0.08f, 0.22f, 0.50f, 1.0f};
+    math::Color sky_horizon{0.50f, 0.66f, 0.86f, 1.0f};
+    math::Color sky_ground{0.08f, 0.09f, 0.12f, 1.0f};
+    math::Color dir_light_color{1.0f, 0.96f, 0.90f, 1.0f};
+    f32 dir_light_intensity{2.4f};
+    f32 ambient_strength{0.16f};
+    f32 env_intensity{0.75f};
+    f32 exposure{1.05f};
+    math::Color screen_tint{0.0f, 0.0f, 0.0f, 0.0f};
+};
+
 // 将引擎内置组件及其核心属性注册到反射注册表
 void register_builtin_components(reflect::TypeRegistry& registry = reflect::TypeRegistry::global());
 

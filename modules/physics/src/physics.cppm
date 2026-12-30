@@ -7,6 +7,7 @@
 //   :shapes      — BodyHandle、ShapeType、ColliderShape、BodyType、PhysicsMaterial、BodyState
 //   :broadphase  — SpatialHashGrid 空间哈希宽相加速（支持大包围盒兜底列表）
 //   :narrowphase — ContactManifold、RaycastHit、6 组形状碰撞与射线求交
+//   :bvh         — TriangleMeshBvh 静态三角网格加速结构与球/胶囊精确碰撞
 //   :world       — Collision*Event、PhysicsWorldConfig 与 PhysicsWorld 刚体世界
 // 依赖：vx.core, vx.containers, vx.math, vx.event, vx.reflect, vx.ecs
 // 用法：
@@ -24,4 +25,5 @@ export module vx.physics;
 export import :shapes;
 export import :broadphase;
 export import :narrowphase;
+export import :bvh;
 export import :world;

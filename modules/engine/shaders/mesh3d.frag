@@ -186,7 +186,7 @@ void main() {
     vec4 tex = texture(u_albedo, in_uv);
     vec3 albedo = tex.rgb * in_color.rgb;
     float alpha = tex.a * in_color.a;
-    if (alpha < 0.25) {
+    if (alpha < 0.02) {
         discard;
     }
 

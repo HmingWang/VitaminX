@@ -33,6 +33,7 @@ import :assets;
 import :character;
 import :scene;
 import :combat;
+import :world_streaming;
 import :renderer;
 import :hot_reload;
 import :inspector;
@@ -142,6 +143,8 @@ public:
     const platform::InputActionMap& actions() const noexcept { return actions_; }
     CombatSystemState& combat_state() noexcept { return combat_state_; }
     const CombatSystemState& combat_state() const noexcept { return combat_state_; }
+    SeamlessWorldManager& seamless_world() noexcept { return seamless_world_; }
+    const SeamlessWorldManager& seamless_world() const noexcept { return seamless_world_; }
     AsyncAssetLoader& async_loader() noexcept { return *async_loader_; }
     void set_inspected_entity(ecs::Entity entity) noexcept { inspected_entity_ = entity; }
     ecs::Entity inspected_entity() const noexcept { return inspected_entity_; }
@@ -190,6 +193,7 @@ private:
     ScriptEventBus script_events_{};
     platform::InputActionMap actions_{};
     CombatSystemState combat_state_{};
+    SeamlessWorldManager seamless_world_{};
     std::unique_ptr<AsyncAssetLoader> async_loader_{};
     ecs::Entity inspected_entity_{ecs::Entity::invalid()};
     OverlayStats last_overlay_stats_{};

@@ -45,6 +45,21 @@ enum class CharacterControlMode : u8 {
     ActionOrbit = 1, // 自由动作 / 相机相对移动模式
 };
 
+// 无缝大世界角色移动形态
+enum class MovementMode : u8 {
+    Ground = 0,   // 陆行与跳跃（WoW 默认）
+    Swimming = 1, // 水面游泳与 3D 自由潜水
+    Flying = 2,   // 3D 自由飞行（WoW 飞行坐骑）
+};
+
+// 角色所在位置的水体采样结果
+struct CharacterWaterSample {
+    bool in_water{false};
+    f32 water_surface_y{0.0f};
+    f32 submerge_depth{0.0f}; // water_surface_y - foot_y
+    std::string_view water_zone_name{};
+};
+
 // 角色移动与动作动画剪辑索引映射
 struct LocomotionClipBindings {
     usize idle_clip{0};
@@ -116,6 +131,24 @@ struct CharacterControllerComponent {
     std::string cast_clip_name{};
     std::string hit_clip_name{};
     std::string death_clip_name{};
+
+    // 移动形态与无缝大世界参数（陆行台阶 / 游泳潜水 / 自由飞行）
+    MovementMode movement_mode{MovementMode::Ground};
+    f32 step_height{0.42f};
+    f32 swim_speed{4.8f};
+    f32 swim_backward_speed{3.0f};
+    f32 swim_enter_depth{1.10f};
+    f32 swim_exit_depth{0.85f};
+    f32 fly_speed{22.0f};
+    f32 fly_vertical_speed{14.0f};
+    bool can_fly{true};
+    bool flight_toggle_requested{false};
+    f32 vertical_input{0.0f};     // +1 上浮/爬升（Space），-1 下潜/俯冲（X / LeftCtrl）
+    f32 camera_pitch_rad{0.0f};   // 由弹簧臂相机同步，供游泳与飞行按视角 3D 俯仰前进
+    f32 max_breath_sec{45.0f};
+    f32 breath_remaining_sec{45.0f};
+    bool head_underwater{false};
+    f32 current_water_surface_y{-10000.0f};
 
     // 输入与运行态
     math::Vec2 move_input{0.0f, 0.0f};
@@ -299,14 +332,15 @@ bool preview_spring_arm_camera(
     TransformComponent& cam_tf,
     SpringArmCameraComponent& arm) noexcept;
 
-// 推进单个第三人称胶囊体角色控制器并同步动画状态机参数
+// 推进单个第三人称胶囊体角色控制器并同步动画状态机参数（支持陆行/台阶/游泳潜水/自由飞行）
 void step_character_controller(
     TransformComponent& tf,
     CharacterControllerComponent& cc,
     AnimatorComponent* anim,
     const physics::PhysicsWorld& physics,
     f32 dt,
-    ecs::Entity ignore_entity = ecs::Entity::invalid());
+    ecs::Entity ignore_entity = ecs::Entity::invalid(),
+    const CharacterWaterSample* water_sample = nullptr);
 
 // 推进单个带 5 射线探针防穿墙的弹簧臂相机并回写目标参考朝向
 void step_spring_arm_camera(

@@ -402,7 +402,9 @@ private:
 
     rhi::PipelineHandle shadow_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle transparent_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle hdr_mesh_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle hdr_transparent_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle skinned_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle skybox_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle bright_pipeline_{rhi::PipelineHandle::invalid()};

@@ -328,6 +328,20 @@ Status SceneRenderer::initialize(
     }
     pipeline_ = *pipe_res;
 
+    // 双面 Alpha 混合半透明 PBR 管线（不写深度，供水面俯视与水下仰望共用）
+    auto make_transparent_desc = [&](rhi::Format color_fmt, std::string_view name) {
+        auto desc = make_pbr_desc(color_fmt, name);
+        desc.cull_mode = rhi::CullMode::None;
+        desc.depth_write_enable = false;
+        desc.enable_blend = true;
+        desc.blend_mode = rhi::BlendMode::Alpha;
+        return desc;
+    };
+    if (auto tp_res = device.create_graphics_pipeline(
+            make_transparent_desc(device.swapchain_format(), "engine_transparent_pbr_pipeline"))) {
+        transparent_pipeline_ = *tp_res;
+    }
+
     // 6. 初始化 HDR / Bloom / SSAO / Tonemap / FXAA 管线
     const bool want_post = !config_.fullscreen_vertex_shader_path.empty() &&
                            !config_.post_bright_fragment_shader_path.empty() &&
@@ -336,6 +350,10 @@ Status SceneRenderer::initialize(
     if (want_post) {
         auto hdr_p = device.create_graphics_pipeline(
             make_pbr_desc(rhi::Format::R16G16B16A16_Float, "engine_hdr_pbr_pipeline"));
+        if (auto hdr_tp = device.create_graphics_pipeline(
+                make_transparent_desc(rhi::Format::R16G16B16A16_Float, "engine_hdr_transparent_pbr_pipeline"))) {
+            hdr_transparent_pipeline_ = *hdr_tp;
+        }
         auto fvs = assets.load_shader(config_.fullscreen_vertex_shader_path, rhi::ShaderStage::Vertex);
         auto b_fs = assets.load_shader(config_.post_bright_fragment_shader_path, rhi::ShaderStage::Fragment);
         auto bl_fs = assets.load_shader(config_.post_blur_fragment_shader_path, rhi::ShaderStage::Fragment);
@@ -876,7 +894,9 @@ void SceneRenderer::shutdown(rhi::IDevice& device) {
     safe_destroy_pipe(device, bright_pipeline_);
     safe_destroy_pipe(device, skybox_pipeline_);
     safe_destroy_pipe(device, skinned_pipeline_);
+    safe_destroy_pipe(device, hdr_transparent_pipeline_);
     safe_destroy_pipe(device, hdr_mesh_pipeline_);
+    safe_destroy_pipe(device, transparent_pipeline_);
     safe_destroy_pipe(device, pipeline_);
     safe_destroy_pipe(device, shadow_pipeline_);
 
@@ -1185,9 +1205,10 @@ Result<RenderStats> SceneRenderer::render_scene(
         (void)device.write_buffer(ssao_ubo_, std::as_bytes(std::span{&ssao_ubo, 1}), 0);
     }
 
-    // 3. 收集网格、骨骼蒙皮物体与 3D 粒子
+    // 3. 收集网格（区分不透明与半透明）、骨骼蒙皮物体与 3D 粒子
     std::vector<DrawItem> shadow_list;
     std::vector<DrawItem> draw_list;
+    std::vector<DrawItem> transparent_list;
     scene.world().view<TransformComponent, MeshRendererComponent>().each(
         [&](ecs::Entity e, TransformComponent& tf, MeshRendererComponent& mr) {
             if (!mr.visible || !mr.mesh.is_valid()) return;
@@ -1201,6 +1222,7 @@ Result<RenderStats> SceneRenderer::render_scene(
                 mr.tint.b * mr.material.base_color.b,
                 mr.tint.a * mr.material.base_color.a,
             };
+            const bool is_transparent = (combined_color.a < 0.99f);
 
             DrawItem item{
                 .mesh = gpu_mesh,
@@ -1214,7 +1236,9 @@ Result<RenderStats> SceneRenderer::render_scene(
                 .material = mr.material,
                 .view_depth = view.transform_point(tf.world_matrix.cols[3].xyz()).z,
             };
-            shadow_list.push_back(item);
+            if (!is_transparent) {
+                shadow_list.push_back(item);
+            }
 
             if (config_.enable_frustum_culling) {
                 math::Aabb local_bounds = gpu_mesh->bounds;
@@ -1227,10 +1251,18 @@ Result<RenderStats> SceneRenderer::render_scene(
                     return;
                 }
             }
-            draw_list.push_back(item);
+            if (is_transparent) {
+                transparent_list.push_back(item);
+            } else {
+                draw_list.push_back(item);
+            }
         });
 
     std::sort(draw_list.begin(), draw_list.end(), [](const DrawItem& a, const DrawItem& b) {
+        return a.view_depth < b.view_depth;
+    });
+    // 右手坐标系相机朝 -Z，越远 z 越负：升序即从远到近绘制透明表面（水面等）
+    std::sort(transparent_list.begin(), transparent_list.end(), [](const DrawItem& a, const DrawItem& b) {
         return a.view_depth < b.view_depth;
     });
 
@@ -1253,13 +1285,14 @@ Result<RenderStats> SceneRenderer::render_scene(
             particle_renderer_.append_emitter(em, cam_right, cam_up);
         });
 
-    stats.visible_draw_calls = static_cast<u32>(draw_list.size());
+    stats.visible_draw_calls = static_cast<u32>(draw_list.size() + transparent_list.size());
     stats.skinned_draw_calls = static_cast<u32>(skinned_list.size());
     stats.particle_count = particle_renderer_.particle_count();
     stats.shadow_draw_calls = shadows_active
                                   ? static_cast<u32>(shadow_list.size() * kMaxShadowCascades)
                                   : 0u;
     for (const auto& item : draw_list) stats.triangle_count += item.mesh->index_count / 3u;
+    for (const auto& item : transparent_list) stats.triangle_count += item.mesh->index_count / 3u;
     for (const auto& sk : skinned_list) stats.triangle_count += sk.anim->gpu_mesh.index_count / 3u;
     stats.debug_line_count = static_cast<u32>(debug_draw_.line_count());
     stats.sprite_count = renderer2d_.stats().sprite_count;
@@ -1312,7 +1345,7 @@ Result<RenderStats> SceneRenderer::render_scene(
         ctx.cmd->transition_texture(shadow_texture_, rhi::TextureLayout::ShaderReadOnly);
     });
 
-    auto draw_scene_geometry = [&](rhi::ICommandList* c, rhi::PipelineHandle mesh_pipe) {
+    auto draw_scene_geometry = [&](rhi::ICommandList* c, rhi::PipelineHandle mesh_pipe, rhi::PipelineHandle trans_pipe) {
         std::vector<rhi::BindGroupHandle> groups;
         groups.reserve(draw_list.size());
         for (const auto& item : draw_list) {
@@ -1322,6 +1355,16 @@ Result<RenderStats> SceneRenderer::render_scene(
                 return;
             }
             groups.push_back(*bg);
+        }
+        std::vector<rhi::BindGroupHandle> trans_groups;
+        trans_groups.reserve(transparent_list.size());
+        for (const auto& item : transparent_list) {
+            auto bg = get_or_create_bind_group(device, assets, item.albedo, item.normal, item.mr, item.emissive);
+            if (!bg) {
+                draw_status = std::unexpected(bg.error());
+                return;
+            }
+            trans_groups.push_back(*bg);
         }
 
         // 绘制天空盒（支持等距柱状 HDR 全景图或程序化物理天空）
@@ -1437,6 +1480,31 @@ Result<RenderStats> SceneRenderer::render_scene(
             }
         }
 
+        // 绘制半透明 PBR 网格（水面俯视/水下仰望，不写深度，按远到近排序）
+        if (!transparent_list.empty()) {
+            const rhi::PipelineHandle active_tp = trans_pipe.is_valid() ? trans_pipe : mesh_pipe;
+            c->bind_pipeline(active_tp);
+            for (usize i = 0; i < transparent_list.size(); ++i) {
+                const auto& item = transparent_list[i];
+                const DrawPushConstants pc{
+                    .model = item.model,
+                    .base_color = item.base_color.to_vec4(),
+                    .pbr_params = {
+                        math::saturate(item.material.metallic),
+                        math::clamp(item.material.roughness, 0.04f, 1.0f),
+                        math::saturate(item.material.ao),
+                        std::max(item.material.emissive_strength, 0.0f),
+                    },
+                    .extra_params = {item.normal_scale, 0.0f, 0.0f, 0.0f},
+                };
+                c->bind_group(active_tp, 0, trans_groups[i]);
+                c->bind_vertex_buffer(0, item.mesh->vertex_buffer, 0);
+                c->bind_index_buffer(item.mesh->index_buffer, 0, false);
+                c->push_constants(active_tp, std::as_bytes(std::span{&pc, 1}), 0);
+                c->draw_indexed(item.mesh->index_count);
+            }
+        }
+
         // 绘制 3D 广告牌粒子
         if (particle_renderer_.has_pipeline() && particle_renderer_.particle_count() > 0) {
             particle_renderer_.flush(device, c, vp_draw);
@@ -1473,7 +1541,7 @@ Result<RenderStats> SceneRenderer::render_scene(
             ctx.cmd->begin_rendering(pass);
             ctx.cmd->set_viewport({0.0f, 0.0f, static_cast<f32>(scene_size.x), static_cast<f32>(scene_size.y), 0.0f, 1.0f});
             ctx.cmd->set_scissor({0, 0, scene_size.x, scene_size.y});
-            draw_scene_geometry(ctx.cmd, hdr_mesh_pipeline_);
+            draw_scene_geometry(ctx.cmd, hdr_mesh_pipeline_, hdr_transparent_pipeline_);
             ctx.cmd->end_rendering();
             ctx.cmd->transition_texture(hdr_color_, rhi::TextureLayout::ShaderReadOnly);
             ctx.cmd->transition_texture(hdr_depth_, rhi::TextureLayout::ShaderReadOnly);
@@ -1745,7 +1813,7 @@ Result<RenderStats> SceneRenderer::render_scene(
             ctx.cmd->begin_rendering(pass);
             ctx.cmd->set_viewport({0.0f, 0.0f, static_cast<f32>(scene_size.x), static_cast<f32>(scene_size.y), 0.0f, 1.0f});
             ctx.cmd->set_scissor({0, 0, scene_size.x, scene_size.y});
-            draw_scene_geometry(ctx.cmd, pipeline_);
+            draw_scene_geometry(ctx.cmd, pipeline_, transparent_pipeline_);
             if (use_offscreen && debug_draw_.has_pipeline() && debug_draw_.line_count() > 0) {
                 debug_draw_.flush(device, ctx.cmd, vp_draw);
             }

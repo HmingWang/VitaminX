@@ -82,7 +82,7 @@ void Application::register_builtin_systems() {
     if (config_.enable_physics) {
         schedule_.add_system(ecs::Stage::FixedUpdate, "engine.physics_step",
                              [this](ecs::SystemContext& ctx) {
-                                 // 1) 清理对应实体已销毁的孤儿刚体
+                                 // 1) 清理对应实体已销毁的孤儿刚体与静态三角网格碰撞体
                                  std::vector<physics::BodyHandle> orphans;
                                  physics_->for_each_body([&](physics::BodyHandle h, const physics::BodyState& b) {
                                      if (b.user_entity.is_valid() && !ctx.world.alive(b.user_entity)) {
@@ -92,6 +92,37 @@ void Application::register_builtin_systems() {
                                  for (auto h : orphans) {
                                      (void)physics_->destroy_body(h);
                                  }
+
+                                 std::vector<physics::MeshColliderHandle> mesh_orphans;
+                                 physics_->for_each_static_mesh([&](physics::MeshColliderHandle h, const auto& sm) {
+                                     if (sm.user_entity.is_valid() && !ctx.world.alive(sm.user_entity)) {
+                                         mesh_orphans.push_back(h);
+                                     }
+                                 });
+                                 for (auto h : mesh_orphans) {
+                                     (void)physics_->remove_static_mesh(h);
+                                 }
+
+                                 // 1b) 同步静态三角网格 BVH 碰撞组件
+                                 ctx.world.view<TransformComponent, MeshColliderComponent>().each(
+                                     [this](ecs::Entity e, TransformComponent& tf, MeshColliderComponent& mc) {
+                                         if (!mc.enabled || !mc.bvh || mc.bvh->empty()) {
+                                             if (mc.handle.is_valid()) {
+                                                 (void)physics_->remove_static_mesh(mc.handle);
+                                                 mc.handle = physics::MeshColliderHandle::invalid();
+                                             }
+                                             return;
+                                         }
+                                         if (!mc.handle.is_valid()) {
+                                             const math::Mat4 wm = tf.dirty ? tf.local.to_mat4() : tf.world_matrix;
+                                             mc.handle = physics_->add_static_mesh(mc.bvh, wm, mc.layer_mask, e);
+                                             mc.dirty = false;
+                                         } else if (mc.dirty || tf.dirty) {
+                                             const math::Mat4 wm = tf.dirty ? tf.local.to_mat4() : tf.world_matrix;
+                                             (void)physics_->update_static_mesh(mc.handle, wm, mc.layer_mask);
+                                             mc.dirty = false;
+                                         }
+                                     });
 
                                  // 2) 自动创建未绑定句柄的刚体，并把静态/运动学实体位置同步进物理世界（应用 TransformComponent::local.scale）
                                  ctx.world.view<TransformComponent, RigidBodyComponent>().each(
@@ -195,9 +226,16 @@ void Application::register_builtin_systems() {
                                                  cc.mouse_steer_active = false;
                                                  cc.sprint_requested = actions_.is_action_down(input, "Sprint");
                                              }
+                                             const f32 up_in = input.is_key_down(platform::KeyCode::Space) ? 1.0f : 0.0f;
+                                             const f32 down_in = (input.is_key_down(platform::KeyCode::X) ||
+                                                                  input.is_key_down(platform::KeyCode::LeftCtrl))
+                                                                     ? 1.0f
+                                                                     : 0.0f;
+                                             cc.vertical_input = up_in - down_in;
                                          }
                                          auto* anim = ctx.world.try_get<AnimatorComponent>(e);
-                                         step_character_controller(tf, cc, anim, *physics_, dt, e);
+                                         const auto water_sample = seamless_world_.query_water_at(scene_, tf.local.position);
+                                         step_character_controller(tf, cc, anim, *physics_, dt, e, &water_sample);
                                      });
                              })
             .exclusive();
@@ -259,6 +297,47 @@ void Application::register_builtin_systems() {
                                      }
                                      step_spring_arm_camera(scene_.world(), *physics_, e, tf, arm, dt);
                                  });
+                         })
+        .exclusive();
+
+    // 无缝流式大世界更新与多区域环境光照平滑过渡
+    schedule_.add_system(ecs::Stage::Update, "engine.seamless_world_update",
+                         [this](ecs::SystemContext& ctx) {
+                             math::Vec3 focus_pos = math::Vec3::zero();
+                             bool has_focus = false;
+                             ctx.world.view<TransformComponent, CharacterControllerComponent>().each(
+                                 [&](const TransformComponent& tf, const CharacterControllerComponent& cc) {
+                                     if (!has_focus && cc.enabled) {
+                                         focus_pos = tf.local.position;
+                                         has_focus = true;
+                                     }
+                                 });
+                             math::Vec3 cam_pos = focus_pos;
+                             if (renderer_.camera_override().active) {
+                                 cam_pos = renderer_.camera_override().position;
+                                 if (!has_focus) {
+                                     focus_pos = cam_pos;
+                                     has_focus = true;
+                                 }
+                             } else if (const auto cam_e = scene_.find_primary_camera()) {
+                                 if (const auto* ctf = ctx.world.try_get<TransformComponent>(*cam_e)) {
+                                     cam_pos = ctf->world_matrix.cols[3].xyz();
+                                     if (!has_focus) {
+                                         focus_pos = cam_pos;
+                                         has_focus = true;
+                                     }
+                                 }
+                             }
+                             if (!has_focus) return;
+                             seamless_world_.update(
+                                 scene_,
+                                 *assets_,
+                                 jobs_.get(),
+                                 physics_.get(),
+                                 &renderer_,
+                                 focus_pos,
+                                 cam_pos,
+                                 static_cast<f32>(ctx.dt));
                          })
         .exclusive();
 
@@ -558,6 +637,7 @@ Status Application::initialize(const EngineConfig& config) {
                 .script_events = &script_events_,
                 .actions = &actions_,
                 .combat = &combat_state_,
+                .seamless_world = &seamless_world_,
                 .registry = &reflect::TypeRegistry::global(),
             });
             !bind_st) {
@@ -642,6 +722,7 @@ Status Application::step_frame() {
             (allow_mouse && input.is_mouse_pressed(platform::MouseButton::Middle));
         const bool tab_pressed = input.is_key_pressed(platform::KeyCode::Tab);
         const bool esc_pressed = input.is_key_pressed(platform::KeyCode::Escape);
+        const bool flight_toggle_pressed = input.is_key_pressed(platform::KeyCode::G);
         i32 skill_slot_pressed = -1;
         if (input.is_key_pressed(platform::KeyCode::Num1)) skill_slot_pressed = 0;
         else if (input.is_key_pressed(platform::KeyCode::Num2)) skill_slot_pressed = 1;
@@ -649,7 +730,7 @@ Status Application::step_frame() {
         else if (input.is_key_pressed(platform::KeyCode::Num4)) skill_slot_pressed = 3;
 
         if (jump_pressed || attack_pressed || walk_toggle_pressed || auto_run_pressed ||
-            tab_pressed || esc_pressed || skill_slot_pressed >= 0) {
+            tab_pressed || esc_pressed || flight_toggle_pressed || skill_slot_pressed >= 0) {
             std::vector<ecs::Entity> pending_attack_cast_entities;
             std::vector<std::pair<ecs::Entity, usize>> pending_skill_casts;
             scene_.world().view<CharacterControllerComponent>().each(
@@ -658,6 +739,7 @@ Status Application::step_frame() {
                     if (jump_pressed) cc.jump_requested = true;
                     if (walk_toggle_pressed) cc.walk_toggle = !cc.walk_toggle;
                     if (auto_run_pressed) cc.auto_run = !cc.auto_run;
+                    if (flight_toggle_pressed) cc.flight_toggle_requested = true;
                     if (tab_pressed) {
                         (void)cycle_combat_target(scene_.world(), e);
                     }
@@ -825,10 +907,13 @@ void Application::shutdown() {
 
     if (device_) {
         device_->wait_idle();
+        seamless_world_.reset(scene_, assets_.get(), physics_.get());
         scene_.world().view<AnimatorComponent>().each([this](AnimatorComponent& anim) {
             destroy_gpu_skinned_mesh(*device_, anim.gpu_mesh);
         });
         renderer_.shutdown(*device_);
+    } else {
+        seamless_world_.reset(scene_, nullptr, physics_.get());
     }
 
     audio_.reset();

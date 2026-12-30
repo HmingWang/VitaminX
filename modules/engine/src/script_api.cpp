@@ -1249,6 +1249,101 @@ Status bind_engine_script_api(script::ScriptEngine& engine, ScriptApiContext ctx
         return st;
     }
 
+    // --- 无缝大世界与 3D 游泳/飞行 API ---
+    if (auto st = bind(
+            {"vx_world_sample_height", "采样无缝大世界指定 (x, z) 坐标的地形高度",
+             {{"x", "number", false}, {"z", "number", false}}, "number"},
+            [sw = ctx.seamless_world](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!sw) return 0.0;
+                auto x = arg_number(args, 0);
+                auto z = arg_number(args, 1);
+                if (!x || !z) return 0.0;
+                return static_cast<f64>(sw->sample_ground_height(static_cast<f32>(*x), static_cast<f32>(*z)));
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_world_is_hole", "查询无缝大世界指定 (x, z) 是否位于地表洞穴挖洞区域",
+             {{"x", "number", false}, {"z", "number", false}}, "boolean"},
+            [sw = ctx.seamless_world](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!sw) return false;
+                auto x = arg_number(args, 0);
+                auto z = arg_number(args, 1);
+                if (!x || !z) return false;
+                return sw->is_hole_at(static_cast<f32>(*x), static_cast<f32>(*z));
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_world_current_zone", "获取当前无缝大世界所处的区域名称", {}, "string"},
+            [sw = ctx.seamless_world](std::span<const script::ScriptValue>) -> script::ScriptValue {
+                if (!sw) return std::string{};
+                return sw->zone_state().active_zone_name;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_world_loaded_tile_count", "获取当前常驻已加载的流式地形地块数量", {}, "number"},
+            [sw = ctx.seamless_world](std::span<const script::ScriptValue>) -> script::ScriptValue {
+                if (!sw) return 0.0;
+                return static_cast<f64>(sw->stats().loaded_tiles);
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_character_set_flying", "切换指定角色实体的自由飞行模式（true 起飞 / false 降落）",
+             {{"entity_id", "number", false}, {"enabled", "boolean", false}}, "boolean"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return false;
+                auto raw = arg_number(args, 0);
+                auto en = arg_bool(args, 1);
+                if (!raw || !en) return false;
+                const ecs::Entity e = entity_from_number(*raw);
+                if (auto* cc = scene->world().try_get<CharacterControllerComponent>(e)) {
+                    if (*en && cc->can_fly && cc->movement_mode != MovementMode::Swimming) {
+                        cc->movement_mode = MovementMode::Flying;
+                        cc->grounded = false;
+                        return true;
+                    }
+                    if (!*en && cc->movement_mode == MovementMode::Flying) {
+                        cc->movement_mode = MovementMode::Ground;
+                        return true;
+                    }
+                }
+                return false;
+            });
+        !st) {
+        return st;
+    }
+
+    if (auto st = bind(
+            {"vx_character_movement_mode", "获取角色当前移动形态（ground / swimming / flying）",
+             {{"entity_id", "number", false}}, "string"},
+            [scene = ctx.scene](std::span<const script::ScriptValue> args) -> script::ScriptValue {
+                if (!scene) return std::string{"ground"};
+                auto raw = arg_number(args, 0);
+                if (!raw) return std::string{"ground"};
+                if (const auto* cc = scene->world().try_get<CharacterControllerComponent>(entity_from_number(*raw))) {
+                    switch (cc->movement_mode) {
+                    case MovementMode::Ground: return std::string{"ground"};
+                    case MovementMode::Swimming: return std::string{"swimming"};
+                    case MovementMode::Flying: return std::string{"flying"};
+                    }
+                }
+                return std::string{"ground"};
+            });
+        !st) {
+        return st;
+    }
+
     return ok();
 }
 

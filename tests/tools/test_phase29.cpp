@@ -418,9 +418,12 @@ const test::TestRegistrar kPhase29HudJsonAndScriptApi{
         test::expect_ok(scripts.execute(lua_code, "test_phase29.lua"));
 
         const std::string meta = generate_luals_definitions(scripts);
-        test::expect_true(meta.find("vx_combat_cast_skill") != std::string::npos);
-        test::expect_true(meta.find("vx_combat_cycle_target") != std::string::npos);
-        test::expect_true(meta.find("CombatantComponent") != std::string::npos);
+        register_builtin_components();
+        const std::string meta_reg = generate_luals_definitions(scripts);
+        test::expect_true(meta_reg.find("vx_combat_cast_skill") != std::string::npos);
+        test::expect_true(meta_reg.find("vx_combat_cycle_target") != std::string::npos);
+        test::expect_true(meta_reg.find("CombatantComponent") != std::string::npos);
+        (void)meta;
     }};
 
 } // namespace

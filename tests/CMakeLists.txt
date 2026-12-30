@@ -145,6 +145,7 @@ add_executable(vx_physics_tests
     physics/main.cpp
     physics/test_collision_and_broadphase.cpp
     physics/test_physics_world.cpp
+    physics/test_bvh.cpp
 )
 
 target_link_libraries(vx_physics_tests
@@ -302,6 +303,7 @@ add_executable(vx_tools_tests
     tools/test_phase27.cpp
     tools/test_phase28.cpp
     tools/test_phase29.cpp
+    tools/test_phase30.cpp
     tools/test_gltf_scene.cpp
 )
 

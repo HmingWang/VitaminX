@@ -1285,7 +1285,8 @@ void step_character_controller(
     AnimatorComponent* anim,
     const physics::PhysicsWorld& physics,
     f32 dt,
-    ecs::Entity ignore_entity) {
+    ecs::Entity ignore_entity,
+    const CharacterWaterSample* water_sample) {
     if (!cc.enabled || dt <= 0.0f) {
         return;
     }
@@ -1300,7 +1301,218 @@ void step_character_controller(
         cc.attack_requested = false;
         cc.auto_run = false;
         cc.moving_backward = false;
+        cc.flight_toggle_requested = false;
+        cc.movement_mode = MovementMode::Ground;
     }
+
+    // 1. 水体深度检测与氧气呼吸更新（优先于飞行，复刻 WoW 落水自动切游泳）
+    const bool in_water = (water_sample != nullptr && water_sample->in_water);
+    const f32 water_y = in_water ? water_sample->water_surface_y : -10000.0f;
+    const f32 submerge = in_water ? (water_y - tf.local.position.y) : -10000.0f;
+    cc.current_water_surface_y = water_y;
+
+    if (in_water && submerge >= cc.swim_enter_depth) {
+        if (cc.movement_mode != MovementMode::Swimming) {
+            cc.movement_mode = MovementMode::Swimming;
+            cc.coyote_timer = 0.0f;
+            cc.jump_buffer_timer = 0.0f;
+            cc.grounded = false;
+        }
+    } else if (cc.movement_mode == MovementMode::Swimming && (!in_water || submerge < cc.swim_exit_depth)) {
+        cc.movement_mode = MovementMode::Ground;
+    }
+
+    const bool head_submerged = in_water && ((tf.local.position.y + 1.55f) < water_y);
+    cc.head_underwater = head_submerged;
+    if (head_submerged && !is_dead) {
+        cc.breath_remaining_sec = std::max(0.0f, cc.breath_remaining_sec - dt);
+    } else {
+        cc.breath_remaining_sec = std::min(cc.max_breath_sec, cc.breath_remaining_sec + dt * 6.0f);
+    }
+
+    // 2. 飞行模式切换请求（G 键）
+    if (cc.flight_toggle_requested) {
+        cc.flight_toggle_requested = false;
+        if (cc.can_fly && !is_dead && cc.movement_mode != MovementMode::Swimming) {
+            if (cc.movement_mode == MovementMode::Flying) {
+                cc.movement_mode = MovementMode::Ground;
+            } else {
+                cc.movement_mode = MovementMode::Flying;
+                cc.grounded = false;
+                cc.coyote_timer = 0.0f;
+                cc.jump_buffer_timer = 0.0f;
+                // 起飞微抬离地，避免首帧被地面接触判定立即拉回陆行
+                tf.set_position(tf.local.position + math::Vec3{0.0f, 0.25f, 0.0f});
+                cc.velocity.y = 3.0f;
+            }
+        }
+    }
+
+    const math::Vec3 center_offset{0.0f, cc.capsule_center_offset_y(), 0.0f};
+
+    // 3. 游泳 / 3D 潜水模式
+    if (!is_dead && cc.movement_mode == MovementMode::Swimming) {
+        cc.jump_buffer_timer = 0.0f;
+        if (!cc.mouse_steer_active && std::abs(cc.turn_input) > 1e-4f) {
+            cc.facing_yaw_rad = wrap_angle_rad(
+                cc.facing_yaw_rad + cc.turn_input * math::to_radians(cc.key_turn_speed_deg) * dt);
+        }
+
+        const f32 sy = std::sin(cc.facing_yaw_rad);
+        const f32 cy = std::cos(cc.facing_yaw_rad);
+        const math::Vec3 char_fwd{sy, 0.0f, cy};
+        const math::Vec3 char_right{-cy, 0.0f, sy};
+
+        f32 fwd_in = std::clamp(cc.move_input.y, -1.0f, 1.0f);
+        if (fwd_in < -0.1f) {
+            cc.auto_run = false;
+        } else if (cc.auto_run) {
+            fwd_in = 1.0f;
+        }
+        const f32 strafe_in = std::clamp(cc.strafe_input, -1.0f, 1.0f);
+        const f32 vert_in = std::clamp(cc.vertical_input, -1.0f, 1.0f);
+        cc.moving_backward = (fwd_in < -0.1f);
+
+        const f32 sp = std::sin(cc.camera_pitch_rad);
+        const f32 cp = std::cos(cc.camera_pitch_rad);
+        const math::Vec3 fwd_3d = math::normalize_safe(
+            char_fwd * cp + math::Vec3::up() * sp, char_fwd);
+        math::Vec3 desired_dir = fwd_3d * fwd_in + char_right * strafe_in + math::Vec3::up() * vert_in;
+        const f32 dlen = math::length(desired_dir);
+        if (dlen > 1.0f) {
+            desired_dir = desired_dir * (1.0f / dlen);
+        }
+        const f32 spd = (fwd_in < -0.1f) ? cc.swim_backward_speed : cc.swim_speed;
+        math::Vec3 desired_vel = desired_dir * spd;
+
+        // 限制正常上浮不超过水面；若接近水面且按跳跃请求则允许小幅跃出水面
+        const f32 max_float_foot_y = water_y - cc.swim_enter_depth * 0.92f;
+        if (tf.local.position.y >= max_float_foot_y && desired_vel.y > 0.0f) {
+            if (cc.jump_requested) {
+                desired_vel.y = 5.6f;
+                cc.jump_requested = false;
+            } else {
+                desired_vel.y = 0.0f;
+            }
+        } else {
+            cc.jump_requested = false;
+        }
+
+        const auto move_res = physics.move_capsule_free_3d(
+            tf.local.position + center_offset,
+            desired_vel,
+            cc.capsule_radius,
+            cc.capsule_half_height,
+            dt,
+            cc.collision_layer_mask,
+            ignore_entity);
+
+        tf.set_position(move_res.position - center_offset);
+        cc.velocity = move_res.velocity;
+        cc.grounded = false;
+        cc.ground_normal = move_res.ground_normal;
+        cc.collision_count = move_res.collision_count;
+        cc.horizontal_speed = std::hypot(cc.velocity.x, cc.velocity.z);
+        cc.air_time = 0.0f;
+        apply_character_rotation(tf, cc);
+
+        if (cc.drive_animator && anim != nullptr && anim->asset != nullptr) {
+            if (anim->state_machine.states.empty()) apply_character_locomotion(*anim, cc);
+            auto& sm = anim->state_machine;
+            sm.set_float("speed", cc.horizontal_speed);
+            sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold || std::abs(cc.velocity.y) >= 0.25f);
+            sm.set_bool("running", false);
+            sm.set_bool("backward", cc.moving_backward);
+            sm.set_bool("grounded", false);
+            sm.set_bool("falling", false);
+            if (cc.attack_requested) {
+                sm.fire_trigger("attack");
+                cc.attack_requested = false;
+            }
+        }
+        return;
+    }
+
+    // 4. 3D 自由飞行模式（按 G 启停，支持俯仰高速飞行与触地自动降落）
+    if (!is_dead && cc.movement_mode == MovementMode::Flying) {
+        cc.jump_requested = false;
+        cc.jump_buffer_timer = 0.0f;
+        if (!cc.mouse_steer_active && std::abs(cc.turn_input) > 1e-4f) {
+            cc.facing_yaw_rad = wrap_angle_rad(
+                cc.facing_yaw_rad + cc.turn_input * math::to_radians(cc.key_turn_speed_deg) * dt);
+        }
+
+        const f32 sy = std::sin(cc.facing_yaw_rad);
+        const f32 cy = std::cos(cc.facing_yaw_rad);
+        const math::Vec3 char_fwd{sy, 0.0f, cy};
+        const math::Vec3 char_right{-cy, 0.0f, sy};
+
+        f32 fwd_in = std::clamp(cc.move_input.y, -1.0f, 1.0f);
+        if (fwd_in < -0.1f) {
+            cc.auto_run = false;
+        } else if (cc.auto_run) {
+            fwd_in = 1.0f;
+        }
+        const f32 strafe_in = std::clamp(cc.strafe_input, -1.0f, 1.0f);
+        const f32 vert_in = std::clamp(cc.vertical_input, -1.0f, 1.0f);
+        cc.moving_backward = (fwd_in < -0.1f);
+
+        const f32 sp = std::sin(cc.camera_pitch_rad);
+        const f32 cp = std::cos(cc.camera_pitch_rad);
+        const math::Vec3 fwd_3d = math::normalize_safe(
+            char_fwd * cp + math::Vec3::up() * sp, char_fwd);
+        math::Vec3 desired_vel = fwd_3d * (fwd_in * cc.fly_speed) +
+                                 char_right * (strafe_in * cc.fly_speed) +
+                                 math::Vec3::up() * (vert_in * cc.fly_vertical_speed);
+        const f32 total_spd = math::length(desired_vel);
+        if (total_spd > cc.fly_speed) {
+            desired_vel = desired_vel * (cc.fly_speed / total_spd);
+        }
+
+        const auto move_res = physics.move_capsule_free_3d(
+            tf.local.position + center_offset,
+            desired_vel,
+            cc.capsule_radius,
+            cc.capsule_half_height,
+            dt,
+            cc.collision_layer_mask,
+            ignore_entity);
+
+        tf.set_position(move_res.position - center_offset);
+        cc.velocity = move_res.velocity;
+        cc.collision_count = move_res.collision_count;
+        cc.horizontal_speed = std::hypot(cc.velocity.x, cc.velocity.z);
+        cc.ground_normal = move_res.ground_normal;
+        cc.air_time = 0.0f;
+
+        // 向下俯冲或下降触地自动切回陆行模式
+        if (desired_vel.y < -0.1f && move_res.grounded && move_res.ground_normal.y >= cc.max_slope_cos) {
+            cc.movement_mode = MovementMode::Ground;
+            cc.grounded = true;
+            cc.velocity.y = 0.0f;
+        } else {
+            cc.grounded = false;
+        }
+        apply_character_rotation(tf, cc);
+
+        if (cc.drive_animator && anim != nullptr && anim->asset != nullptr) {
+            if (anim->state_machine.states.empty()) apply_character_locomotion(*anim, cc);
+            auto& sm = anim->state_machine;
+            sm.set_float("speed", cc.horizontal_speed);
+            sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold);
+            sm.set_bool("running", cc.horizontal_speed >= cc.run_threshold);
+            sm.set_bool("backward", cc.moving_backward);
+            sm.set_bool("grounded", false);
+            sm.set_bool("falling", false);
+            if (cc.attack_requested) {
+                sm.fire_trigger("attack");
+                cc.attack_requested = false;
+            }
+        }
+        return;
+    }
+
+    // 5. 陆行模式（含 WoW 跳跃缓冲/土狼时间与自动上台阶）
 
     // 跳跃缓冲与土狼时间处理
     if (cc.jump_requested) {
@@ -1437,7 +1649,6 @@ void step_character_controller(
         }
     }
 
-    const math::Vec3 center_offset{0.0f, cc.capsule_center_offset_y(), 0.0f};
     const math::Vec3 capsule_center = tf.local.position + center_offset;
     const auto move_res = physics.move_capsule_character(
         capsule_center,
@@ -1449,7 +1660,8 @@ void step_character_controller(
         cc.collision_layer_mask,
         cc.max_slope_cos,
         ignore_entity,
-        cc.gravity_scale);
+        cc.gravity_scale,
+        cc.step_height);
 
     const math::Vec3 new_foot_pos = move_res.position - center_offset;
     tf.set_position(new_foot_pos);
@@ -1649,6 +1861,7 @@ void step_spring_arm_camera(
 
     if (arm.sync_target_reference_yaw && target_cc != nullptr) {
         target_cc->reference_yaw_rad = arm.yaw_rad();
+        target_cc->camera_pitch_rad = math::to_radians(arm.pitch_deg);
     }
 }
 

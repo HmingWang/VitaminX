@@ -947,9 +947,26 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
         ui.slider_float("胶囊半径", cc->capsule_radius, 0.05f, 2.0f);
         ui.slider_float("胶囊半高", cc->capsule_half_height, 0.1f, 4.0f);
         ui.slider_float("最大坡度 cos", cc->max_slope_cos, 0.1f, 0.99f);
+        ui.slider_float("自动上台阶高度 (m)", cc->step_height, 0.0f, 1.0f);
         if (ui.button("按模型包围盒适配胶囊体")) {
             (void)try_fit_entity_capsule(world, selected_entity, *cc);
         }
+    }
+    if (ui.collapsing_header("无缝大世界 (游泳 / 飞行)", false)) {
+        const char* mname = "陆行";
+        if (cc->movement_mode == MovementMode::Swimming) mname = "游泳/潜水";
+        else if (cc->movement_mode == MovementMode::Flying) mname = "自由飞行";
+        ui.label(std::format("当前形态: {} | 氧气: {:.1f}/{:.0f}s", mname, cc->breath_remaining_sec, cc->max_breath_sec),
+                 {0.62f, 0.86f, 1.0f, 1.0f});
+        ui.checkbox("允许自由飞行 (G)", cc->can_fly);
+        ui.same_line();
+        if (ui.button(cc->movement_mode == MovementMode::Flying ? "降落" : "起飞")) {
+            cc->flight_toggle_requested = true;
+        }
+        ui.slider_float("游泳速度", cc->swim_speed, 1.0f, 15.0f);
+        ui.slider_float("飞行速度", cc->fly_speed, 5.0f, 60.0f);
+        ui.slider_float("飞行垂直速度", cc->fly_vertical_speed, 2.0f, 35.0f);
+        ui.slider_float("入水游泳深度 (m)", cc->swim_enter_depth, 0.3f, 2.5f);
     }
     if (ui.collapsing_header("动画状态机配置", true)) {
         bool need_rebuild = false;
@@ -1526,6 +1543,9 @@ void ReflectInspector::draw_entity_inspector(
     draw_spring_arm_camera_panel(ui, scene, selected_entity);
     draw_combatant_panel(ui, scene, selected_entity);
     draw_combat_enemy_ai_panel(ui, scene, selected_entity);
+    draw_component_ui_if_present<MeshColliderComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<WaterVolumeComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<ZoneVolumeComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<NavAgentComponent>(ui, world, selected_entity, registry);
     if (auto* nav = world.try_get<NavAgentComponent>(selected_entity)) {
         ui.push_id("nav_agent_actions");
@@ -1740,6 +1760,22 @@ void ReflectInspector::draw_entity_inspector(
         } else if (ui.button("- 移除 CombatEnemyAi", {-1.0f, 0.0f})) {
             world.remove<CombatEnemyAiComponent>(selected_entity);
         }
+
+        if (!world.has<WaterVolumeComponent>(selected_entity)) {
+            if (ui.button("+ 添加水体体积 (WaterVolume)", {-1.0f, 0.0f})) {
+                world.emplace<WaterVolumeComponent>(selected_entity, WaterVolumeComponent{});
+            }
+        } else if (ui.button("- 移除 WaterVolume", {-1.0f, 0.0f})) {
+            world.remove<WaterVolumeComponent>(selected_entity);
+        }
+
+        if (!world.has<ZoneVolumeComponent>(selected_entity)) {
+            if (ui.button("+ 添加环境区域 (ZoneVolume)", {-1.0f, 0.0f})) {
+                world.emplace<ZoneVolumeComponent>(selected_entity, ZoneVolumeComponent{});
+            }
+        } else if (ui.button("- 移除 ZoneVolume", {-1.0f, 0.0f})) {
+            world.remove<ZoneVolumeComponent>(selected_entity);
+        }
     }
 }
 
@@ -1800,6 +1836,9 @@ void ReflectInspector::draw_ui(
     draw_spring_arm_camera_panel(ui, scene, selected_entity);
     draw_combatant_panel(ui, scene, selected_entity);
     draw_combat_enemy_ai_panel(ui, scene, selected_entity);
+    draw_component_ui_if_present<MeshColliderComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<WaterVolumeComponent>(ui, world, selected_entity, registry);
+    draw_component_ui_if_present<ZoneVolumeComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<NavAgentComponent>(ui, world, selected_entity, registry);
     if (auto* nav = world.try_get<NavAgentComponent>(selected_entity)) {
         ui.push_id("nav_agent_actions");

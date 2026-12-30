@@ -24,6 +24,10 @@ void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
             stop_play_mode();
             build_third_person_scene();
         }
+        if (ui_ctx.menu_item("新建无缝大世界演示场景 (Phase 30)")) {
+            stop_play_mode();
+            build_seamless_world_scene();
+        }
         if (ui_ctx.menu_item("保存场景", "Ctrl+S")) save_scene(kDefaultScenePath);
         if (ui_ctx.menu_item("加载场景 (editor_scene.json)")) {
             stop_play_mode();
@@ -121,6 +125,18 @@ void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
         }
         if (ui_ctx.menu_item("将选中实体配置为第三人称主角", {}, false, is_selected_valid())) {
             setup_entity_as_third_person_hero(selected_);
+        }
+        if (ui_ctx.menu_item("新建水体体积 (WaterVolume)")) {
+            const auto before = scene().to_json();
+            selected_ = scene().spawn("水体体积 (Water)").with_position({0.0f, 0.0f, 0.0f}).entity();
+            scene().world().emplace<vx::engine::WaterVolumeComponent>(selected_, vx::engine::WaterVolumeComponent{});
+            push_scene_undo("新建水体体积", before);
+        }
+        if (ui_ctx.menu_item("新建环境区域 (ZoneVolume)")) {
+            const auto before = scene().to_json();
+            selected_ = scene().spawn("环境区域 (Zone)").with_position({0.0f, 2.0f, 0.0f}).entity();
+            scene().world().emplace<vx::engine::ZoneVolumeComponent>(selected_, vx::engine::ZoneVolumeComponent{});
+            push_scene_undo("新建环境区域", before);
         }
         ui_ctx.separator();
         if (ui_ctx.menu_item("保存选中为预制体", {}, false, is_selected_valid())) {
@@ -450,8 +466,31 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
         const bool has_character = player_e.is_valid();
 
         if (has_character) {
+            vx::engine::SeamlessWorldHudInfo world_hud{};
+            if (seamless_world().is_enabled()) {
+                const auto& zs = seamless_world().zone_state();
+                const auto& st = seamless_world().stats();
+                world_hud.enabled = true;
+                world_hud.zone_name = zs.active_zone_name;
+                world_hud.banner_zone_name = zs.banner_zone_name;
+                world_hud.banner_alpha = std::clamp(zs.banner_timer / 1.2f, 0.0f, 1.0f);
+                world_hud.loaded_tiles = st.loaded_tiles;
+                world_hud.pending_tiles = st.pending_tiles;
+                world_hud.screen_tint = zs.current_screen_tint;
+                if (const auto* tf = scene().world().try_get<vx::engine::TransformComponent>(player_e)) {
+                    world_hud.player_pos = tf->local.position;
+                }
+                if (const auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(player_e)) {
+                    world_hud.movement_mode = cc->movement_mode;
+                    world_hud.head_underwater = cc->head_underwater;
+                    world_hud.breath_ratio = cc->max_breath_sec > 1e-4f
+                                                 ? (cc->breath_remaining_sec / cc->max_breath_sec)
+                                                 : 1.0f;
+                }
+            }
             (void)vx::engine::render_wow_combat_hud(
-                ui_ctx, scene(), player_e, combat_state(), origin, {vw, vh});
+                ui_ctx, scene(), player_e, combat_state(), origin, {vw, vh}, {},
+                world_hud.enabled ? &world_hud : nullptr);
 
             // PIE 左键单击射线选中战斗目标
             if (viewport_hovered_ && ui_ctx.is_mouse_clicked(0)) {

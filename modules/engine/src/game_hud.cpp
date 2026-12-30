@@ -150,7 +150,8 @@ GameHudStats render_wow_combat_hud(
     const CombatSystemState& combat_state,
     math::Vec2 vp_origin,
     math::Vec2 vp_size,
-    const GameHudConfig& cfg) {
+    const GameHudConfig& cfg,
+    const SeamlessWorldHudInfo* world_hud) {
     GameHudStats stats{};
     if (vp_size.x < 16.0f || vp_size.y < 16.0f) {
         return stats;
@@ -163,6 +164,15 @@ GameHudStats render_wow_combat_hud(
 
     if (!ui.begin_hud_overlay("__vx_wow_combat_hud", vp_origin, vp_size)) {
         return stats;
+    }
+
+    // 0. 无缝大世界氛围滤镜（例如潜入深海时的蓝绿水下滤镜）
+    if (world_hud != nullptr && world_hud->screen_tint.a > 0.01f) {
+        ui.draw_rect_filled(
+            vp_origin,
+            {vp_origin.x + vp_size.x, vp_origin.y + vp_size.y},
+            world_hud->screen_tint,
+            0.0f);
     }
 
     const f32 aspect = vp_size.x / std::max(vp_size.y, 1.0f);
@@ -355,6 +365,72 @@ GameHudStats render_wow_combat_hud(
             {0.18f, 0.06f, 0.06f, 0.80f},
             4.0f);
         ui.draw_text_at({cx - tsz.x * 0.5f, by}, player_cc->last_status_message, {1.0f, 0.82f, 0.36f, 1.0f});
+    }
+
+    // 8. 无缝大世界区域切换横幅、右上角迷你罗盘与水下氧气条
+    if (world_hud != nullptr && world_hud->enabled) {
+        // 8a. 区域切换金色横幅
+        if (world_hud->banner_alpha > 0.01f && !world_hud->banner_zone_name.empty()) {
+            const std::string banner = std::format("—  {}  —", world_hud->banner_zone_name);
+            const math::Vec2 bsz = ui.calc_text_size(banner);
+            const f32 cx = vp_origin.x + vp_size.x * 0.5f;
+            const f32 by = vp_origin.y + 126.0f;
+            const f32 a = std::clamp(world_hud->banner_alpha, 0.0f, 1.0f);
+            ui.draw_rect_filled(
+                {cx - bsz.x * 0.5f - 28.0f, by - 8.0f},
+                {cx + bsz.x * 0.5f + 28.0f, by + bsz.y + 8.0f},
+                {0.04f, 0.05f, 0.08f, 0.72f * a},
+                6.0f);
+            ui.draw_text_at({cx - bsz.x * 0.5f + 1.0f, by + 1.0f}, banner, {0.0f, 0.0f, 0.0f, 0.85f * a});
+            ui.draw_text_at({cx - bsz.x * 0.5f, by}, banner, {1.0f, 0.86f, 0.34f, a});
+        }
+
+        // 8b. 右上角迷你状态条（区域/移动形态/坐标/流式地块）
+        const f32 mw = 236.0f;
+        const f32 mh = 76.0f;
+        const math::Vec2 mmin{vp_origin.x + vp_size.x - mw - 16.0f, vp_origin.y + 24.0f};
+        const math::Vec2 mmax{mmin.x + mw, mmin.y + mh};
+        ui.draw_rect_filled(mmin, mmax, {0.05f, 0.07f, 0.11f, 0.82f}, 6.0f);
+        ui.draw_rect(mmin, mmax, {0.42f, 0.62f, 0.84f, 0.88f}, 6.0f, 1.5f);
+
+        const char* mode_label = "陆行";
+        math::Color mode_col{0.42f, 0.90f, 0.54f, 1.0f};
+        if (world_hud->movement_mode == MovementMode::Swimming) {
+            mode_label = world_hud->head_underwater ? "潜水" : "游泳";
+            mode_col = {0.28f, 0.78f, 1.0f, 1.0f};
+        } else if (world_hud->movement_mode == MovementMode::Flying) {
+            mode_label = "飞行";
+            mode_col = {1.0f, 0.84f, 0.32f, 1.0f};
+        }
+        ui.draw_text_at({mmin.x + 10.0f, mmin.y + 7.0f}, std::string{world_hud->zone_name}, {0.98f, 0.92f, 0.68f, 1.0f});
+        ui.draw_text_at({mmax.x - 46.0f, mmin.y + 7.0f}, std::format("[{}]", mode_label), mode_col);
+        ui.draw_text_at(
+            {mmin.x + 10.0f, mmin.y + 29.0f},
+            std::format("X:{:.0f}  Y:{:.1f}  Z:{:.0f}", world_hud->player_pos.x, world_hud->player_pos.y, world_hud->player_pos.z),
+            {0.88f, 0.92f, 0.98f, 0.95f});
+        ui.draw_text_at(
+            {mmin.x + 10.0f, mmin.y + 49.0f},
+            std::format("地块: {} (排队 {}) | G 飞行 / Space-X", world_hud->loaded_tiles, world_hud->pending_tiles),
+            {0.72f, 0.80f, 0.90f, 0.90f});
+
+        // 8c. 水下氧气条
+        if (world_hud->head_underwater || world_hud->breath_ratio < 0.995f) {
+            const f32 br = std::clamp(world_hud->breath_ratio, 0.0f, 1.0f);
+            const f32 bw = 220.0f;
+            const f32 bh = 16.0f;
+            const math::Vec2 bmin{vp_origin.x + (vp_size.x - bw) * 0.5f, bar_y - 64.0f};
+            const math::Vec2 bmax{bmin.x + bw, bmin.y + bh};
+            ui.draw_rect_filled(bmin, bmax, {0.05f, 0.08f, 0.14f, 0.88f}, 4.0f);
+            const math::Color bcol = (br < 0.25f) ? math::Color{0.92f, 0.24f, 0.20f, 0.96f}
+                                                  : math::Color{0.20f, 0.72f, 1.0f, 0.96f};
+            if (br > 0.001f) {
+                ui.draw_rect_filled(bmin, {bmin.x + bw * br, bmax.y}, bcol, 4.0f);
+            }
+            ui.draw_rect(bmin, bmax, {0.62f, 0.86f, 1.0f, 0.95f}, 4.0f, 1.4f);
+            const std::string btxt = std::format("氧气 {:.0f}%", br * 100.0f);
+            const math::Vec2 tsz = ui.calc_text_size(btxt);
+            ui.draw_text_at({bmin.x + (bw - tsz.x) * 0.5f, bmin.y + (bh - tsz.y) * 0.5f}, btxt, {1.0f, 1.0f, 1.0f, 1.0f});
+        }
     }
 
     ui.end_hud_overlay();
