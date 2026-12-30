@@ -276,16 +276,17 @@ std::pair<vk::raii::Instance, bool> create_instance(
 }
 
 // 前向声明：内部 GPU 资源结构
+// 注意：严格先声明 memory，再声明 buffer/image/view，确保逆序析构时先销毁资源句柄再释放显存
 struct VkBufferResource {
-    vk::raii::Buffer buffer{nullptr};
     vk::raii::DeviceMemory memory{nullptr};
+    vk::raii::Buffer buffer{nullptr};
     usize size{0};
     bool host_visible{false};
 };
 
 struct VkTextureResource {
-    vk::raii::Image image{nullptr};
     vk::raii::DeviceMemory memory{nullptr};
+    vk::raii::Image image{nullptr};
     vk::raii::ImageView view{nullptr};
     u32 width{0};
     u32 height{0};
@@ -314,6 +315,22 @@ struct VkPipelineResource {
     vk::raii::Pipeline pipeline{nullptr};
     u32 push_constant_size{0};
     vk::ShaderStageFlags push_constant_stages{vk::ShaderStageFlagBits::eVertex};
+};
+
+// 按帧延迟回收批次：成员顺序确保逆序析构时先释放管线/描述符集再释放着色器/采样器/纹理/缓冲
+struct DeferredDeletionBatch {
+    std::vector<VkBufferResource> buffers{};
+    std::vector<VkTextureResource> textures{};
+    std::vector<VkSamplerResource> samplers{};
+    std::vector<VkShaderResource> shaders{};
+    std::vector<VkBindGroupResource> bind_groups{};
+    std::vector<VkPipelineResource> pipelines{};
+    u32 frames_remaining{0};
+
+    bool empty() const noexcept {
+        return buffers.empty() && textures.empty() && samplers.empty() &&
+               shaders.empty() && bind_groups.empty() && pipelines.empty();
+    }
 };
 
 // 基于 vk::raii::CommandBuffer 的命令列表实现
@@ -634,7 +651,10 @@ public:
     }
 
     void destroy_buffer(BufferHandle handle) override {
-        (void)buffers_.erase(handle);
+        if (auto* res = buffers_.get(handle)) {
+            current_trash_.buffers.push_back(std::move(*res));
+            (void)buffers_.erase(handle);
+        }
     }
 
     Status write_buffer(BufferHandle handle, std::span<const byte> data, usize offset) override {
@@ -718,7 +738,10 @@ public:
     }
 
     void destroy_texture(TextureHandle handle) override {
-        (void)textures_.erase(handle);
+        if (auto* res = textures_.get(handle)) {
+            current_trash_.textures.push_back(std::move(*res));
+            (void)textures_.erase(handle);
+        }
     }
 
     Status write_texture(TextureHandle handle, std::span<const byte> rgba_pixels) override {
@@ -737,13 +760,14 @@ public:
         }
 
         try {
-            // 创建临时 Staging 缓冲上传像素数据
+            // 创建临时 Staging 缓冲上传像素数据（先声明 memory 确保析构时先销毁 buffer）
             const vk::BufferCreateInfo staging_info{
                 {},
                 static_cast<vk::DeviceSize>(rgba_pixels.size()),
                 vk::BufferUsageFlagBits::eTransferSrc,
                 vk::SharingMode::eExclusive,
             };
+            vk::raii::DeviceMemory staging_mem{nullptr};
             vk::raii::Buffer staging_buf{device_, staging_info};
             const vk::MemoryRequirements req = staging_buf.getMemoryRequirements();
             const auto mem_type = find_memory_type(
@@ -752,7 +776,7 @@ public:
             if (!mem_type) {
                 return err(ErrorCode::OutOfMemory, "未找到满足 Staging 缓冲要求的 Vulkan 内存类型");
             }
-            vk::raii::DeviceMemory staging_mem{device_, vk::MemoryAllocateInfo{req.size, *mem_type}};
+            staging_mem = vk::raii::DeviceMemory{device_, vk::MemoryAllocateInfo{req.size, *mem_type}};
             staging_buf.bindMemory(*staging_mem, 0);
 
             void* mapped = staging_mem.mapMemory(0, static_cast<vk::DeviceSize>(rgba_pixels.size()));
@@ -841,7 +865,10 @@ public:
     }
 
     void destroy_sampler(SamplerHandle handle) override {
-        (void)samplers_.erase(handle);
+        if (auto* res = samplers_.get(handle)) {
+            current_trash_.samplers.push_back(std::move(*res));
+            (void)samplers_.erase(handle);
+        }
     }
 
     Result<BindGroupHandle> create_bind_group(const BindGroupDesc& desc) override {
@@ -921,7 +948,10 @@ public:
     }
 
     void destroy_bind_group(BindGroupHandle handle) override {
-        (void)bind_groups_.erase(handle);
+        if (auto* res = bind_groups_.get(handle)) {
+            current_trash_.bind_groups.push_back(std::move(*res));
+            (void)bind_groups_.erase(handle);
+        }
     }
 
     Result<ShaderHandle> create_shader(const ShaderDesc& desc) override {
@@ -945,7 +975,10 @@ public:
     }
 
     void destroy_shader(ShaderHandle handle) override {
-        (void)shaders_.erase(handle);
+        if (auto* res = shaders_.get(handle)) {
+            current_trash_.shaders.push_back(std::move(*res));
+            (void)shaders_.erase(handle);
+        }
     }
 
     Result<PipelineHandle> create_graphics_pipeline(const GraphicsPipelineDesc& desc) override {
@@ -1115,13 +1148,17 @@ public:
     }
 
     void destroy_pipeline(PipelineHandle handle) override {
-        (void)pipelines_.erase(handle);
+        if (auto* res = pipelines_.get(handle)) {
+            current_trash_.pipelines.push_back(std::move(*res));
+            (void)pipelines_.erase(handle);
+        }
     }
 
     Result<ICommandList*> begin_frame() override {
         try {
             const auto& fence = in_flight_fences_[current_frame_];
             (void)device_.waitForFences(*fence, vk::True, std::numeric_limits<u64>::max());
+            advance_deferred_deletions();
 
             if (headless_) {
                 device_.resetFences(*fence);
@@ -1275,11 +1312,33 @@ public:
     void wait_idle() override {
         if (*device_) {
             device_.waitIdle();
+            flush_deferred_deletions_all();
         }
     }
 
 private:
     VulkanDevice() = default;
+
+    void advance_deferred_deletions() {
+        if (!current_trash_.empty()) {
+            current_trash_.frames_remaining = kMaxFramesInFlight + 1;
+            retired_trash_.push_back(std::move(current_trash_));
+            current_trash_ = DeferredDeletionBatch{};
+        }
+        for (auto& batch : retired_trash_) {
+            if (batch.frames_remaining > 0) {
+                --batch.frames_remaining;
+            }
+        }
+        while (!retired_trash_.empty() && retired_trash_.front().frames_remaining == 0) {
+            retired_trash_.pop_front();
+        }
+    }
+
+    void flush_deferred_deletions_all() {
+        retired_trash_.clear();
+        current_trash_ = DeferredDeletionBatch{};
+    }
 
     Status init(const VulkanDeviceDesc& desc) {
         window_ = desc.window;
@@ -1582,12 +1641,14 @@ private:
     SlotMap<VkBindGroupResource, BindGroupTag> bind_groups_{};
     SlotMap<VkShaderResource, ShaderTag> shaders_{};
     SlotMap<VkPipelineResource, PipelineTag> pipelines_{};
+    DeferredDeletionBatch current_trash_{};
+    std::deque<DeferredDeletionBatch> retired_trash_{};
 
     vk::raii::SwapchainKHR swapchain_{nullptr};
     std::vector<vk::Image> swapchain_images_{};
     std::vector<vk::raii::ImageView> swapchain_image_views_{};
-    vk::raii::Image swapchain_depth_image_{nullptr};
     vk::raii::DeviceMemory swapchain_depth_memory_{nullptr};
+    vk::raii::Image swapchain_depth_image_{nullptr};
     vk::raii::ImageView swapchain_depth_view_{nullptr};
     vk::Format swapchain_format_{vk::Format::eB8G8R8A8Srgb};
     vk::Extent2D swapchain_extent_{1280, 720};

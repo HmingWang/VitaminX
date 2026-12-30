@@ -113,6 +113,8 @@ if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
         post_fxaa.frag
         particle.vert
         particle.frag
+        water.vert
+        water.frag
     )
     set(_eng_spv_files "")
     foreach (_sh IN LISTS _eng_shaders)

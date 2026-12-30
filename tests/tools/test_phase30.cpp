@@ -297,4 +297,53 @@ const test::TestRegistrar kPhase30EditorPieClearAndRestoreNoFall{
         test::expect_near(inn_f2->point.y, WowLandmarkLayout::kInnOrigin.y + 3.6f, 0.1f);
     }};
 
+const test::TestRegistrar kPhase30InnNoZFightingAndWaterGrid{
+    "phase30", "phase30_inn_no_zfighting_and_water_grid", [] {
+        auto device = rhi::create_null_device("phase30_water_inn");
+        io::VirtualFileSystem vfs;
+        AssetManager assets{*device, vfs};
+        physics::PhysicsWorld physics;
+        Scene scene;
+        SeamlessWorldManager mgr;
+
+        const auto h = setup_wow_seamless_world(scene, assets, physics, mgr, true);
+
+        // 1. 旅店地基正下方地形必须严格低于一楼地板顶面（消除共面 Z-fighting）
+        const f32 terrain_under_inn = evaluate_terrain_height(
+            mgr.config().terrain, WowLandmarkLayout::kInnOrigin.x, WowLandmarkLayout::kInnOrigin.z);
+        test::expect_true(WowLandmarkLayout::kInnOrigin.y - terrain_under_inn >= 0.15f);
+
+        // 2. 旅店一楼与二楼射线高度精确
+        const auto inn_f1 = physics.raycast(
+            {WowLandmarkLayout::kInnOrigin + math::Vec3{0.0f, 1.8f, 1.0f}, {0.0f, -1.0f, 0.0f}}, 5.0f);
+        test::expect_true(inn_f1.has_value());
+        test::expect_near(inn_f1->point.y, WowLandmarkLayout::kInnOrigin.y, 0.05f);
+
+        const auto inn_f2 = physics.raycast(
+            {WowLandmarkLayout::kInnOrigin + math::Vec3{0.0f, 5.5f, 2.0f}, {0.0f, -1.0f, 0.0f}}, 5.0f);
+        test::expect_true(inn_f2.has_value());
+        test::expect_near(inn_f2->point.y, WowLandmarkLayout::kInnOrigin.y + 3.6f, 0.05f);
+
+        // 3. 海洋网格为水平细分水深网格（非旋转 quad），且近岸顶点水深小于深海顶点
+        const auto* ocean_mr = scene.world().try_get<MeshRendererComponent>(h.ocean);
+        test::expect_true(ocean_mr != nullptr && ocean_mr->mesh_asset == "landmark:seamless_ocean");
+        const auto* ocean_gpu = assets.get_mesh(ocean_mr->mesh);
+        test::expect_true(ocean_gpu != nullptr);
+        test::expect_true(ocean_gpu->bounds.size().y < 0.5f);
+        test::expect_true(ocean_gpu->bounds.size().x >= 200.0f);
+        test::expect_true(ocean_gpu->vertex_count >= 1000u);
+
+        TerrainWorldSpec spec = mgr.config().terrain;
+        const auto ocean_cpu = build_seamless_ocean_mesh(
+            spec, WowLandmarkLayout::kOceanCenter, WowLandmarkLayout::kOceanHalfExtents, spec.sea_level, 32);
+        f32 min_depth_r = 1.0f;
+        f32 max_depth_r = 0.0f;
+        for (const auto& v : ocean_cpu.vertices) {
+            min_depth_r = std::min(min_depth_r, v.color.r);
+            max_depth_r = std::max(max_depth_r, v.color.r);
+        }
+        test::expect_true(min_depth_r < 0.05f);
+        test::expect_true(max_depth_r > 0.70f);
+    }};
+
 } // namespace

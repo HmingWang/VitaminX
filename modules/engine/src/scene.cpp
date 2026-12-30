@@ -114,6 +114,17 @@ MeshHandle resolve_mesh_asset(AssetManager& assets, std::string_view key, math::
         auto data = make_quad(1.0f, 1.0f);
         out_bounds = data.bounds;
         res = assets.get_or_create_mesh("primitive:quad", data);
+    } else if (key == "primitive:water_grid") {
+        auto data = make_water_grid(1.0f, 1.0f, 32, 32, {0.45f, 0.80f, 1.0f, 1.0f});
+        out_bounds = data.bounds;
+        res = assets.get_or_create_mesh("primitive:water_grid", data);
+    } else if (key == "landmark:seamless_ocean") {
+        TerrainWorldSpec spec{};
+        spec.holes = {WowLandmarkLayout::kCaveHole};
+        auto data = build_seamless_ocean_mesh(
+            spec, WowLandmarkLayout::kOceanCenter, WowLandmarkLayout::kOceanHalfExtents, spec.sea_level, 96);
+        out_bounds = data.bounds;
+        res = assets.get_or_create_mesh(std::string{key}, data);
     } else if (key == "landmark:seamless_inn") {
         auto lm = build_seamless_inn_mesh();
         out_bounds = lm.mesh_data.bounds;

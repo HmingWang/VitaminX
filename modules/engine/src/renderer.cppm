@@ -101,6 +101,17 @@ struct SkyboxPushConstants {
 
 static_assert(std::is_trivially_copyable_v<SkyboxPushConstants> && sizeof(SkyboxPushConstants) == 128);
 
+// 水体渲染推送常量布局：64 + 16*4 = 128B
+struct WaterPushConstants {
+    math::Mat4 model{math::Mat4::identity()};
+    math::Vec4 shallow_color{0.08f, 0.58f, 0.68f, 0.72f};
+    math::Vec4 deep_color{0.02f, 0.14f, 0.28f, 0.94f};
+    math::Vec4 wave_params{0.0f, 0.24f, 1.25f, 0.0f};      // x=time_sec, y=wave_amplitude, z=wave_speed, w=surface_y
+    math::Vec4 optical_params{0.85f, 0.03f, 1.15f, 0.0f};  // x=foam_strength, y=fresnel_bias, z=spec_intensity, w=camera_underwater
+};
+
+static_assert(std::is_trivially_copyable_v<WaterPushConstants> && sizeof(WaterPushConstants) == 128);
+
 // 阴影 Pass 推送常量布局：64B
 struct ShadowPushConstants {
     math::Mat4 light_mvp{math::Mat4::identity()};
@@ -194,6 +205,8 @@ struct SceneRendererConfig {
     std::string post_fxaa_fragment_shader_path{};
     std::string particle_vertex_shader_path{};
     std::string particle_fragment_shader_path{};
+    std::string water_vertex_shader_path{};
+    std::string water_fragment_shader_path{};
 };
 
 // 外部相机覆盖（供编辑器自由漫游相机使用）
@@ -266,6 +279,9 @@ public:
     }
     u64 viewport_texture_id() const noexcept { return kViewportTextureId; }
     math::Vec2u viewport_target_size() const noexcept { return offscreen_size_; }
+
+    void advance_time(f32 dt) noexcept { elapsed_time_sec_ += std::max(dt, 0.0f); }
+    f32 elapsed_time() const noexcept { return elapsed_time_sec_; }
 
     DebugDraw& debug_draw() noexcept { return debug_draw_; }
     const DebugDraw& debug_draw() const noexcept { return debug_draw_; }
@@ -405,7 +421,10 @@ private:
     rhi::PipelineHandle transparent_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle hdr_mesh_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle hdr_transparent_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle water_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle hdr_water_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle skinned_pipeline_{rhi::PipelineHandle::invalid()};
+    f32 elapsed_time_sec_{0.0f};
     rhi::PipelineHandle skybox_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle bright_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle blur_pipeline_{rhi::PipelineHandle::invalid()};

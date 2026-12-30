@@ -843,6 +843,9 @@ Status Application::step_frame() {
             audio_ ? audio_->stats().active_voices : 0);
     }
 
+    // 推进水面等持续环境着色器时间（编辑态与运行态均保持海浪自然流动）
+    renderer_.advance_time(static_cast<f32>(std::clamp(dt, 0.0, 0.1)));
+
     // 在 begin_frame() 之前同步 ImGui 1.93 动态纹理并提交本帧绘制列表
     if (config_.enable_ui && ui_) {
         const auto tex_ops = ui_->take_texture_ops();

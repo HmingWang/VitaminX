@@ -87,6 +87,52 @@ MeshData make_quad(f32 width, f32 height, math::Color color) {
     return mesh;
 }
 
+MeshData make_water_grid(f32 width, f32 depth, u32 seg_x, u32 seg_z, math::Color color) {
+    const u32 sx = std::max<u32>(1u, seg_x);
+    const u32 sz = std::max<u32>(1u, seg_z);
+    const f32 hw = width * 0.5f;
+    const f32 hd = depth * 0.5f;
+    const u32 stride = sx + 1u;
+
+    MeshData mesh{};
+    mesh.vertices.reserve(static_cast<usize>(stride) * static_cast<usize>(sz + 1u));
+    mesh.indices.reserve(static_cast<usize>(sx) * static_cast<usize>(sz) * 6u);
+
+    for (u32 gz = 0; gz <= sz; ++gz) {
+        const f32 v = static_cast<f32>(gz) / static_cast<f32>(sz);
+        const f32 z = -hd + v * depth;
+        for (u32 gx = 0; gx <= sx; ++gx) {
+            const f32 u = static_cast<f32>(gx) / static_cast<f32>(sx);
+            const f32 x = -hw + u * width;
+            mesh.vertices.push_back(Vertex3D{
+                .position = {x, 0.0f, z},
+                .normal = math::Vec3::up(),
+                .color = color,
+                .uv = {u, v},
+            });
+        }
+    }
+
+    for (u32 gz = 0; gz < sz; ++gz) {
+        for (u32 gx = 0; gx < sx; ++gx) {
+            const u32 i00 = gz * stride + gx;
+            const u32 i10 = i00 + 1u;
+            const u32 i01 = i00 + stride;
+            const u32 i11 = i01 + 1u;
+            // CCW 正面法线朝 +Y
+            mesh.indices.push_back(i00);
+            mesh.indices.push_back(i01);
+            mesh.indices.push_back(i10);
+            mesh.indices.push_back(i10);
+            mesh.indices.push_back(i01);
+            mesh.indices.push_back(i11);
+        }
+    }
+
+    mesh.recompute_bounds();
+    return mesh;
+}
+
 MeshData make_cube(f32 size, math::Color color) {
     const f32 h = size * 0.5f;
     MeshData mesh{};

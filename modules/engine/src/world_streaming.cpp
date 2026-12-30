@@ -148,6 +148,30 @@ void append_box_center(MeshData& md, math::Vec3 center, math::Vec3 half_ext, mat
     append_box(md, center - half_ext, center + half_ext, color);
 }
 
+// 由 4 个顶面顶点与厚度生成封闭 6 面实体斜板，避免双面重合四边形产生的 Z-fighting
+void append_sloped_slab(
+    MeshData& md,
+    math::Vec3 p0,
+    math::Vec3 p1,
+    math::Vec3 p2,
+    math::Vec3 p3,
+    f32 thickness,
+    math::Color color) {
+    const math::Vec3 n_top = math::normalize_safe(math::cross(p1 - p0, p2 - p0), math::Vec3::up());
+    const math::Vec3 off = -n_top * thickness;
+    const math::Vec3 b0 = p0 + off;
+    const math::Vec3 b1 = p1 + off;
+    const math::Vec3 b2 = p2 + off;
+    const math::Vec3 b3 = p3 + off;
+    // 顶面、底面与 4 个封边侧面均为单面朝外 CCW
+    append_quad(md, p0, p1, p2, p3, color, false);
+    append_quad(md, b0, b3, b2, b1, color, false);
+    append_quad(md, b0, b1, p1, p0, color, false);
+    append_quad(md, b1, b2, p2, p1, color, false);
+    append_quad(md, b2, b3, p3, p2, color, false);
+    append_quad(md, b3, b0, p0, p3, color, false);
+}
+
 math::Color biome_vertex_color(f32 height, f32 sea_level, f32 normal_y) noexcept {
     const f32 rel = height - sea_level;
     const math::Color deep_sand{0.16f, 0.22f, 0.26f, 1.0f};
@@ -221,11 +245,18 @@ f32 evaluate_terrain_height(const TerrainWorldSpec& spec, f32 world_x, f32 world
     const f32 spawn_flat = 1.0f - smoothstep_range(9.0f, 22.0f, spawn_dist);
     h = math::lerp(h, 3.5f, spawn_flat);
 
-    // 4. 双层石炉旅店地基整平区（严格锚定 y = 3.5f）
+    // 4. 双层石炉旅店地基整平区（外围广场 y = 3.36f，地基正下方下沉至 y = 3.28f，与一楼地板顶面 y = 3.50f 拉开 22cm 消除共面闪烁）
     const f32 inn_dx = std::max(0.0f, std::abs(world_x - WowLandmarkLayout::kInnOrigin.x) - 8.5f);
     const f32 inn_dz = std::max(0.0f, std::abs(world_z - WowLandmarkLayout::kInnOrigin.z) - 8.0f);
     const f32 inn_flat = 1.0f - smoothstep_range(0.0f, 7.5f, std::hypot(inn_dx, inn_dz));
-    h = math::lerp(h, WowLandmarkLayout::kInnOrigin.y, inn_flat);
+    const f32 inn_inner_dx = std::max(0.0f, std::abs(world_x - WowLandmarkLayout::kInnOrigin.x) - 6.6f);
+    const f32 inn_inner_dz = std::max(0.0f, std::abs(world_z - WowLandmarkLayout::kInnOrigin.z) - 5.6f);
+    const f32 inn_basin = 1.0f - smoothstep_range(0.0f, 1.4f, std::hypot(inn_inner_dx, inn_inner_dz));
+    const f32 inn_target_y = math::lerp(
+        WowLandmarkLayout::kInnOrigin.y - 0.14f,
+        WowLandmarkLayout::kInnOrigin.y - 0.22f,
+        inn_basin);
+    h = math::lerp(h, inn_target_y, inn_flat);
 
     // 5. 地下水晶矿洞入口四周整平区（严格锚定 y = 4.0f）
     const f32 cave_dx = std::max(0.0f, std::abs(world_x - 21.0f) - 7.5f);
@@ -351,55 +382,74 @@ TerrainTileMeshResult build_terrain_tile_cpu(
 }
 
 StaticLandmarkMesh build_seamless_inn_mesh() {
-    // 双层石炉旅店（局部原点在地板中心 y = 0，大门朝 +Z）
+    // 双层石炉旅店（局部原点在地板中心 y = 0，大门朝 +Z；所有墙体/楼板/门框/屋顶严格错开零共面）
     StaticLandmarkMesh out{};
     const math::Color stone{0.46f, 0.44f, 0.40f, 1.0f};
     const math::Color wood{0.44f, 0.28f, 0.16f, 1.0f};
     const math::Color plaster{0.78f, 0.72f, 0.60f, 1.0f};
     const math::Color roof{0.52f, 0.18f, 0.14f, 1.0f};
 
-    // 一楼石板地板（略下沉嵌入地基防悬空）
-    append_box(out.mesh_data, {-6.2f, -0.4f, -5.2f}, {6.2f, 0.0f, 5.2f}, stone);
-    // 门廊迎宾台阶（高 0.18m < step_height）
-    append_box(out.mesh_data, {-2.4f, -0.25f, 5.2f}, {2.4f, 0.12f, 6.4f}, stone);
+    // 一楼石板地板（略下沉嵌入地基防悬空，顶面严格 y = 0.0f）
+    append_box(out.mesh_data, {-6.2f, -0.48f, -5.2f}, {6.2f, 0.0f, 5.2f}, stone);
+    // 门廊迎宾台阶（两级矮台阶，完全不与地板南面 z = 5.2 共面）
+    append_box(out.mesh_data, {-2.35f, -0.36f, 5.205f}, {2.35f, -0.05f, 6.20f}, stone);
+    append_box(out.mesh_data, {-2.55f, -0.36f, 6.205f}, {2.55f, -0.14f, 7.05f}, stone);
 
-    // 一楼四周实墙（+Z 侧留出宽 3.6m、高 3.4m 敞开大门）
-    append_box(out.mesh_data, {-6.2f, 0.0f, -5.2f}, {6.2f, 3.6f, -4.8f}, plaster); // 北墙
-    append_box(out.mesh_data, {-6.2f, 0.0f, -5.2f}, {-5.8f, 3.6f, 5.2f}, plaster); // 西墙
-    append_box(out.mesh_data, { 5.8f, 0.0f, -5.2f}, { 6.2f, 3.6f, 5.2f}, plaster); // 东墙
-    append_box(out.mesh_data, {-6.2f, 0.0f,  4.8f}, {-1.8f, 3.6f, 5.2f}, plaster); // 南墙左
-    append_box(out.mesh_data, { 1.8f, 0.0f,  4.8f}, { 6.2f, 3.6f, 5.2f}, plaster); // 南墙右
-    append_box(out.mesh_data, {-1.8f, 3.4f,  4.8f}, { 1.8f, 3.6f, 5.2f}, wood);    // 门楣
+    // 一楼外墙（净高 y ∈ [0.004, 3.394]，四角严格错开、与地板/二楼楼板零共面）
+    append_box(out.mesh_data, {-6.2f, 0.004f, -5.2f}, {6.2f, 3.394f, -4.8f}, plaster);   // 北墙
+    append_box(out.mesh_data, {-6.2f, 0.004f, -4.796f}, {-5.8f, 3.394f, 4.796f}, plaster); // 西墙
+    append_box(out.mesh_data, { 5.8f, 0.004f, -4.796f}, { 6.2f, 3.394f, 4.796f}, plaster); // 东墙
+    append_box(out.mesh_data, {-6.2f, 0.004f,  4.8f}, {-1.8f, 3.394f, 5.2f}, plaster);    // 南墙左
+    append_box(out.mesh_data, { 1.8f, 0.004f,  4.8f}, { 6.2f, 3.394f, 5.2f}, plaster);    // 南墙右
+
+    // 独立突出木质门框与门楣（前后各突出墙面 5-6cm 避免共面，净高 3.18m、净宽 3.24m）
+    append_box(out.mesh_data, {-1.80f, 0.004f, 4.74f}, {-1.62f, 3.18f, 5.26f}, wood);   // 左门柱
+    append_box(out.mesh_data, { 1.62f, 0.004f, 4.74f}, { 1.80f, 3.18f, 5.26f}, wood);   // 右门柱
+    append_box(out.mesh_data, {-1.82f, 3.184f, 4.73f}, { 1.82f, 3.392f, 5.27f}, wood);  // 门楣
 
     // 室内木柱装饰
-    append_box(out.mesh_data, {-3.4f, 0.0f, 1.4f}, {-2.9f, 3.6f, 1.9f}, wood);
-    append_box(out.mesh_data, { 2.9f, 0.0f, 1.4f}, { 3.4f, 3.6f, 1.9f}, wood);
+    append_box(out.mesh_data, {-3.4f, 0.004f, 1.4f}, {-2.9f, 3.394f, 1.9f}, wood);
+    append_box(out.mesh_data, { 2.9f, 0.004f, 1.4f}, { 3.4f, 3.394f, 1.9f}, wood);
 
-    // 可平滑走上的室内宽楼梯（沿北侧上升：12 级，每级高 0.30m <= step_height 0.42m，进深 0.50m，宽 2.4m）
+    // 室内宽楼梯（沿北侧上升：12 级，每级高 0.30m <= step_height 0.42m，侧面与墙/楼板错开零共面）
     for (i32 s = 0; s < 12; ++s) {
-        const f32 x0 = -3.8f + static_cast<f32>(s) * 0.50f;
-        const f32 x1 = x0 + 0.50f;
+        const f32 x0 = -3.80f + static_cast<f32>(s) * 0.50f;
+        const f32 x1 = x0 + 0.494f;
         const f32 y_top = static_cast<f32>(s + 1) * 0.30f;
-        append_box(out.mesh_data, {x0, 0.0f, -4.6f}, {x1, y_top, -2.2f}, wood);
+        append_box(out.mesh_data, {x0, 0.004f, -4.74f}, {x1, y_top, -2.24f}, wood);
     }
 
-    // 二楼楼板（y = 3.6f，右侧/北侧留出楼梯井开口 x in [-3.8, 2.2], z in [-4.8, -2.2]）
-    append_box(out.mesh_data, {-6.2f, 3.4f, -2.2f}, {6.2f, 3.6f, 5.2f}, wood);     // 南侧大平台
-    append_box(out.mesh_data, {-6.2f, 3.4f, -5.2f}, {-3.8f, 3.6f, -2.2f}, wood);   // 西北平台
-    append_box(out.mesh_data, { 2.2f, 3.4f, -5.2f}, { 6.2f, 3.6f, -2.2f}, wood);   // 东北落地平台（接第 12 级楼梯顶 x=2.2, y=3.6）
+    // 二楼楼板（整层位于 y ∈ [3.40, 3.60]，外沿 6cm 木挑檐与上下灰泥墙错开，顶面严格 y = 3.60f）
+    append_box(out.mesh_data, {-6.26f, 3.40f, -2.20f}, {6.26f, 3.60f, 5.26f}, wood);      // 南侧大平台
+    append_box(out.mesh_data, {-6.26f, 3.40f, -5.26f}, {-3.804f, 3.60f, -2.204f}, wood);  // 西北平台
+    append_box(out.mesh_data, { 2.204f, 3.40f, -5.26f}, {6.26f, 3.60f, -2.204f}, wood);   // 东北落地平台
+    append_box(out.mesh_data, {-3.80f, 3.40f, -5.26f}, {2.20f, 3.60f, -4.78f}, wood);     // 北侧墙托梁
 
-    // 二楼墙体与南向观景阳台护栏
-    append_box(out.mesh_data, {-6.2f, 3.6f, -5.2f}, {6.2f, 7.0f, -4.8f}, plaster);
-    append_box(out.mesh_data, {-6.2f, 3.6f, -5.2f}, {-5.8f, 7.0f, 5.2f}, plaster);
-    append_box(out.mesh_data, { 5.8f, 3.6f, -5.2f}, { 6.2f, 7.0f, 5.2f}, plaster);
+    // 二楼外墙与南向观景阳台护栏（净高 y ∈ [3.604, 6.96]，四角严格错开零共面）
+    append_box(out.mesh_data, {-6.2f, 3.604f, -5.2f}, {6.2f, 6.96f, -4.8f}, plaster);
+    append_box(out.mesh_data, {-6.2f, 3.604f, -4.796f}, {-5.8f, 6.96f, 4.796f}, plaster);
+    append_box(out.mesh_data, { 5.8f, 3.604f, -4.796f}, { 6.2f, 6.96f, 4.796f}, plaster);
     // 二楼开放式观景前窗矮墙
-    append_box(out.mesh_data, {-6.2f, 3.6f,  4.8f}, {6.2f, 4.55f, 5.2f}, wood);
-    // 室外楼梯井防坠护栏（南侧沿 z=-2.15）
-    append_box(out.mesh_data, {-3.8f, 3.6f, -2.2f}, {2.2f, 4.45f, -2.0f}, wood);
+    append_box(out.mesh_data, {-6.2f, 3.604f,  4.8f}, {6.2f, 4.55f, 5.2f}, wood);
+    // 楼梯井防坠护栏（南侧沿 z=-2.18）
+    append_box(out.mesh_data, {-3.80f, 3.604f, -2.18f}, {2.20f, 4.45f, -1.98f}, wood);
 
-    // 双坡屋顶（飞到屋顶可安全降落站立）
-    append_quad(out.mesh_data, {-6.8f, 6.8f, 5.8f}, {6.8f, 6.8f, 5.8f}, {6.8f, 9.6f, 0.0f}, {-6.8f, 9.6f, 0.0f}, roof, true);
-    append_quad(out.mesh_data, {-6.8f, 9.6f, 0.0f}, {6.8f, 9.6f, 0.0f}, {6.8f, 6.8f, -5.8f}, {-6.8f, 6.8f, -5.8f}, roof, true);
+    // 双坡实体屋顶（厚度 0.28m 封闭斜板，在屋脊处错开 1cm 并覆盖横木脊梁，零双面纸片 Z-fighting）
+    append_sloped_slab(
+        out.mesh_data,
+        {-6.85f, 7.04f, 5.85f},
+        { 6.85f, 7.04f, 5.85f},
+        { 6.85f, 9.75f, 0.02f},
+        {-6.85f, 9.75f, 0.02f},
+        0.28f, roof);
+    append_sloped_slab(
+        out.mesh_data,
+        {-6.85f, 9.75f, -0.02f},
+        { 6.85f, 9.75f, -0.02f},
+        { 6.85f, 7.04f, -5.85f},
+        {-6.85f, 7.04f, -5.85f},
+        0.28f, roof);
+    append_box(out.mesh_data, {-6.92f, 9.48f, -0.22f}, {6.92f, 9.88f, 0.22f}, wood); // 屋脊横梁
 
     out.mesh_data.recompute_bounds();
     out.bvh = build_bvh_from_mesh_data(out.mesh_data);
@@ -408,16 +458,16 @@ StaticLandmarkMesh build_seamless_inn_mesh() {
 
 StaticLandmarkMesh build_seamless_cave_mesh() {
     // 局部原点在洞口底部中央 (0, 0, 0)，对齐世界坐标 (21, 4.0, -16)
-    // 沿 -Z 倾斜下降进入地下水晶溶洞大厅（坡度约 26.5°）
+    // 沿 -Z 倾斜下降进入地下水晶溶洞大厅（坡度约 26.5°，全封闭实体岩板零共面闪烁）
     StaticLandmarkMesh out{};
     const math::Color rock_dark{0.24f, 0.23f, 0.26f, 1.0f};
     const math::Color rock_mid{0.34f, 0.32f, 0.36f, 1.0f};
     const math::Color crystal{0.22f, 0.78f, 1.00f, 1.0f};
 
-    // 洞口岩石拱门框（覆盖地表挖洞接缝）
-    append_box(out.mesh_data, {-4.6f, -0.5f, -0.8f}, {-3.2f, 4.2f, 0.8f}, rock_mid);
-    append_box(out.mesh_data, { 3.2f, -0.5f, -0.8f}, { 4.6f, 4.2f, 0.8f}, rock_mid);
-    append_box(out.mesh_data, {-4.6f,  3.6f, -1.2f}, { 4.6f, 5.2f, 1.0f}, rock_mid);
+    // 洞口岩石拱门框（左右石柱顶部止于 3.595f，顶梁自 3.60f 开始，避免重叠共面）
+    append_box(out.mesh_data, {-4.6f, -0.5f, -0.8f}, {-3.2f, 3.595f, 0.8f}, rock_mid);
+    append_box(out.mesh_data, { 3.2f, -0.5f, -0.8f}, { 4.6f, 3.595f, 0.8f}, rock_mid);
+    append_box(out.mesh_data, {-4.62f, 3.60f, -1.2f}, { 4.62f, 5.20f, 1.0f}, rock_mid);
 
     // 宽敞下行坡道隧道（z: 0 -> -26, y: 0 -> -13, 宽 7.0m, 净高 4.8m）
     const f32 half_w = 3.5f;
@@ -425,11 +475,23 @@ StaticLandmarkMesh build_seamless_cave_mesh() {
     const f32 drop = 13.0f;
     const f32 ceil_h = 4.8f;
 
-    // 坡道底板、顶棚、左右岩壁（双面碰撞防止从外部或内部穿墙）
-    append_quad(out.mesh_data, {-half_w, 0.0f, 0.0f}, {half_w, 0.0f, 0.0f}, {half_w, -drop, -len}, {-half_w, -drop, -len}, rock_dark, true);
-    append_quad(out.mesh_data, {-half_w, ceil_h, 0.0f}, {-half_w, ceil_h - drop, -len}, {half_w, ceil_h - drop, -len}, {half_w, ceil_h, 0.0f}, rock_mid, true);
-    append_quad(out.mesh_data, {-half_w, 0.0f, 0.0f}, {-half_w, -drop, -len}, {-half_w, ceil_h - drop, -len}, {-half_w, ceil_h, 0.0f}, rock_mid, true);
-    append_quad(out.mesh_data, {half_w, 0.0f, 0.0f}, {half_w, ceil_h, 0.0f}, {half_w, ceil_h - drop, -len}, {half_w, -drop, -len}, rock_mid, true);
+    // 坡道底板、顶棚、左右岩壁（使用 0.45m 厚度实体斜板替代双面重合四边形）
+    append_sloped_slab(
+        out.mesh_data,
+        {-half_w, 0.0f, 0.0f}, {half_w, 0.0f, 0.0f}, {half_w, -drop, -len}, {-half_w, -drop, -len},
+        0.45f, rock_dark);
+    append_sloped_slab(
+        out.mesh_data,
+        {-half_w, ceil_h, 0.0f}, {-half_w, ceil_h - drop, -len}, {half_w, ceil_h - drop, -len}, {half_w, ceil_h, 0.0f},
+        0.45f, rock_mid);
+    append_sloped_slab(
+        out.mesh_data,
+        {-half_w, 0.0f, 0.0f}, {-half_w, -drop, -len}, {-half_w, ceil_h - drop, -len}, {-half_w, ceil_h, 0.0f},
+        0.45f, rock_mid);
+    append_sloped_slab(
+        out.mesh_data,
+        {half_w, 0.0f, 0.0f}, {half_w, ceil_h, 0.0f}, {half_w, ceil_h - drop, -len}, {half_w, -drop, -len},
+        0.45f, rock_mid);
 
     // 地下溶洞大厅（z: -26 -> -48, x: -11 -> +11, 地面 y = -13.0f, 穹顶 y = -4.0f）
     const f32 hall_y = -drop;
@@ -438,20 +500,20 @@ StaticLandmarkMesh build_seamless_cave_mesh() {
     const f32 hall_z1 = -len - 22.0f;
     const f32 hx = 11.0f;
 
-    append_box(out.mesh_data, {-hx, hall_y - 0.6f, hall_z1}, {hx, hall_y, hall_z0}, rock_dark);     // 地面
-    append_box(out.mesh_data, {-hx, hall_ceil, hall_z1}, {hx, hall_ceil + 0.8f, hall_z0}, rock_mid); // 顶棚
-    append_box(out.mesh_data, {-hx - 0.8f, hall_y, hall_z1}, {-hx, hall_ceil, hall_z0}, rock_mid);   // 西壁
-    append_box(out.mesh_data, {hx, hall_y, hall_z1}, {hx + 0.8f, hall_ceil, hall_z0}, rock_mid);     // 东壁
-    append_box(out.mesh_data, {-hx, hall_y, hall_z1 - 0.8f}, {hx, hall_ceil, hall_z1}, rock_mid);    // 北壁
+    append_box(out.mesh_data, {-hx, hall_y - 0.6f, hall_z1}, {hx, hall_y, hall_z0}, rock_dark);           // 地面
+    append_box(out.mesh_data, {-hx, hall_ceil, hall_z1}, {hx, hall_ceil + 0.8f, hall_z0}, rock_mid);       // 顶棚
+    append_box(out.mesh_data, {-hx - 0.8f, hall_y + 0.004f, hall_z1 + 0.004f}, {-hx, hall_ceil - 0.004f, hall_z0 - 0.004f}, rock_mid); // 西壁
+    append_box(out.mesh_data, {hx, hall_y + 0.004f, hall_z1 + 0.004f}, {hx + 0.8f, hall_ceil - 0.004f, hall_z0 - 0.004f}, rock_mid);   // 东壁
+    append_box(out.mesh_data, {-hx, hall_y + 0.004f, hall_z1 - 0.8f}, {hx, hall_ceil - 0.004f, hall_z1}, rock_mid);                    // 北壁
     // 南壁（预留中间隧道开口 [-half_w, half_w]）
-    append_box(out.mesh_data, {-hx, hall_y, hall_z0 - 0.6f}, {-half_w, hall_ceil, hall_z0 + 0.2f}, rock_mid);
-    append_box(out.mesh_data, {half_w, hall_y, hall_z0 - 0.6f}, {hx, hall_ceil, hall_z0 + 0.2f}, rock_mid);
-    append_box(out.mesh_data, {-half_w, hall_y + ceil_h, hall_z0 - 0.6f}, {half_w, hall_ceil, hall_z0 + 0.2f}, rock_mid);
+    append_box(out.mesh_data, {-hx, hall_y + 0.004f, hall_z0 - 0.6f}, {-half_w, hall_ceil - 0.004f, hall_z0 + 0.2f}, rock_mid);
+    append_box(out.mesh_data, {half_w, hall_y + 0.004f, hall_z0 - 0.6f}, {hx, hall_ceil - 0.004f, hall_z0 + 0.2f}, rock_mid);
+    append_box(out.mesh_data, {-half_w + 0.004f, hall_y + ceil_h, hall_z0 - 0.6f}, {half_w - 0.004f, hall_ceil - 0.004f, hall_z0 + 0.2f}, rock_mid);
 
     // 溶洞内部发光水晶簇
-    append_box_center(out.mesh_data, {-6.5f, hall_y + 1.8f, hall_z0 - 11.0f}, {0.6f, 1.8f, 0.6f}, crystal);
-    append_box_center(out.mesh_data, { 6.5f, hall_y + 2.2f, hall_z0 - 12.0f}, {0.7f, 2.2f, 0.7f}, crystal);
-    append_box_center(out.mesh_data, { 0.0f, hall_y + 2.4f, hall_z1 + 3.5f},  {0.9f, 2.4f, 0.9f}, crystal);
+    append_box_center(out.mesh_data, {-6.5f, hall_y + 1.804f, hall_z0 - 11.0f}, {0.6f, 1.8f, 0.6f}, crystal);
+    append_box_center(out.mesh_data, { 6.5f, hall_y + 2.204f, hall_z0 - 12.0f}, {0.7f, 2.2f, 0.7f}, crystal);
+    append_box_center(out.mesh_data, { 0.0f, hall_y + 2.404f, hall_z1 + 3.5f},  {0.9f, 2.4f, 0.9f}, crystal);
 
     out.mesh_data.recompute_bounds();
     out.bvh = build_bvh_from_mesh_data(out.mesh_data);
@@ -502,6 +564,33 @@ StaticLandmarkMesh build_floating_island_mesh() {
     out.mesh_data.recompute_bounds();
     out.bvh = build_bvh_from_mesh_data(out.mesh_data);
     return out;
+}
+
+MeshData build_seamless_ocean_mesh(
+    const TerrainWorldSpec& spec,
+    math::Vec3 center_xz,
+    math::Vec2 half_extents,
+    f32 surface_y,
+    u32 resolution) {
+    const u32 res = std::max<u32>(8u, resolution);
+    const f32 width = half_extents.x * 2.0f;
+    const f32 depth_z = half_extents.y * 2.0f;
+    MeshData mesh = make_water_grid(width, depth_z, res, res, {1.0f, 1.0f, 1.0f, 1.0f});
+    for (auto& v : mesh.vertices) {
+        const f32 wx = center_xz.x + v.position.x;
+        const f32 wz = center_xz.z + v.position.z;
+        const f32 terrain_h = evaluate_terrain_height(spec, wx, wz);
+        const f32 depth = std::max(0.0f, surface_y - terrain_h);
+        v.color = {
+            math::saturate(depth / 12.0f),                 // r: 归一化深浅水过渡因子
+            math::saturate(depth / 2.6f),                  // g: 近岸拍岸浪花带掩码
+            (terrain_h < surface_y + 0.35f) ? 1.0f : 0.0f, // b: 干岸外边缘标记
+            1.0f,
+        };
+        v.uv = {wx * 0.02f, wz * 0.02f};
+    }
+    mesh.recompute_bounds();
+    return mesh;
 }
 
 void SeamlessWorldManager::configure(const SeamlessWorldConfig& cfg) {
@@ -966,32 +1055,33 @@ SeamlessWowWorldHandles setup_wow_seamless_world(
             .screen_tint = {0.02f, 0.06f, 0.12f, 0.12f},
         });
 
-    // 3. 无尽之海（双面半透明水面 + WaterVolumeComponent）与海底遗迹
-    out.ocean = scene.spawn("无尽之海 (Ocean)").with_position(WowLandmarkLayout::kOceanCenter).entity();
-    if (auto water_q = assets.get_or_create_mesh("primitive:quad", make_quad(1.0f, 1.0f))) {
-        auto* tf = scene.world().try_get<TransformComponent>(out.ocean);
-        if (tf) {
-            tf->set_position({WowLandmarkLayout::kOceanCenter.x, 0.0f, WowLandmarkLayout::kOceanCenter.z});
-            tf->set_rotation(math::Quat::from_axis_angle(math::Vec3::right(), -math::kHalfPi));
-            tf->set_scale({240.0f, 240.0f, 1.0f});
-        }
+    // 3. 无尽之海（水平细分水深网格 + 动态 Gerstner 波浪着色器 + WaterVolumeComponent）与海底遗迹
+    const math::Vec2 ocean_half = WowLandmarkLayout::kOceanHalfExtents;
+    const math::Vec3 ocean_pos{WowLandmarkLayout::kOceanCenter.x, cfg.terrain.sea_level, WowLandmarkLayout::kOceanCenter.z};
+    out.ocean = scene.spawn("无尽之海 (Ocean)").with_position(ocean_pos).entity();
+    MeshData ocean_data = build_seamless_ocean_mesh(
+        cfg.terrain, WowLandmarkLayout::kOceanCenter, ocean_half, cfg.terrain.sea_level, 96);
+    if (auto water_m = assets.get_or_create_mesh("landmark:seamless_ocean", ocean_data)) {
         scene.world().emplace<MeshRendererComponent>(out.ocean, MeshRendererComponent{
-            .mesh = *water_q,
-            .mesh_asset = "primitive:quad",
-            .tint = {0.08f, 0.50f, 0.72f, 0.58f},
+            .mesh = *water_m,
+            .mesh_asset = "landmark:seamless_ocean",
+            .tint = math::Color::white(),
             .visible = true,
-            .material = {{0.08f, 0.50f, 0.72f, 0.58f}, 0.12f, 0.12f, 1.0f, 0.0f},
+            .material = {{0.08f, 0.58f, 0.68f, 0.72f}, 0.08f, 0.08f, 1.0f, 0.0f},
         });
-        scene.world().emplace<BoundsComponent>(out.ocean, BoundsComponent{
-            math::Aabb::from_center_extents(math::Vec3::zero(), {0.6f, 0.6f, 0.1f}),
-        });
+        scene.world().emplace<BoundsComponent>(out.ocean, BoundsComponent{ocean_data.bounds});
     }
     scene.world().emplace<WaterVolumeComponent>(out.ocean, WaterVolumeComponent{
         .enabled = true,
         .is_ocean = true,
-        .half_extents = {120.0f, 14.0f, 120.0f},
-        .surface_y = 0.0f,
+        .half_extents = {ocean_half.x, 14.0f, ocean_half.y},
+        .surface_y = cfg.terrain.sea_level,
         .floor_y = -20.0f,
+        .buoyancy = 1.0f,
+        .wave_amplitude = 0.24f,
+        .wave_speed = 1.25f,
+        .shallow_color = {0.08f, 0.58f, 0.68f, 0.72f},
+        .deep_color = {0.02f, 0.14f, 0.28f, 0.94f},
         .zone_name = "无尽之海",
     });
 

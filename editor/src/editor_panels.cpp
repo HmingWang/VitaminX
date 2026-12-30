@@ -128,7 +128,18 @@ void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
         }
         if (ui_ctx.menu_item("新建水体体积 (WaterVolume)")) {
             const auto before = scene().to_json();
-            selected_ = scene().spawn("水体体积 (Water)").with_position({0.0f, 0.0f, 0.0f}).entity();
+            selected_ = scene().spawn("水体体积 (Water)").with_position({0.0f, 0.0f, 0.0f}).with_scale({160.0f, 1.0f, 160.0f}).entity();
+            auto wdata = vx::engine::make_water_grid(1.0f, 1.0f, 32, 32, {0.45f, 0.80f, 1.0f, 1.0f});
+            if (auto wm = assets().get_or_create_mesh("primitive:water_grid", wdata)) {
+                scene().world().emplace<vx::engine::MeshRendererComponent>(selected_, vx::engine::MeshRendererComponent{
+                    .mesh = *wm,
+                    .mesh_asset = "primitive:water_grid",
+                    .tint = vx::math::Color::white(),
+                    .visible = true,
+                    .material = {{0.08f, 0.58f, 0.68f, 0.72f}, 0.08f, 0.08f, 1.0f, 0.0f},
+                });
+                scene().world().emplace<vx::engine::BoundsComponent>(selected_, vx::engine::BoundsComponent{wdata.bounds});
+            }
             scene().world().emplace<vx::engine::WaterVolumeComponent>(selected_, vx::engine::WaterVolumeComponent{});
             push_scene_undo("新建水体体积", before);
         }

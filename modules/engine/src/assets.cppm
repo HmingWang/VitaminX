@@ -48,6 +48,13 @@ struct MeshData {
 
 // 程序化基础几何体工厂函数（自动生成标准 [0, 1] UV 坐标）
 MeshData make_quad(f32 width = 1.0f, f32 height = 1.0f, math::Color color = math::Color::white());
+// 位于 XZ 平面（y=0，法线 +Y，CCW）的细分水平水面网格
+MeshData make_water_grid(
+    f32 width = 1.0f,
+    f32 depth = 1.0f,
+    u32 seg_x = 32,
+    u32 seg_z = 32,
+    math::Color color = math::Color::white());
 MeshData make_cube(f32 size = 1.0f, math::Color color = math::Color::white());
 MeshData make_pyramid(f32 base_size = 1.0f, f32 height = 1.0f, math::Color color = math::Color::white());
 MeshData make_uv_sphere(
