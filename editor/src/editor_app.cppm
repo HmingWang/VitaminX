@@ -68,6 +68,9 @@ struct EditorOptions {
     std::filesystem::path blender{"blender"};
     std::filesystem::path project{};
     std::string source{};
+    std::string character{};
+    bool save_project_scene{false};
+    bool package_scene{false};
     bool headless{false};
     bool disable_hdr{false};
     bool battle_workspace{false};

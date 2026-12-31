@@ -30,7 +30,7 @@ if not slots and any(f.name.endswith("_BodyA_Cout.dds") for f in files):
             slots["Submesh_"+str(index)] = {"color":albedo.name, "normal":normal if (textures/normal).exists() else "",
                                              "roughness":0.62, "metallic":0.0}
 if not profile.exists():
-    profile.write_text(json.dumps({"materials":slots,"size":limit}, indent=2), encoding="utf-8")
+    profile.write_text(json.dumps({"materials":slots,"size":limit,"lod_ratio":1.0}, indent=2), encoding="utf-8")
 
 images = {}
 def image_node(nt, name, normal):
@@ -57,7 +57,8 @@ for obj in meshes:
     if obj.name in slots or not obj.data.materials:
         spec = slots.get(obj.name, {})
         mat = bpy.data.materials.new(obj.name)
-        mat.use_nodes = True
+        if bpy.app.version < (5, 0, 0):
+            mat.use_nodes = True
         nt = mat.node_tree
         bsdf = nt.nodes.get("Principled BSDF")
         bsdf.inputs["Roughness"].default_value = spec.get("roughness",0.65)
@@ -70,6 +71,16 @@ for obj in meshes:
             nt.links.new(normal.outputs["Normal"],bsdf.inputs["Normal"])
         obj.data.materials.clear()
         obj.data.materials.append(mat)
+    # 导入时选定目标细节级别，在副本上按比例减面并保留蒙皮顶点组。
+    ratio = float(config.get("lod_ratio",1.0))
+    if not 0.05 <= ratio <= 1.0:
+        raise ValueError("lod_ratio 应位于 0.05 到 1.0 之间")
+    if ratio < 1 and len(obj.data.polygons)>1000:
+        bpy.context.view_layer.objects.active = obj
+        modifier = obj.modifiers.new("细节级别","DECIMATE")
+        modifier.ratio = ratio
+        bpy.ops.object.modifier_move_to_index(modifier=modifier.name,index=0)
+        bpy.ops.object.modifier_apply(modifier=modifier.name)
     world = obj.matrix_world
     points.extend(world @ v.co for v in obj.data.vertices)
 # 按模型正面轮廓生成轻量资产缩略图。

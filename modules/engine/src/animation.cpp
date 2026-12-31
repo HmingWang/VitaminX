@@ -86,7 +86,7 @@ void finalize_palette(
         out_global_poses->fill(math::Mat4::identity());
     }
     const usize joint_count = std::min(locals.size(), kMaxSkinJoints);
-    std::array<math::Mat4, kMaxSkinJoints> globals{};
+    std::vector<math::Mat4> globals(joint_count);
     std::array<u8, kMaxSkinJoints> state{}; // 0=未计算, 1=计算中(防环), 2=已完成
 
     auto eval_global = [&](auto&& self, usize idx) -> const math::Mat4& {
@@ -440,6 +440,41 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             clip, anim.time_sec,
             anim.bone_palette,
             &anim.global_bone_poses);
+    }
+
+    // 只对美术标记为物理的末梢骨骼施加惯性，限制偏移，防止大步长拉长蒙皮。
+    const auto& joints = anim.asset->skeleton.joints;
+    const auto location = [&](usize i) {
+        const auto& p = anim.global_bone_poses[i][3];
+        return math::Vec3{p.x,p.y,p.z};
+    };
+    if (anim.spring_source != anim.asset.get()) {
+        anim.spring_source = anim.asset.get();
+        anim.springs.clear();
+        for (usize i=0; i<std::min(joints.size(),kMaxSkinJoints); ++i) {
+            if (joints[i].name.ends_with("_Phy"))
+                anim.springs.push_back({i,location(i),{}});
+        }
+    }
+    for (auto& spring : anim.springs) {
+        const auto i = spring.index;
+        const auto goal = location(i);
+        if (!anim.playing || dt<=0 || dt>0.15f || math::length_sq(goal-spring.position)>0.16f) {
+            spring.position = goal;
+            spring.velocity = {};
+            continue;
+        }
+        const int steps = std::clamp(static_cast<int>(std::ceil(dt*120.0f)),1,18);
+        const auto h = dt/static_cast<f32>(steps);
+        for (int n=0; n<steps; ++n) {
+            spring.velocity += ((goal-spring.position)*320.0f - spring.velocity*24.0f)*h;
+            spring.position += spring.velocity*h;
+        }
+        const auto delta = spring.position-goal;
+        if (math::length_sq(delta)>0.0016f) spring.position = goal+math::normalize_safe(delta,math::Vec3::up())*0.04f;
+        auto& pose = anim.global_bone_poses[i];
+        pose[3] = {spring.position.x,spring.position.y,spring.position.z,1};
+        anim.bone_palette[i] = pose * joints[i].inverse_bind_matrix;
     }
 }
 

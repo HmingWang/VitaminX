@@ -36,6 +36,13 @@ int main(int argc, char** argv) {
             opts.project = arg.substr(10);
         } else if (arg.starts_with("--import-fbx=")) {
             opts.source = arg.substr(13);
+        } else if (arg.starts_with("--character=")) {
+            opts.character = arg.substr(12);
+            opts.battle_workspace = true;
+        } else if (arg == "--pack-project") {
+            opts.package_scene = true;
+        } else if (arg == "--save-project-scene") {
+            opts.save_project_scene = true;
         } else if (arg == "--play") {
             opts.start_playing = true;
         } else if (arg == "--battle") {
@@ -67,7 +74,7 @@ int main(int argc, char** argv) {
 #endif
 
     vx::log::default_logger().set_level(vx::log::Level::Info);
-    if (!opts.source.empty() && opts.project.empty()) opts.project = "projects/Local";
+    if ((!opts.source.empty() || !opts.character.empty()) && opts.project.empty()) opts.project = "projects/Local";
     vx::editor_app::VitaminXEditorApp app{std::move(opts)};
     const int code = app.run(cfg);
     return code == 0 && !app.capture_ok() ? 2 : code;

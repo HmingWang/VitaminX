@@ -200,6 +200,7 @@ void VitaminXEditorApp::build_seamless_world_scene() {
 }
 
 void VitaminXEditorApp::build_third_person_scene() {
+    cleanup_animator_gpu_meshes();
     seamless_world().reset(scene(), &assets(), &physics());
     scene().clear();
     physics().clear();
@@ -229,11 +230,15 @@ void VitaminXEditorApp::build_third_person_scene() {
     // 2. 第三人称主角（优先 editor/assets/bloodelffemale_hd.glb，否则回退 procedural:demo_combat_humanoid）
     std::shared_ptr<vx::engine::SkeletonAsset> hero_asset;
     std::string hero_key = "procedural:demo_humanoid";
-    constexpr std::string_view kGlbPath = "/workspace/editor/assets/bloodelffemale_hd.glb";
+    const std::string kGlbPath = active_character_.empty()
+        ? "/workspace/editor/assets/bloodelffemale_hd.glb" : active_character_;
     if (vfs().exists(kGlbPath) && vx::engine::has_gltf_skin(vfs(), kGlbPath)) {
         if (auto loaded = vx::engine::load_gltf_skinned_asset(vfs(), kGlbPath)) {
             hero_asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(*loaded));
             hero_key = std::string{kGlbPath};
+            vx::log::info("训练场角色 {}，骨骼 {}，动作 {}，网格 {}，贴图 {}",hero_key,
+                hero_asset->skeleton.joints.size(),hero_asset->clips.size(),hero_asset->submeshes.size(),
+                std::ranges::count_if(hero_asset->images,[](const auto& img){return img.is_valid();}));
         }
     }
     if (!hero_asset) {
@@ -280,6 +285,12 @@ void VitaminXEditorApp::build_third_person_scene() {
     skills[0].greatsword_skill = skills[2].id;
     skills[2].greatsword_skill = skills[0].id;
 
+    if (!active_character_.empty()) {
+        auto& profile = scene().world().get<vx::engine::CombatantComponent>(hero_e).battle;
+        for (auto& weapon : profile.weapons) {
+            weapon.clips = {"Attack","Attack2","Attack","Heavy"};
+        }
+    }
     // 2.1 添加 2 个巡逻敌对怪物（Phase 29 战斗与 AI 闭环）
     auto add_demo_enemy = [&](std::string ename, vx::math::Vec3 epos, vx::math::Color ecol, std::vector<vx::math::Vec3> patrol) {
         auto e_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_combat_humanoid(ecol));
@@ -390,6 +401,11 @@ void VitaminXEditorApp::build_third_person_scene() {
         .preview_in_editor = true,
     };
     vx::engine::apply_wow_camera_preset(demo_arm);
+    if (!active_character_.empty()) {
+        demo_arm.arm_length = demo_arm.current_arm_length = demo_arm.smoothed_target_arm_length = 3.8f;
+        demo_arm.target_offset.y = 1.12f;
+        demo_arm.pitch_deg = -10.0f;
+    }
     (void)vx::engine::preview_spring_arm_camera(
         scene().world(),
         scene().world().get<vx::engine::TransformComponent>(cam_e),

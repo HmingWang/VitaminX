@@ -36,7 +36,7 @@ export namespace vx::engine {
 inline constexpr usize kMaxSkinJoints = 1024;
 inline constexpr usize kDrawSkinJoints = 256;
 
-// GPU 骨骼蒙皮顶点布局：12 + 12 + 16 + 8 + 16 + 16 = 112 字节
+// GPU 骨骼蒙皮顶点布局：12 + 12 + 16 + 8 + 16 + 16 + 16 + 16 = 112 字节
 struct SkinnedVertex3D {
     math::Vec3 position{math::Vec3::zero()};
     math::Vec3 normal{math::Vec3::up()};
@@ -212,6 +212,13 @@ struct AnimatorComponent {
     f32 metallic{0.45f};
     f32 roughness{0.30f};
     f32 emissive_strength{0.35f};
+    // 辅助骨骼的阻尼弹簧只在运行时保存，不进入场景文件。
+    struct Spring {
+        usize index{};
+        math::Vec3 position{}, velocity{};
+    };
+    std::vector<Spring> springs{};
+    const SkeletonAsset* spring_source{nullptr};
     std::array<math::Mat4, kMaxSkinJoints> bone_palette{};
     std::array<math::Mat4, kMaxSkinJoints> global_bone_poses{};
 

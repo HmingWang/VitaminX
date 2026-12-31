@@ -159,14 +159,32 @@ vx::Status VitaminXEditorApp::on_init() {
         asset_dir_ = "/workspace";
     }
 
+    if (!options_.character.empty()) {
+        const auto record = std::ranges::find(catalog_,options_.character,&ProjectAsset::guid);
+        if (record == catalog_.end()) return vx::err(vx::ErrorCode::NotFound,"角色编号不存在");
+        active_character_ = record->path();
+    }
     if (options_.battle_workspace) {
         workspace_ = 3;
         show_console_ = false;
         build_third_person_scene();
+        if (!active_character_.empty()) {
+            const auto hero = find_first_character_entity();
+            auto* anim = hero.is_valid() ? scene().world().try_get<vx::engine::AnimatorComponent>(hero) : nullptr;
+            if (!anim || !anim->asset || anim->asset_path!=active_character_)
+                return vx::err(vx::ErrorCode::InvalidArgument,"无法加载指定角色");
+            if (options_.save_project_scene) {
+                save_scene(scene_path());
+                save_selected_as_prefab(hero);
+            }
+        }
+    } else if (!options_.project.empty() && vfs().exists(scene_path())) {
+        load_scene(scene_path());
     } else {
         build_default_scene();
     }
     refresh_asset_entries();
+    if (options_.package_scene) pack_editor_project_pak();
     if (options_.start_playing) enter_play_mode();
 
     vx::log::CategoryLogger log{"editor"};

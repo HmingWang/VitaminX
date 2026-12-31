@@ -30,6 +30,12 @@ void VitaminXEditorApp::draw_battle_inspector(vx::ui::UiContext& ui) {
         return;
     }
     ui.heading(std::format("战斗  /  {}", entity_label_name(hero)));
+    if (const auto* anim = scene().world().try_get<vx::engine::AnimatorComponent>(hero); anim && anim->asset) {
+        const auto& rig = *anim->asset;
+        ui.label(std::format("骨骼 {}   动作 {}   弹簧 {}",rig.skeleton.joints.size(),rig.clips.size(),anim->springs.size()));
+        if (anim->clip_index<rig.clips.size())
+            ui.label(std::format("{}   {:.2f} 秒",rig.clips[anim->clip_index].name,anim->time_sec));
+    }
     if (editor_state_ != EditorState::Edit) {
         ui.label(std::format("{}   第 {:.0f} 帧   连段 {}", unit->greatsword() ? "巨剑" : "双刀",
                              unit->action.frame, unit->action.combo));

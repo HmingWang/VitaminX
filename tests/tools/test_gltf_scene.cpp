@@ -167,6 +167,34 @@ const test::TestRegistrar kSyntheticMultipartGlb{"tools", "gltf_scene_multipart_
     test::expect_true(mr != nullptr && mr->mesh.is_valid() && mr->texture.is_valid());
 }};
 
+const test::TestRegistrar kLargeRig{"tools","character_large_rig_spring",[] {
+    auto anim = std::make_unique<AnimatorComponent>();
+    auto rig = std::make_shared<SkeletonAsset>();
+    rig->skeleton.joints.resize(705);
+    auto& last = rig->skeleton.joints.back();
+    last.name = "Hair_Phy";
+    last.parent_index = 0;
+    last.rest_local.position = {0,1,0};
+    AnimationClip clip{};
+    clip.name = "Run";
+    AnimationChannel track{};
+    track.pos_times = {0,1};
+    track.positions = {{0,0,0},{1,0,0}};
+    clip.channels.push_back(track);
+    rig->clips.push_back(clip);
+    anim->asset = rig;
+    advance_animator(*anim,0.01f);
+    test::expect_eq(anim->springs.size(),usize{1});
+    advance_animator(*anim,0.02f);
+    const auto pose = anim->find_bone_pose("Hair_Phy");
+    test::expect_true(pose.has_value());
+    test::expect_true((*pose)[3].x>0 && (*pose)[3].x<0.03f);
+    test::expect_eq((*pose)[3].y,1.0f);
+    test::expect_eq(anim->bone_palette[704][3].x,(*pose)[3].x);
+    advance_animator(*anim,0.3f);
+    test::expect_true(anim->bone_palette[704][3].x>0.3f);
+}};
+
 const test::TestRegistrar kRealBloodElfGlb{"tools", "gltf_scene_bloodelffemale_hd_regression", [] {
     std::filesystem::path glb_path =
         std::filesystem::path{"e:/Gits/VitaminX/editor/assets/bloodelffemale_hd.glb"};

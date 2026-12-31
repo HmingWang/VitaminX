@@ -57,7 +57,7 @@ void VitaminXEditorApp::save_selected_as_prefab(vx::ecs::Entity entity) {
     if (const auto* nc = scene().world().try_get<vx::engine::NameComponent>(entity); nc && !nc->name.empty()) {
         base_name = sanitize_filename(nc->name);
     }
-    const std::string out_dir = vfs().stat(kEditorAssetsDir).is_directory
+    const std::string out_dir = !options_.project.empty() ? "/project/Content" : vfs().stat(kEditorAssetsDir).is_directory
                                     ? std::string{kEditorAssetsDir}
                                     : std::string{"/workspace"};
     const std::string out_path = out_dir + "/" + base_name + ".vxprefab.json";
@@ -312,6 +312,8 @@ vx::engine::ProjectPackageConfig VitaminXEditorApp::build_editor_package_config(
     std::string pak_hdr{};
     if (active_hdr.starts_with(kEditorAssetsDir)) {
         pak_hdr = "/assets" + active_hdr.substr(kEditorAssetsDir.size());
+    } else if (active_hdr.starts_with("/project/Content/")) {
+        pak_hdr = "/assets/project/" + active_hdr.substr(17);
     } else if (!active_hdr.empty()) {
         pak_hdr = active_hdr;
     }
@@ -341,8 +343,44 @@ vx::engine::ProjectPackageConfig VitaminXEditorApp::build_editor_package_config(
             {std::string{kEditorRootDir} + "/vx_api.lua", "scripts/vx_api.lua"},
         },
     };
-    if (vfs().stat(kEditorAssetsDir).is_directory) {
-        cfg.directory_mappings.push_back({std::string{kEditorAssetsDir}, "assets"});
+    // 归档仅收录场景引用。GLB 已内嵌贴图，外链 glTF 要补齐缓冲区和图像。
+    std::set<std::string> referenced;
+    const auto add = [&](std::string_view uri) {
+        if (!uri.starts_with("/project/Content/") && !uri.starts_with("/workspace/editor/assets/")) return;
+        const auto file = uri.substr(0,uri.find('#'));
+        if (file.contains("..") || file.ends_with(".meta") || file.ends_with(".import.json")) return;
+        referenced.emplace(file);
+    };
+    const auto collect = [&](auto&& self,const vx::io::JsonValue& json) -> void {
+        if (auto s=json.as_string(); s) add(*s);
+        if (const auto* a=json.as_array()) for (const auto& item:*a) self(self,item);
+        if (const auto* o=json.as_object()) for (const auto& entry:*o) self(self,entry.second);
+    };
+    collect(collect,scene().to_json());
+    add(active_hdr);
+    const auto roots = referenced;
+    for (const auto& file:roots) {
+        if (!to_lower_copy(file).ends_with(".gltf")) continue;
+        auto doc = vfs().read_text(file);
+        if (!doc) continue;
+        auto parsed = vx::io::parse_json(*doc);
+        if (!parsed) continue;
+        for (auto key:{"buffers","images"}) {
+            const auto* list = parsed->find(key);
+            if (!list || !list->as_array()) continue;
+            for (const auto& item:*list->as_array()) {
+                const auto* uri = item.find("uri");
+                if (!uri) continue;
+                const auto s = uri->as_string().value_or("");
+                if (!s.empty() && !s.starts_with("data:"))
+                    add((std::filesystem::path(file).parent_path()/s).lexically_normal().generic_string());
+            }
+        }
+    }
+    for (const auto& file:referenced) {
+        const auto target = file.starts_with("/project/") ? "assets/project/"+file.substr(17)
+                                                         : "assets"+file.substr(kEditorAssetsDir.size());
+        cfg.file_mappings.push_back({file,target});
     }
     if (vfs().stat("/shaders").is_directory) {
         cfg.directory_mappings.push_back({"/shaders", "shaders"});
@@ -352,7 +390,8 @@ vx::engine::ProjectPackageConfig VitaminXEditorApp::build_editor_package_config(
 
 std::string VitaminXEditorApp::build_rewritten_scene_json() {
     vx::io::JsonValue scene_json = scene().to_json();
-    const std::array<vx::engine::PathRewriteRule, 2> rules = {{
+    const std::array<vx::engine::PathRewriteRule, 3> rules = {{
+        {"/project/Content/", "/assets/project/"},
         {std::string{kEditorAssetsDir} + "/", "/assets/"},
         {std::string{kEditorRootDir} + "/", "/scripts/"},
     }};
@@ -365,7 +404,8 @@ std::string VitaminXEditorApp::build_rewritten_scene_json() {
 
 void VitaminXEditorApp::pack_editor_project_pak() {
     constexpr std::string_view kStageMount = "/__vx_pack_stage";
-    constexpr std::string_view kOutPak = "/workspace/build/dist/editor_game.vxpak";
+    const std::string_view kOutPak = options_.project.empty() ? "/workspace/build/dist/editor_game.vxpak"
+                                                             : "/project/Builds/game.vxpak";
 
     auto stage_mem = std::make_shared<vx::io::MemoryMount>();
     if (auto st = vfs().mount(kStageMount, stage_mem, 100); !st) {

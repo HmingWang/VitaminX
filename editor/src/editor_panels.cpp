@@ -447,6 +447,19 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
         else {
             ui_ctx.label("  界面设计    拖动控件定位  /  点击技能格编辑  /  Ctrl+S 保存");
             ui_ctx.same_line(0,18);
+            if (!catalog_.empty()) {
+                ui_ctx.set_next_item_width(192.0f);
+                const auto current = std::ranges::find_if(catalog_, [&](const auto& item){return item.path()==active_character_;});
+                const auto label = current==catalog_.end() ? std::string{"默认角色"} : current->source.substr(current->source.rfind('/')+1);
+                if (ui_ctx.begin_combo("角色",label)) {
+                    if (ui_ctx.selectable("默认角色",active_character_.empty())) active_character_.clear();
+                    for (const auto& role : catalog_) if (vfs().exists(role.path())) {
+                        if (ui_ctx.selectable(role.source,role.path()==active_character_)) active_character_ = role.path();
+                    }
+                    ui_ctx.end_combo();
+                }
+                ui_ctx.same_line();
+            }
             if (ui_ctx.button("新建战斗训练场")) build_third_person_scene();
         }
     }

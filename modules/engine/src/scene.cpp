@@ -1864,7 +1864,13 @@ void sync_bone_sockets(Scene& scene) {
                 }),
                 .scale = math::Vec3::one(),
             };
-            const math::Mat4 world_m = target_tf->world_matrix * (*bone_pose) * offset.to_mat4();
+            // 骨架可能以厘米保存，武器挂点偏移始终按角色空间的米计算。
+            auto socket_pose = *bone_pose;
+            for (usize axis=0;axis<3;++axis) {
+                const auto direction = math::normalize_safe(socket_pose[axis].xyz(),math::Mat4::identity()[axis].xyz());
+                socket_pose[axis] = {direction.x,direction.y,direction.z,0};
+            }
+            const math::Mat4 world_m = target_tf->world_matrix * socket_pose * offset.to_mat4();
             tf.local.position = world_m.cols[3].xyz();
             if (bs.follow_rotation) {
                 const math::Vec3 c0 = math::normalize_safe(world_m.cols[0].xyz(), math::Vec3::right());
