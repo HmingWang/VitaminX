@@ -81,7 +81,7 @@ public:
         std::string_view vert_path,
         std::string_view frag_path,
         rhi::Format color_format,
-        rhi::Format depth_format);
+        rhi::Format depth_format, bool create_hdr = false);
 
     void clear() noexcept;
 
@@ -93,7 +93,7 @@ public:
     void flush(
         rhi::IDevice& device,
         rhi::ICommandList* cmd,
-        const math::Mat4& view_proj);
+        const math::Mat4& view_proj, bool use_hdr = false);
 
     void shutdown(rhi::IDevice& device);
 
@@ -108,7 +108,7 @@ private:
     u32 particle_count_{0};
 
     rhi::PipelineHandle pipeline_{rhi::PipelineHandle::invalid()};
-    rhi::Format color_format_{rhi::Format::Undefined};
+    rhi::PipelineHandle hdr_pipeline_{rhi::PipelineHandle::invalid()};
     std::array<rhi::BufferHandle, kFrameSlots> vertex_buffers_{
         rhi::BufferHandle::invalid(), rhi::BufferHandle::invalid()};
     std::array<rhi::BufferHandle, kFrameSlots> index_buffers_{

@@ -206,6 +206,22 @@ struct CharacterControllerComponent {
         return std::lerp(previous_visual_y, visual_y, alpha) - foot_y;
     }
 
+    // 高速飞行时水平位移也按物理步插值，落地和传送立即丢弃历史。
+    math::Vec2 flight_end{};
+    math::Vec2 flight_delta{};
+
+    void sample_flight(math::Vec3 from, math::Vec3 to) noexcept {
+        flight_end = {to.x, to.z};
+        flight_delta = movement_mode == MovementMode::Flying
+            ? math::Vec2{to.x - from.x, to.z - from.z} : math::Vec2{};
+    }
+
+    math::Vec2 flight_offset(math::Vec3 foot, f32 alpha) const noexcept {
+        if (!enabled || movement_mode != MovementMode::Flying ||
+            foot.x != flight_end.x || foot.z != flight_end.y || last_foot_y != foot.y) return {};
+        return flight_delta * (std::clamp(alpha, 0.0f, 1.0f) - 1.0f);
+    }
+
     // 脚底原点到胶囊体中心的垂直偏移量
     f32 capsule_center_offset_y() const noexcept {
         return capsule_radius + capsule_half_height;

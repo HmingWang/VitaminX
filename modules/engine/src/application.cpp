@@ -237,10 +237,11 @@ void Application::register_builtin_systems() {
                                          }
                                          auto* anim = ctx.world.try_get<AnimatorComponent>(e);
                                          const auto water_sample = seamless_world_.query_water_at(scene_, tf.local.position);
-                                         const f32 from = tf.local.position.y;
+                                         const auto from = tf.local.position;
                                          const bool grounded = cc.grounded;
                                          step_character_controller(tf, cc, anim, *physics_, dt, e, &water_sample);
-                                         cc.sample_height(from, tf.local.position.y, grounded && cc.grounded, dt);
+                                         cc.sample_height(from.y, tf.local.position.y, grounded && cc.grounded, dt);
+                                         cc.sample_flight(from, tf.local.position);
                                      });
                              })
             .exclusive();
@@ -254,6 +255,7 @@ void Application::register_builtin_systems() {
                              ctx.world.view<TransformComponent, CharacterControllerComponent>().each(
                                  [alpha](TransformComponent& tf, const CharacterControllerComponent& cc) {
                                      tf.render_offset_y = cc.height_offset(tf.local.position.y, alpha);
+                                     tf.render_offset_xz = cc.flight_offset(tf.local.position, alpha);
                                  });
                          })
         .exclusive();

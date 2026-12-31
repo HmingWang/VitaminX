@@ -60,6 +60,7 @@ enum class AssetFilter : vx::u8 {
 
 struct EditorOptions {
     bool headless{false};
+    bool disable_hdr{false};
     std::string capture_ui{};
     std::filesystem::path exe_dir{};
 };

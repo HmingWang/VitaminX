@@ -522,18 +522,25 @@ Status SceneRenderer::initialize(
     }
 
     // 7. 初始化天空盒管线（Set 0 binding 0 = u_env_map）
-    const rhi::Format scene_color_fmt =
-        has_hdr_pipelines() ? rhi::Format::R16G16B16A16_Float : device.swapchain_format();
+    // HDR 可在运行时切换，动态渲染的管线格式必须与本帧附件一致。
+    const auto create_scene_pipelines = [&](rhi::GraphicsPipelineDesc desc,
+                                            rhi::PipelineHandle& ldr, rhi::PipelineHandle& hdr) {
+        desc.color_format = device.swapchain_format();
+        if (auto pipe = device.create_graphics_pipeline(desc)) ldr = *pipe;
+        if (has_hdr_pipelines()) {
+            desc.color_format = rhi::Format::R16G16B16A16_Float;
+            if (auto pipe = device.create_graphics_pipeline(desc)) hdr = *pipe;
+        }
+    };
     if (!config_.skybox_vertex_shader_path.empty() && !config_.skybox_fragment_shader_path.empty()) {
         auto svs = assets.load_shader(config_.skybox_vertex_shader_path, rhi::ShaderStage::Vertex);
         auto sfs = assets.load_shader(config_.skybox_fragment_shader_path, rhi::ShaderStage::Fragment);
         if (svs && sfs) {
-            auto sky = device.create_graphics_pipeline({
+            create_scene_pipelines({
                 .vertex_shader = *svs,
                 .fragment_shader = *sfs,
                 .topology = rhi::PrimitiveTopology::TriangleList,
                 .cull_mode = rhi::CullMode::None,
-                .color_format = scene_color_fmt,
                 .depth_format = device.swapchain_depth_format(),
                 .depth_test_enable = true,
                 .depth_write_enable = false,
@@ -541,10 +548,7 @@ Status SceneRenderer::initialize(
                 .push_constant_size = static_cast<u32>(sizeof(SkyboxPushConstants)),
                 .bind_group_layout = {rhi::BindingType::CombinedImageSampler},
                 .debug_name = "engine_skybox_pipeline",
-            });
-            if (sky) {
-                skybox_pipeline_ = *sky;
-            }
+            }, skybox_pipeline_, hdr_skybox_pipeline_);
         }
     }
 
@@ -552,7 +556,7 @@ Status SceneRenderer::initialize(
     if (!config_.skinned_vertex_shader_path.empty() && !skin_ubos_.empty() && skin_ubos_[0].is_valid()) {
         auto skvs = assets.load_shader(config_.skinned_vertex_shader_path, rhi::ShaderStage::Vertex);
         if (skvs) {
-            auto skp = device.create_graphics_pipeline({
+            create_scene_pipelines({
                 .vertex_shader = *skvs,
                 .fragment_shader = *fs,
                 .vertex_bindings = {{0, static_cast<u32>(sizeof(SkinnedVertex3D)), false}},
@@ -567,7 +571,6 @@ Status SceneRenderer::initialize(
                 .topology = rhi::PrimitiveTopology::TriangleList,
                 .cull_mode = rhi::CullMode::None,
                 .front_face = rhi::FrontFace::CounterClockwise,
-                .color_format = scene_color_fmt,
                 .depth_format = device.swapchain_depth_format(),
                 .depth_test_enable = true,
                 .depth_write_enable = true,
@@ -586,10 +589,7 @@ Status SceneRenderer::initialize(
                     rhi::BindingType::UniformBuffer,
                 },
                 .debug_name = "engine_skinned_pbr_pipeline",
-            });
-            if (skp) {
-                skinned_pipeline_ = *skp;
-            }
+            }, skinned_pipeline_, hdr_skinned_pipeline_);
         }
     }
 
@@ -602,8 +602,8 @@ Status SceneRenderer::initialize(
             assets,
             config_.particle_vertex_shader_path,
             config_.particle_fragment_shader_path,
-            scene_color_fmt,
-            device.swapchain_depth_format());
+            device.swapchain_format(),
+            device.swapchain_depth_format(), has_hdr_pipelines());
     }
 
     return ok();
@@ -963,7 +963,9 @@ void SceneRenderer::shutdown(rhi::IDevice& device) {
     safe_destroy_pipe(device, ssao_pipeline_);
     safe_destroy_pipe(device, blur_pipeline_);
     safe_destroy_pipe(device, bright_pipeline_);
+    safe_destroy_pipe(device, hdr_skybox_pipeline_);
     safe_destroy_pipe(device, skybox_pipeline_);
+    safe_destroy_pipe(device, hdr_skinned_pipeline_);
     safe_destroy_pipe(device, skinned_pipeline_);
     safe_destroy_pipe(device, hdr_water_pipeline_);
     safe_destroy_pipe(device, water_pipeline_);
@@ -1508,6 +1510,8 @@ Result<RenderStats> SceneRenderer::render_scene(
         ctx.cmd->transition_texture(shadow_texture_, rhi::TextureLayout::ShaderReadOnly);
     });
 
+    const auto active_skybox = use_hdr ? hdr_skybox_pipeline_ : skybox_pipeline_;
+    const auto active_skin = use_hdr ? hdr_skinned_pipeline_ : skinned_pipeline_;
     auto draw_scene_geometry = [&](rhi::ICommandList* c,
                                    rhi::PipelineHandle mesh_pipe,
                                    rhi::PipelineHandle trans_pipe,
@@ -1545,7 +1549,7 @@ Result<RenderStats> SceneRenderer::render_scene(
         }
 
         // 绘制天空盒（支持等距柱状 HDR 全景图或程序化物理天空）
-        if (pp.enable_skybox && skybox_pipeline_.is_valid() && bg_skybox_.is_valid()) {
+        if (pp.enable_skybox && active_skybox.is_valid() && bg_skybox_.is_valid()) {
             const auto inv_vp = vp_draw.inverse();
             if (inv_vp) {
                 const SkyboxPushConstants spc{
@@ -1558,9 +1562,9 @@ Result<RenderStats> SceneRenderer::render_scene(
                         (pp.use_hdr_skybox && has_ibl_textures()) ? 1.0f : 0.0f,
                     },
                 };
-                c->bind_pipeline(skybox_pipeline_);
-                c->bind_group(skybox_pipeline_, 0, bg_skybox_);
-                c->push_constants(skybox_pipeline_, std::as_bytes(std::span{&spc, 1}), 0);
+                c->bind_pipeline(active_skybox);
+                c->bind_group(active_skybox, 0, bg_skybox_);
+                c->push_constants(active_skybox, std::as_bytes(std::span{&spc, 1}), 0);
                 c->draw(3);
             }
         }
@@ -1611,8 +1615,8 @@ Result<RenderStats> SceneRenderer::render_scene(
         }
 
         // 绘制骨骼蒙皮网格（每实体独立 SkinUBO 槽位 + 子网格 PBR 贴图）
-        if (!skinned_list.empty() && skinned_pipeline_.is_valid()) {
-            c->bind_pipeline(skinned_pipeline_);
+        if (!skinned_list.empty() && active_skin.is_valid()) {
+            c->bind_pipeline(active_skin);
             for (usize si = 0; si < skinned_list.size(); ++si) {
                 const auto& sk = skinned_list[si];
                 const rhi::BufferHandle ubo = ensure_skin_ubo_slot(device, si);
@@ -1651,8 +1655,8 @@ Result<RenderStats> SceneRenderer::render_scene(
                             },
                             .extra_params = {1.0f, 0.0f, 0.0f, 0.0f},
                         };
-                        c->bind_group(skinned_pipeline_, 0, *bg_res);
-                        c->push_constants(skinned_pipeline_, std::as_bytes(std::span{&pc, 1}), 0);
+                        c->bind_group(active_skin, 0, *bg_res);
+                        c->push_constants(active_skin, std::as_bytes(std::span{&pc, 1}), 0);
                         c->draw_indexed(sub.index_count, 1, sub.index_offset, 0, 0);
                     }
                 } else {
@@ -1673,8 +1677,8 @@ Result<RenderStats> SceneRenderer::render_scene(
                         },
                         .extra_params = {1.0f, 0.0f, 0.0f, 0.0f},
                     };
-                    c->bind_group(skinned_pipeline_, 0, *bg_res);
-                    c->push_constants(skinned_pipeline_, std::as_bytes(std::span{&pc, 1}), 0);
+                    c->bind_group(active_skin, 0, *bg_res);
+                    c->push_constants(active_skin, std::as_bytes(std::span{&pc, 1}), 0);
                     c->draw_indexed(sk.anim->gpu_mesh.index_count);
                 }
             }
@@ -1752,7 +1756,7 @@ Result<RenderStats> SceneRenderer::render_scene(
 
         // 绘制 3D 广告牌粒子
         if (particle_renderer_.has_pipeline() && particle_renderer_.particle_count() > 0) {
-            particle_renderer_.flush(device, c, vp_draw);
+            particle_renderer_.flush(device, c, vp_draw, use_hdr);
         }
     };
 

@@ -27,7 +27,9 @@ int main(int argc, char** argv) {
     }
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg{argv[i]};
-        if (arg.starts_with("--capture-ui=")) {
+        if (arg == "--no-hdr") {
+            opts.disable_hdr = true;
+        } else if (arg.starts_with("--capture-ui=")) {
             opts.capture_ui = arg.substr(13);
             cfg.headless = opts.headless = true;
             if (!cfg.max_frames) cfg.max_frames = 5;

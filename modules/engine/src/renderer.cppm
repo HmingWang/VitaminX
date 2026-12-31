@@ -452,8 +452,10 @@ private:
     rhi::PipelineHandle water_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle hdr_water_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle skinned_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle hdr_skinned_pipeline_{rhi::PipelineHandle::invalid()};
     f32 elapsed_time_sec_{0.0f};
     rhi::PipelineHandle skybox_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle hdr_skybox_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle bright_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle blur_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle ssao_pipeline_{rhi::PipelineHandle::invalid()};

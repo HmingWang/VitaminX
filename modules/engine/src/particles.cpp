@@ -84,7 +84,7 @@ Status ParticleRenderer::initialize(
     std::string_view vert_path,
     std::string_view frag_path,
     rhi::Format color_format,
-    rhi::Format depth_format) {
+    rhi::Format depth_format, bool create_hdr) {
     shutdown(device);
     if (vert_path.empty() || frag_path.empty()) {
         return ok();
@@ -95,7 +95,7 @@ Status ParticleRenderer::initialize(
     auto fs = assets.load_shader(frag_path, rhi::ShaderStage::Fragment);
     if (!fs) return std::unexpected(fs.error());
 
-    auto pipe = device.create_graphics_pipeline({
+    rhi::GraphicsPipelineDesc desc{
         .vertex_shader = *vs,
         .fragment_shader = *fs,
         .vertex_bindings = {{0, static_cast<u32>(sizeof(ParticleVertex)), false}},
@@ -116,12 +116,18 @@ Status ParticleRenderer::initialize(
         .blend_mode = rhi::BlendMode::Additive,
         .push_constant_size = static_cast<u32>(sizeof(math::Mat4)),
         .debug_name = "engine_particle_pipeline",
-    });
+    };
+    auto pipe = device.create_graphics_pipeline(desc);
     if (!pipe) {
         return std::unexpected(pipe.error());
     }
     pipeline_ = *pipe;
-    color_format_ = color_format;
+    if (create_hdr) {
+        desc.color_format = rhi::Format::R16G16B16A16_Float;
+        auto hdr = device.create_graphics_pipeline(desc);
+        if (!hdr) return std::unexpected(hdr.error());
+        hdr_pipeline_ = *hdr;
+    }
     return ok();
 }
 
@@ -165,8 +171,9 @@ void ParticleRenderer::append_emitter(
 void ParticleRenderer::flush(
     rhi::IDevice& device,
     rhi::ICommandList* cmd,
-    const math::Mat4& view_proj) {
-    if (!cmd || !pipeline_.is_valid() || vertices_.empty() || indices_.empty()) {
+    const math::Mat4& view_proj, bool use_hdr) {
+    const auto active = use_hdr ? hdr_pipeline_ : pipeline_;
+    if (!cmd || !active.is_valid() || vertices_.empty() || indices_.empty()) {
         return;
     }
     const usize vb_bytes = vertices_.size() * sizeof(ParticleVertex);
@@ -204,8 +211,8 @@ void ParticleRenderer::flush(
     if (!device.write_buffer(vertex_buffers_[slot], std::as_bytes(std::span{vertices_}))) return;
     if (!device.write_buffer(index_buffers_[slot], std::as_bytes(std::span{indices_}))) return;
 
-    cmd->bind_pipeline(pipeline_);
-    cmd->push_constants(pipeline_, std::as_bytes(std::span{&view_proj, 1}), 0);
+    cmd->bind_pipeline(active);
+    cmd->push_constants(active, std::as_bytes(std::span{&view_proj, 1}), 0);
     cmd->bind_vertex_buffer(0, vertex_buffers_[slot], 0);
     cmd->bind_index_buffer(index_buffers_[slot], 0, false);
     cmd->draw_indexed(static_cast<u32>(indices_.size()));
@@ -223,6 +230,10 @@ void ParticleRenderer::shutdown(rhi::IDevice& device) {
             index_buffers_[i] = rhi::BufferHandle::invalid();
             ib_capacity_bytes_[i] = 0;
         }
+    }
+    if (hdr_pipeline_.is_valid()) {
+        device.destroy_pipeline(hdr_pipeline_);
+        hdr_pipeline_ = rhi::PipelineHandle::invalid();
     }
     if (pipeline_.is_valid()) {
         device.destroy_pipeline(pipeline_);

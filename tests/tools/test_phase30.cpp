@@ -16,6 +16,65 @@ namespace {
 using namespace vx;
 using namespace vx::engine;
 
+const test::TestRegistrar kSteepShore{
+    "phase30", "steep_shore_continuous_exit", [] {
+        physics::PhysicsWorld physics;
+        auto bvh = std::make_shared<physics::TriangleMeshBvh>();
+        // 约 60° 的岸坡接平地，覆盖胶囊侧面先触坡、出水切换和越过坡顶。
+        const std::vector<math::Vec3> vertices{
+            {-3,-5.1f,-5}, {-3,-5.1f,5}, {0.3f,0.51f,-5}, {0.3f,0.51f,5},
+            {15,0.51f,-5}, {15,0.51f,5}};
+        const std::vector<u32> indices{0,1,2, 2,1,3, 2,3,4, 4,3,5};
+        bvh->build(vertices, indices);
+        (void)physics.add_static_mesh(bvh);
+        CharacterWaterSample water{.in_water = true, .water_surface_y = 0.0f};
+        TransformComponent tf{};
+        tf.set_position({-2,-0.96f,0});
+        CharacterControllerComponent cc{};
+        cc.movement_mode = MovementMode::Swimming;
+        cc.facing_yaw_rad = math::kPi * 0.5f;
+        cc.move_input.y = 1.0f;
+        int changes = 0;
+        for (int i = 0; i < 100; ++i) {
+            const auto prev = tf.local.position;
+            const auto mode = cc.movement_mode;
+            step_character_controller(tf, cc, nullptr, physics, 1.0f / 60.0f, {}, &water);
+            if (cc.movement_mode != mode) ++changes;
+            test::expect_true(tf.local.position.x >= prev.x - 0.001f);
+            test::expect_true(tf.local.position.y - prev.y < 0.16f);
+        }
+        test::expect_eq(changes, 1);
+        test::expect_true(cc.grounded && tf.local.position.x > 1.0f);
+        test::expect_near(tf.local.position.y, 0.51f, 0.01f);
+    }};
+
+const test::TestRegistrar kFlightForward{
+    "phase30", "flight_forward_render_interpolation", [] {
+        physics::PhysicsWorld physics;
+        CharacterControllerComponent cc{};
+        cc.movement_mode = MovementMode::Flying;
+        cc.move_input.y = 1.0f;
+        cc.facing_yaw_rad = 0.7f;
+        TransformComponent tf{};
+        constexpr f32 dt = 1.0f / 60.0f;
+        for (int i = 0; i < 60; ++i) {
+            const auto from = tf.local.position;
+            step_character_controller(tf, cc, nullptr, physics, dt);
+            const auto to = tf.local.position;
+            cc.sample_height(from.y, to.y, false, dt);
+            cc.sample_flight(from, to);
+            tf.world_matrix = tf.local.to_mat4();
+            for (const float alpha : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+                tf.render_offset_xz = cc.flight_offset(to, alpha);
+                tf.render_offset_y = cc.height_offset(to.y, alpha);
+                const auto expected = math::lerp(from, to, alpha);
+                test::expect_near(math::length(tf.render_matrix().cols[3].xyz() - expected), 0.0f, 0.0001f);
+            }
+        }
+        test::expect_gt(tf.local.position.z, 1.0f);
+        test::expect_near(math::length_sq(cc.flight_offset({100,0,0}, 0.5f)), 0.0f, 0.0001f);
+    }};
+
 const test::TestRegistrar kSwimFloorStability{
     "phase30", "swim_dive_on_slope_no_sideways_drift", [] {
         physics::PhysicsWorld physics;

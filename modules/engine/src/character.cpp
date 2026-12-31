@@ -1412,6 +1412,9 @@ void step_character_controller(
     const f32 water_y = in_water ? water_sample->water_surface_y : -10000.0f;
     const f32 submerge = in_water ? (water_y - tf.local.position.y) : -10000.0f;
     cc.current_water_surface_y = water_y;
+    // 只在水线附近放宽到约 62°，让游泳和涉水陆行共用同一坡度界限。
+    const f32 shore_cos = in_water && submerge >= -0.65f && submerge <= cc.swim_enter_depth + 0.2f
+        ? std::min(cc.max_slope_cos, 0.47f) : cc.max_slope_cos;
 
     if (!is_dead && in_water && submerge >= cc.swim_enter_depth && cc.swim_reenter_cooldown <= 0.0f) {
         if (cc.movement_mode != MovementMode::Swimming) {
@@ -1523,7 +1526,7 @@ void step_character_controller(
             const f32 spd = (fwd_in < -0.1f) ? cc.swim_backward_speed : cc.swim_speed;
             math::Vec3 desired_vel = desired_dir * spd;
 
-            // 上岸路径 B：浅滩缓坡顺坡无缝上岸（朝上坡游动且未主动下潜时沿斜坡切线抬升）
+            // 上岸路径 B：浅滩顺坡无缝上岸（朝上坡游动且未主动下潜时沿斜坡切线抬升）
             bool climbing_shore_slope = false;
             const math::Vec3 horiz_vel{desired_vel.x, 0.0f, desired_vel.z};
             if (std::hypot(horiz_vel.x, horiz_vel.z) > 0.1f && vert_in >= 0.0f) {
@@ -1537,10 +1540,15 @@ void step_character_controller(
                     if (ignore_entity.is_valid() && dh.entity == ignore_entity) {
                         continue;
                     }
-                    if (dh.normal.y >= cc.max_slope_cos && math::dot(horiz_vel, dh.normal) < -0.02f) {
+                    if (dh.normal.y >= shore_cos && math::dot(horiz_vel, dh.normal) < -0.02f) {
                         const f32 slope_up_vy = -(horiz_vel.x * dh.normal.x + horiz_vel.z * dh.normal.z) /
                                                 std::max(dh.normal.y, 0.35f);
-                        desired_vel.y = std::max(desired_vel.y, slope_up_vy + 0.35f);
+                        // 胶囊接近斜面才沿切线爬升，限制总速，避免陡岸把人物向上抛出。
+                        const f32 clearance = cc.capsule_radius * (1.0f / dh.normal.y - 1.0f);
+                        if (tf.local.position.y - dh.point.y > clearance + 0.03f) break;
+                        desired_vel.y = std::max(desired_vel.y, slope_up_vy);
+                        const f32 speed = math::length(desired_vel);
+                        if (speed > spd) desired_vel = desired_vel * (spd / speed);
                         climbing_shore_slope = true;
                     }
                     break;
@@ -1562,7 +1570,7 @@ void step_character_controller(
                 dt,
                 cc.collision_layer_mask,
                 ignore_entity,
-                cc.max_slope_cos);
+                shore_cos);
 
             const math::Vec3 new_foot_pos = move_res.position - center_offset;
             tf.set_position(new_foot_pos);
@@ -1576,7 +1584,11 @@ void step_character_controller(
             const f32 new_submerge = water_y - new_foot_pos.y;
             if (new_submerge < cc.swim_exit_depth) {
                 cc.movement_mode = MovementMode::Ground;
-                cc.grounded = move_res.grounded && (move_res.ground_normal.y >= cc.max_slope_cos);
+                cc.grounded = move_res.grounded && (move_res.ground_normal.y >= shore_cos);
+                if (climbing_shore_slope) {
+                    cc.velocity.y = 0.0f;
+                    cc.air_launch_velocity = {cc.velocity.x, cc.velocity.z};
+                }
                 if (cc.grounded && cc.velocity.y < 0.0f) {
                     cc.velocity.y = 0.0f;
                 }
@@ -1825,15 +1837,29 @@ void step_character_controller(
     }
 
     const math::Vec3 capsule_center = tf.local.position + center_offset;
+    // 陡岸上若每帧只提交水平速度，法线投影会不断削弱前进分量。
+    // 将已接地的上行步沿坡面展开，限制每秒爬升，越过坡顶不继承上抛速度。
+    auto step_velocity = cc.velocity;
+    const auto n = cc.ground_normal;
+    const bool shore_step = shore_cos < cc.max_slope_cos && was_grounded && !jumped_this_step &&
+                            n.y >= shore_cos && n.y < cc.max_slope_cos;
+    if (shore_step) {
+        const f32 rise = -(new_horiz.x * n.x + new_horiz.y * n.z) / n.y;
+        if (rise > 0.0f) {
+            const f32 scale = std::min(1.0f, cc.swim_speed / rise);
+            new_horiz = new_horiz * scale;
+            step_velocity.y = rise * scale;
+        }
+    }
     const auto move_res = physics.move_capsule_character(
         capsule_center,
-        cc.velocity,
+        step_velocity,
         {new_horiz.x, 0.0f, new_horiz.y},
         cc.capsule_radius,
         cc.capsule_half_height,
         dt,
         cc.collision_layer_mask,
-        cc.max_slope_cos,
+        shore_cos,
         ignore_entity,
         cc.gravity_scale,
         cc.step_height);
@@ -1843,7 +1869,7 @@ void step_character_controller(
     cc.velocity = move_res.velocity;
     cc.grounded = move_res.grounded;
     // 沿坡抬升由碰撞解算完成，接地时不把法线投影产生的向上速度带到平台。
-    if (cc.grounded && !jumped_this_step) cc.velocity.y = 0.0f;
+    if ((cc.grounded && !jumped_this_step) || (shore_step && cc.velocity.y > 0.0f)) cc.velocity.y = 0.0f;
     cc.ground_normal = move_res.ground_normal;
     cc.collision_count = move_res.collision_count;
     cc.horizontal_speed = std::hypot(cc.velocity.x, cc.velocity.z);

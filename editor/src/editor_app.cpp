@@ -106,6 +106,7 @@ vx::Status VitaminXEditorApp::on_mount_vfs(vx::io::VirtualFileSystem& vfs) {
 
 vx::Status VitaminXEditorApp::on_init() {
     log_buffer_.attach_to_default_logger();
+    if (options_.disable_hdr) renderer().post_process().enable_hdr = false;
     ui().apply_editor_theme();
     if (!options_.capture_ui.empty()) {
         using enum vx::rhi::TextureUsage;
