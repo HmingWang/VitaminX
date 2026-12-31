@@ -223,6 +223,8 @@ struct BufferDesc {
     Flags<BufferUsage> usage{};
     MemoryUsage memory{MemoryUsage::GpuOnly};
     std::string debug_name{};
+    // 逐帧更新的常量缓冲区，每次 begin_frame 成功后、绑定前完整写入。
+    bool per_frame_uniform{false};
 };
 
 // 纹理创建描述

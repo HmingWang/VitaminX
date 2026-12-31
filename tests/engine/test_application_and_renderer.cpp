@@ -41,6 +41,26 @@ const test::TestRegistrar kStableEditorPlayback{"engine", "editor_playback_stabl
     }
 }};
 
+const test::TestRegistrar kSkyboxTranslation{"engine", "skybox_ignores_camera_translation", [] {
+    const CameraComponent camera{.fov_y_deg = 58.0f, .near_plane = 0.15f, .far_plane = 600.0f};
+    const auto proj = camera.projection_matrix(16.0f / 9.0f, true);
+    const auto rotation = math::Mat4::rotation_y(0.7f) * math::Mat4::rotation_x(-0.3f);
+    const auto inv_proj = proj.inverse();
+    test::require_true(inv_proj.has_value());
+    for (const auto position : {math::Vec3::zero(), math::Vec3{600.0f, 20.0f, -350.0f},
+                                math::Vec3{-12000.0f, 800.0f, 9000.0f}}) {
+        const auto view = CameraComponent::view_matrix(math::Mat4::translation(position) * rotation);
+        const auto inv_sky = SkyboxPushConstants::view_projection(view, proj).inverse();
+        test::require_true(inv_sky.has_value());
+        // 与天空盒着色器一致，检查屏幕中心及两侧角点的世界空间方向。
+        for (const auto ndc : {math::Vec4{0, 0, 1, 1}, math::Vec4{-1, -1, 1, 1}, math::Vec4{1, 1, 1, 1}}) {
+            const auto expected = math::normalize(rotation.transform_vector((*inv_proj * ndc).xyz()));
+            const auto actual = math::normalize((*inv_sky * ndc).xyz());
+            test::expect_near(math::length(actual - expected), 0.0, 1e-5);
+        }
+    }
+}};
+
 class TestApp final : public Application {
 public:
     u32 init_calls{0};

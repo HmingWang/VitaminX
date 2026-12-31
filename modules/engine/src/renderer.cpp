@@ -173,6 +173,7 @@ Status SceneRenderer::initialize(
         .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Uniform},
         .memory = rhi::MemoryUsage::CpuToGpu,
         .debug_name = "engine_scene_ubo",
+        .per_frame_uniform = true,
     });
     if (!ubo_res) {
         shutdown(device);
@@ -185,6 +186,7 @@ Status SceneRenderer::initialize(
             .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Uniform},
             .memory = rhi::MemoryUsage::CpuToGpu,
             .debug_name = "engine_ssao_ubo",
+            .per_frame_uniform = true,
         })) {
         ssao_ubo_ = *ssao_ubo_res;
     }
@@ -697,6 +699,7 @@ rhi::BufferHandle SceneRenderer::ensure_skin_ubo_slot(rhi::IDevice& device, usiz
             .usage = Flags<rhi::BufferUsage>{rhi::BufferUsage::Uniform},
             .memory = rhi::MemoryUsage::CpuToGpu,
             .debug_name = std::format("engine_skin_ubo_{}", skin_ubos_.size()),
+            .per_frame_uniform = true,
         });
         if (!res) {
             return rhi::BufferHandle::invalid();
@@ -1549,10 +1552,10 @@ Result<RenderStats> SceneRenderer::render_scene(
 
         // 绘制天空盒（支持等距柱状 HDR 全景图或程序化物理天空）
         if (pp.enable_skybox && active_skybox.is_valid() && bg_skybox_.is_valid()) {
-            const auto inv_vp = vp_draw.inverse();
-            if (inv_vp) {
+            const auto sky_vp = SkyboxPushConstants::view_projection(view, proj_draw);
+            if (const auto inv_sky_vp = sky_vp.inverse()) {
                 const SkyboxPushConstants spc{
-                    .inv_view_proj = *inv_vp,
+                    .inv_view_proj = *inv_sky_vp,
                     .sun_dir_intensity = {light_world.x, light_world.y, light_world.z, sunlight},
                     .sky_zenith = {pp.sky_zenith.r, pp.sky_zenith.g, pp.sky_zenith.b, elapsed_time_sec_},
                     .sky_horizon = {pp.sky_horizon.r, pp.sky_horizon.g, pp.sky_horizon.b, pp.cloud_cover},

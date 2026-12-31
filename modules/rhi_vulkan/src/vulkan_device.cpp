@@ -282,6 +282,9 @@ struct VkBufferResource {
     vk::raii::Buffer buffer{nullptr};
     usize size{0};
     bool host_visible{false};
+    vk::DeviceSize frame_stride{0};
+
+    vk::DeviceSize frame_offset(u32 slot) const noexcept { return slot * frame_stride; }
 };
 
 struct VkTextureResource {
@@ -301,7 +304,7 @@ struct VkSamplerResource {
 
 struct VkBindGroupResource {
     vk::raii::DescriptorSetLayout layout{nullptr};
-    vk::raii::DescriptorSet set{nullptr};
+    vk::raii::DescriptorSets sets{nullptr};
 };
 
 struct VkShaderResource {
@@ -339,6 +342,7 @@ class VulkanCommandList final : public ICommandList {
 public:
     void bind_target(
         vk::raii::CommandBuffer* cmd,
+        u32 frame_slot,
         vk::ImageView swapchain_view,
         vk::ImageView swapchain_depth_view,
         vk::Extent2D extent,
@@ -347,6 +351,7 @@ public:
         const SlotMap<VkPipelineResource, PipelineTag>* pipelines,
         const SlotMap<VkBindGroupResource, BindGroupTag>* bind_groups) noexcept {
         cmd_ = cmd;
+        frame_slot_ = frame_slot;
         swapchain_view_ = swapchain_view;
         swapchain_depth_view_ = swapchain_depth_view;
         swapchain_extent_ = extent;
@@ -521,7 +526,8 @@ public:
         const auto* pipe = pipelines_->get(pipeline);
         const auto* bg = bind_groups_->get(group);
         if (pipe && bg) {
-            cmd_->bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipe->layout, set_index, *bg->set, {});
+            const auto& set = bg->sets[bg->sets.size() == 1 ? 0 : frame_slot_];
+            cmd_->bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipe->layout, set_index, *set, {});
         }
     }
 
@@ -578,6 +584,7 @@ public:
 
 private:
     vk::raii::CommandBuffer* cmd_{nullptr};
+    u32 frame_slot_{0};
     vk::ImageView swapchain_view_{};
     vk::ImageView swapchain_depth_view_{};
     vk::Extent2D swapchain_extent_{};
@@ -622,10 +629,19 @@ public:
         if (desc.size == 0) {
             return err(ErrorCode::InvalidArgument, "缓冲区大小必须大于 0");
         }
+        // 各在途帧独占对齐后的常量区间，帧槽由 begin_frame 的围栏保护。
+        vk::DeviceSize stride = 0;
+        if (desc.per_frame_uniform) {
+            if (desc.memory != MemoryUsage::CpuToGpu || desc.usage.raw() != static_cast<u32>(BufferUsage::Uniform) ||
+                desc.size > max_uniform_range_) {
+                return err(ErrorCode::InvalidArgument, "逐帧常量缓冲区的用途、内存类型或大小无效");
+            }
+            stride = (desc.size + uniform_alignment_ - 1) / uniform_alignment_ * uniform_alignment_;
+        }
         try {
             const vk::BufferCreateInfo buffer_info{
                 {},
-                static_cast<vk::DeviceSize>(desc.size),
+                stride ? stride * kMaxFramesInFlight : static_cast<vk::DeviceSize>(desc.size),
                 to_vk_buffer_usage(desc.usage),
                 vk::SharingMode::eExclusive,
             };
@@ -644,6 +660,7 @@ public:
             resource.buffer = std::move(buffer);
             resource.memory = std::move(memory);
             resource.size = desc.size;
+            resource.frame_stride = stride;
             resource.host_visible = (desc.memory != MemoryUsage::GpuOnly);
             return buffers_.emplace(std::move(resource));
         } catch (const vk::SystemError& ex) {
@@ -671,7 +688,7 @@ public:
         }
         if (!data.empty()) {
             void* mapped = res->memory.mapMemory(
-                static_cast<vk::DeviceSize>(offset),
+                res->frame_offset(current_frame_) + offset,
                 static_cast<vk::DeviceSize>(data.size()));
             std::memcpy(mapped, data.data(), data.size());
             res->memory.unmapMemory();
@@ -935,11 +952,17 @@ public:
         try {
             std::vector<vk::DescriptorSetLayoutBinding> layout_bindings;
             layout_bindings.reserve(desc.bindings.size());
+            u32 set_count = 1;
             for (const auto& b : desc.bindings) {
                 if (b.type == BindingType::UniformBuffer) {
-                    if (!buffers_.get(b.buffer)) {
+                    const auto* buf = buffers_.get(b.buffer);
+                    if (!buf) {
                         return err(ErrorCode::NotFound, "BindGroup 引用的 Uniform Buffer 无效");
                     }
+                    if (b.buffer_offset >= buf->size || b.buffer_range > buf->size - b.buffer_offset) {
+                        return err(ErrorCode::OutOfRange, "常量缓冲区绑定范围越界");
+                    }
+                    if (buf->frame_stride != 0) set_count = kMaxFramesInFlight;
                 } else if (b.type == BindingType::CombinedImageSampler) {
                     if (!textures_.get(b.texture) || !samplers_.get(b.sampler)) {
                         return err(ErrorCode::NotFound, "BindGroup 引用的纹理或采样器无效");
@@ -957,12 +980,11 @@ public:
             layout_info.setBindings(layout_bindings);
             vk::raii::DescriptorSetLayout set_layout{device_, layout_info};
 
-            const vk::DescriptorSetLayout raw_layout = *set_layout;
-            vk::DescriptorSetAllocateInfo alloc_info{};
-            alloc_info.setDescriptorPool(*descriptor_pool_)
-                .setSetLayouts(raw_layout);
+            // 纯纹理或静态绑定仍使用一个描述符集，含逐帧常量时按帧槽预建。
+            std::array<vk::DescriptorSetLayout, kMaxFramesInFlight> layouts{};
+            layouts.fill(*set_layout);
+            vk::DescriptorSetAllocateInfo alloc_info{*descriptor_pool_, set_count, layouts.data()};
             auto sets = vk::raii::DescriptorSets{device_, alloc_info};
-            vk::raii::DescriptorSet set = std::move(sets[0]);
 
             // 预留 vector 容量，确保 updateDescriptorSets 引用的指针在整个调用期间保持稳定
             std::vector<vk::DescriptorBufferInfo> buf_infos;
@@ -972,32 +994,37 @@ public:
 
             std::vector<vk::WriteDescriptorSet> writes;
             writes.reserve(desc.bindings.size());
-            for (const auto& b : desc.bindings) {
-                vk::WriteDescriptorSet w{};
-                w.dstSet = *set;
-                w.dstBinding = b.binding;
-                w.descriptorCount = 1;
-                w.descriptorType = to_vk_descriptor_type(b.type);
-                if (b.type == BindingType::UniformBuffer) {
-                    const auto* buf = buffers_.get(b.buffer);
-                    const vk::DeviceSize range = b.buffer_range > 0
-                                                     ? static_cast<vk::DeviceSize>(b.buffer_range)
-                                                     : vk::WholeSize;
-                    buf_infos.push_back({*buf->buffer, static_cast<vk::DeviceSize>(b.buffer_offset), range});
-                    w.pBufferInfo = &buf_infos.back();
-                } else {
-                    const auto* tex = textures_.get(b.texture);
-                    const auto* smp = samplers_.get(b.sampler);
-                    img_infos.push_back({*smp->sampler, *tex->view, vk::ImageLayout::eShaderReadOnlyOptimal});
-                    w.pImageInfo = &img_infos.back();
+            for (u32 slot = 0; slot < set_count; ++slot) {
+                buf_infos.clear();
+                img_infos.clear();
+                writes.clear();
+                for (const auto& b : desc.bindings) {
+                    vk::WriteDescriptorSet w{};
+                    w.dstSet = *sets[slot];
+                    w.dstBinding = b.binding;
+                    w.descriptorCount = 1;
+                    w.descriptorType = to_vk_descriptor_type(b.type);
+                    if (b.type == BindingType::UniformBuffer) {
+                        const auto* buf = buffers_.get(b.buffer);
+                        const vk::DeviceSize range = b.buffer_range > 0
+                                                         ? static_cast<vk::DeviceSize>(b.buffer_range)
+                                                         : static_cast<vk::DeviceSize>(buf->size - b.buffer_offset);
+                        buf_infos.push_back({*buf->buffer, buf->frame_offset(slot) + b.buffer_offset, range});
+                        w.pBufferInfo = &buf_infos.back();
+                    } else {
+                        const auto* tex = textures_.get(b.texture);
+                        const auto* smp = samplers_.get(b.sampler);
+                        img_infos.push_back({*smp->sampler, *tex->view, vk::ImageLayout::eShaderReadOnlyOptimal});
+                        w.pImageInfo = &img_infos.back();
+                    }
+                    writes.push_back(w);
                 }
-                writes.push_back(w);
+                device_.updateDescriptorSets(writes, {});
             }
-            device_.updateDescriptorSets(writes, {});
 
             VkBindGroupResource res;
             res.layout = std::move(set_layout);
-            res.set = std::move(set);
+            res.sets = std::move(sets);
             return bind_groups_.emplace(std::move(res));
         } catch (const vk::SystemError& ex) {
             return err(ErrorCode::InternalError, std::format("创建 Vulkan BindGroup 失败: {}", ex.what()));
@@ -1223,7 +1250,7 @@ public:
                 cmd.reset();
                 cmd.begin({vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
                 active_cmd_.bind_target(
-                    &cmd, {}, {}, swapchain_extent_, &buffers_, &textures_, &pipelines_, &bind_groups_);
+                    &cmd, current_frame_, {}, {}, swapchain_extent_, &buffers_, &textures_, &pipelines_, &bind_groups_);
                 return &active_cmd_;
             }
 
@@ -1279,6 +1306,7 @@ public:
 
             active_cmd_.bind_target(
                 &cmd,
+                current_frame_,
                 *swapchain_image_views_[current_image_index_],
                 *swapchain_depth_view_,
                 swapchain_extent_,
@@ -1511,14 +1539,15 @@ private:
         };
         command_pool_ = vk::raii::CommandPool{device_, pool_info};
 
-        // 创建全局描述符池（支持单独释放 DescriptorSet）
+        // 为逐帧常量绑定预留各自的描述符集。
+        constexpr u32 capacity = 512 * kMaxFramesInFlight;
         const std::array<vk::DescriptorPoolSize, 2> pool_sizes{
-            vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 512},
-            vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, 512},
+            vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, capacity},
+            vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, capacity},
         };
         vk::DescriptorPoolCreateInfo desc_pool_info{};
         desc_pool_info.setFlags(vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet)
-            .setMaxSets(512)
+            .setMaxSets(capacity)
             .setPoolSizes(pool_sizes);
         descriptor_pool_ = vk::raii::DescriptorPool{device_, desc_pool_info};
 
@@ -1543,6 +1572,8 @@ private:
         }
 
         const auto props = physical_device_.getProperties();
+        uniform_alignment_ = props.limits.minUniformBufferOffsetAlignment;
+        max_uniform_range_ = props.limits.maxUniformBufferRange;
         info_.backend = BackendType::Vulkan;
         info_.adapter_name = std::string{props.deviceName.data()};
         info_.api_major = vk::apiVersionMajor(props.apiVersion);
@@ -1718,6 +1749,8 @@ private:
     VulkanCommandList active_cmd_{};
     platform::IWindow* window_{nullptr};
     u32 graphics_queue_family_{0};
+    vk::DeviceSize uniform_alignment_{1};
+    u32 max_uniform_range_{0};
     u32 current_frame_{0};
     u32 current_image_index_{0};
     bool headless_{false};

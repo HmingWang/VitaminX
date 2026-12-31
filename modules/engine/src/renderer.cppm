@@ -97,6 +97,12 @@ struct SkyboxPushConstants {
     math::Vec4 sky_zenith{0.08f, 0.22f, 0.50f, 1.0f};
     math::Vec4 sky_horizon{0.50f, 0.66f, 0.86f, 1.0f};
     math::Vec4 sky_ground{0.08f, 0.09f, 0.12f, 0.0f}; // w > 0.5 时采样 HDR 全景贴图
+
+    // 天空位于无穷远，投影前先移除相机平移，避免远处的世界坐标改变采样方向。
+    static constexpr math::Mat4 view_projection(math::Mat4 view, const math::Mat4& projection) noexcept {
+        view.cols[3] = {0.0f, 0.0f, 0.0f, 1.0f};
+        return projection * view;
+    }
 };
 
 static_assert(std::is_trivially_copyable_v<SkyboxPushConstants> && sizeof(SkyboxPushConstants) == 128);
