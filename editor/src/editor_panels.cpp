@@ -18,20 +18,9 @@ void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
     ui_ctx.same_line(0, 12);
 
     if (ui_ctx.begin_menu("文件")) {
-        if (ui_ctx.menu_item("新建默认场景")) {
-            stop_play_mode();
-            build_default_scene();
-        }
-        if (ui_ctx.menu_item("新建第三人称演示场景 (Phase 28)")) {
-            stop_play_mode();
-            build_third_person_scene();
-        }
-        if (ui_ctx.menu_item("新建无缝大世界演示场景 (Phase 30)")) {
-            stop_play_mode();
-            build_seamless_world_scene();
-        }
+        if (ui_ctx.menu_item("新建场景…", "Ctrl+N")) pending_scene_ = SceneTemplate::Basic;
         if (ui_ctx.menu_item("保存场景", "Ctrl+S")) save_scene(scene_path());
-        if (ui_ctx.menu_item("加载场景 (editor_scene.json)")) {
+        if (ui_ctx.menu_item("加载已保存的场景")) {
             stop_play_mode();
             load_scene(scene_path());
         }
@@ -224,6 +213,62 @@ void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
     ui_ctx.end_main_menu_bar();
 }
 
+void VitaminXEditorApp::draw_new_scene_dialog(vx::ui::UiContext& ui_ctx) {
+    if (!ui_ctx.begin_modal("新建场景", 420.0f)) return;
+
+    struct TemplateInfo {
+        SceneTemplate type;
+        std::string_view name;
+        std::string_view description;
+    };
+    static constexpr std::array common{
+        TemplateInfo{SceneTemplate::Basic, "基础 3D 场景", "包含主相机、点光源和带碰撞的地面。"},
+        TemplateInfo{SceneTemplate::Empty, "空白场景", "从零开始，不添加相机、光源或其他实体。"},
+    };
+    static constexpr std::array examples{
+        TemplateInfo{SceneTemplate::Showcase, "引擎功能展示", "查看材质、动画、粒子、空间音效和寻路示例。"},
+        TemplateInfo{SceneTemplate::ThirdPerson, "第三人称训练场", "包含可操控角色、敌人和跟随相机。"},
+        TemplateInfo{SceneTemplate::SeamlessWorld, "无缝大世界", "体验流式地形、环境区域和水下探索。"},
+    };
+
+    auto& selection = *pending_scene_;
+    using TemplateList = std::span<const TemplateInfo>;
+    const bool showing_examples = std::ranges::contains(examples, selection, &TemplateInfo::type);
+    TemplateList choices = showing_examples ? TemplateList{examples} : TemplateList{common};
+    if (ui_ctx.tool_button("通用模板", !showing_examples) && showing_examples) {
+        choices = common;
+        selection = choices.front().type;
+    }
+    ui_ctx.same_line();
+    if (ui_ctx.tool_button("示例场景", showing_examples) && !showing_examples) {
+        choices = examples;
+        selection = choices.front().type;
+    }
+    if (ui_ctx.begin_child("scene_templates", {0.0f, 100.0f}, true)) {
+        for (const auto& item : choices) {
+            if (ui_ctx.selectable(item.name, item.type == selection)) selection = item.type;
+        }
+        ui_ctx.end_child();
+    }
+    const auto current = std::ranges::find(choices, selection, &TemplateInfo::type);
+    if (current != choices.end()) ui_ctx.label_wrapped(current->description);
+    ui_ctx.separator();
+    if (scene().world().entity_count() != 0 || undo_stack_.can_undo() || undo_stack_.can_redo()) {
+        ui_ctx.label_wrapped("创建后将替换当前场景，未保存的修改会丢失。", {1.0f, 0.75f, 0.36f, 1.0f});
+    }
+    ui_ctx.push_button_colors({0.20f, 0.40f, 0.64f, 1.0f}, {0.25f, 0.49f, 0.76f, 1.0f}, {0.15f, 0.33f, 0.54f, 1.0f});
+    const bool create = ui_ctx.button("创建", {96.0f, 0.0f});
+    ui_ctx.pop_button_colors();
+    ui_ctx.same_line();
+    const bool cancel = ui_ctx.button("取消", {96.0f, 0.0f}) ||
+                        (window() && window()->input().is_key_pressed(vx::platform::KeyCode::Escape));
+    if (create || cancel) ui_ctx.close_current_popup();
+    ui_ctx.end_popup();
+
+    if (create && !cancel) create_scene(selection);
+    if (create || cancel) pending_scene_.reset();
+}
+
 void VitaminXEditorApp::draw_viewport_tools(vx::ui::UiContext& ui_ctx) {
     auto gizmo_btn = [&](const char* label, vx::engine::GizmoMode mode) {
         const bool active = (gizmo_.mode() == mode);
@@ -263,10 +308,10 @@ void VitaminXEditorApp::draw_hierarchy_node(vx::ui::UiContext& ui_ctx, vx::ecs::
     const auto* h = scene().world().try_get<vx::engine::HierarchyComponent>(e);
     if (hierarchy_search_.empty() && h && !h->children.empty()) has_children = true;
 
-    const bool opened = ui_ctx.tree_node_ex(label, !has_children, e == selected_, true);
+    const bool opened = ui_ctx.tree_node_ex(label, !has_children, e == selected_, hierarchy_default_open_);
     // 标记与整行共享选择和拖放目标。
     const float x = row.x + 23.0f;
-    const float y = row.y + 8.0f;
+    const float y = row.y + std::round(config().ui_font_size * 0.5f);
     constexpr vx::math::Color orange{1.0f, 0.60f, 0.22f, 1};
     constexpr vx::math::Color blue{0.46f, 0.78f, 1.0f, 1};
     if (world.has<vx::engine::CameraComponent>(e)) {
@@ -382,10 +427,27 @@ void VitaminXEditorApp::draw_hierarchy_panel(vx::ui::UiContext& ui_ctx) {
         }
         ui_ctx.end_combo();
     }
+    if (hierarchy_search_.empty()) {
+        const bool collapse = ui_ctx.button("全部收起");
+        ui_ctx.same_line();
+        const bool expand = ui_ctx.button("全部展开");
+        if (collapse || expand) {
+            hierarchy_default_open_ = expand;
+            hierarchy_reset_pending_ = true;
+        }
+    } else if (ui_ctx.button("清空搜索")) {
+        hierarchy_search_.clear();
+    }
     ui_ctx.separator();
 
     if (ui_ctx.begin_child("hierarchy_tree_area", {0.0f, 0.0f}, false)) {
+        // 一并重置不可见的后代，后续流式加载的地块也沿用新的展开状态。
+        if (hierarchy_reset_pending_) {
+            ui_ctx.reset_tree_view();
+            hierarchy_reset_pending_ = false;
+        }
         std::vector<vx::ecs::Entity> roots;
+        std::vector<vx::ecs::Entity> terrain_tiles;
         const auto filter = to_lower_copy(hierarchy_search_);
         if (const auto* tf_pool = scene().world().find_pool<vx::engine::TransformComponent>()) {
             for (vx::u32 idx : tf_pool->dense_indices()) {
@@ -396,11 +458,23 @@ void VitaminXEditorApp::draw_hierarchy_panel(vx::ui::UiContext& ui_ctx) {
                     const auto* name = scene().world().try_get<vx::engine::NameComponent>(e);
                     if (name && to_lower_copy(name->name).find(filter) != std::string::npos) roots.push_back(e);
                 } else if (!h || !h->parent.is_valid() || !scene().world().alive(h->parent)) {
-                    roots.push_back(e);
+                    // 地形分组仅用于显示，不修改场景层级或流式卸载关系。
+                    const auto* mesh = scene().world().try_get<vx::engine::MeshRendererComponent>(e);
+                    if (mesh && mesh->mesh_asset.starts_with("terrain_tile_")) {
+                        terrain_tiles.push_back(e);
+                    } else {
+                        roots.push_back(e);
+                    }
                 }
             }
         }
         for (vx::ecs::Entity root : roots) draw_hierarchy_node(ui_ctx, root);
+        if (!terrain_tiles.empty() && ui_ctx.tree_node_ex(
+                std::format("地图地形（{} 块）###terrain_tiles", terrain_tiles.size()),
+                false, false, hierarchy_default_open_)) {
+            for (vx::ecs::Entity tile : terrain_tiles) draw_hierarchy_node(ui_ctx, tile);
+            ui_ctx.tree_pop();
+        }
         ui_ctx.end_child();
     }
     // 拖放至空白区解除父子关系或实例化根预制体
@@ -460,7 +534,7 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
                 }
                 ui_ctx.same_line();
             }
-            if (ui_ctx.button("新建战斗训练场")) build_third_person_scene();
+            if (ui_ctx.button("新建战斗训练场")) create_scene(SceneTemplate::ThirdPerson);
         }
     }
     const vx::math::Vec2 avail = ui_ctx.content_region_avail();
@@ -591,11 +665,15 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
         }
 
         const auto* name = is_selected_valid() ? scene().world().try_get<vx::engine::NameComponent>(selected_) : nullptr;
-        const float badge_width = name ? std::max(50.0f, ui_ctx.calc_text_size(name->name).x) : 50.0f;
-        ui_ctx.draw_rect_filled({origin.x+5, origin.y+5}, {origin.x+17+badge_width, origin.y+(name ? 49 : 29)},
+        constexpr std::string_view view_label = "用户透视";
+        const auto label_size = ui_ctx.calc_text_size(view_label);
+        const float badge_width = name ? std::max(label_size.x, ui_ctx.calc_text_size(name->name).x) : label_size.x;
+        const float line_step = label_size.y + 7.0f;
+        const float badge_height = label_size.y + 10.0f + (name ? line_step : 0.0f);
+        ui_ctx.draw_rect_filled({origin.x+5, origin.y+5}, {origin.x+17+badge_width, origin.y+5+badge_height},
                                 {0.07f,0.08f,0.10f,0.70f}, 3.0f);
-        ui_ctx.draw_text_at({origin.x+11, origin.y+10}, "用户透视", {0.95f,0.95f,0.95f,1});
-        if (name) ui_ctx.draw_text_at({origin.x+11, origin.y+30}, name->name, {1.0f,0.66f,0.27f,1});
+        ui_ctx.draw_text_at({origin.x+11, origin.y+10}, view_label, {0.95f,0.95f,0.95f,1});
+        if (name) ui_ctx.draw_text_at({origin.x+11, origin.y+10+line_step}, name->name, {1.0f,0.66f,0.27f,1});
     } else {
         const bool paused = (editor_state_ == EditorState::Pause);
         const auto player_e = find_first_character_entity();

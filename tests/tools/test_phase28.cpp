@@ -147,6 +147,29 @@ const test::TestRegistrar kPhase28CharController{"phase28", "phase28_character_c
     test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Jump"});
 }};
 
+const test::TestRegistrar kSpringArmPreviewToPlay{"phase28", "spring_arm_preview_to_play", [] {
+    Scene scene;
+    physics::PhysicsWorld phys;
+    const auto hero = scene.spawn("Hero").with_position(WowLandmarkLayout::kHeroSpawn).entity();
+    const auto camera = scene.spawn("MainCamera").with_camera({.primary = true}).entity();
+    scene.update_transforms();
+    auto& tf = scene.world().get<TransformComponent>(camera);
+    SpringArmCameraComponent arm{};
+    apply_wow_camera_preset(arm);
+    arm.target_entity = hero;
+    arm.pitch_deg = -16.0f;
+    arm.arm_length = 7.8f;
+    test::require_true(preview_spring_arm_camera(scene.world(), tf, arm));
+    const auto preview = tf.local.position;
+    for (int frame = 0; frame < 60; ++frame) {
+        step_spring_arm_camera(scene.world(), phys, camera, tf, arm, 1.0f / 60.0f);
+        test::expect_near(math::length(tf.local.position - preview), 0.0, 1e-5);
+    }
+    arm.add_zoom_delta(1.0f);
+    step_spring_arm_camera(scene.world(), phys, camera, tf, arm, 1.0f / 60.0f);
+    test::expect_true(arm.current_arm_length < 7.8f && arm.current_arm_length > arm.arm_length);
+}};
+
 const test::TestRegistrar kPhase28SpringArm{"phase28", "phase28_spring_arm_camera_anti_clipping", [] {
     Scene scene;
     physics::PhysicsWorld phys;

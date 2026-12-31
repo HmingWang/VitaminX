@@ -868,10 +868,11 @@ void UiContext::apply_editor_theme() {
     impl_->editor_theme = true;
     auto& s = ImGui::GetStyle();
     ImGui::StyleColorsDark(&s);
-    s.WindowPadding = {8, 7};
-    s.FramePadding = {6, 3};
-    s.ItemSpacing = {5, 4};
-    s.ItemInnerSpacing = {5, 3};
+    s.WindowPadding = {6, 5};
+    // 11 像素字号下保留 17 像素的控件高度和双字按钮的点击宽度。
+    s.FramePadding = {7, 3};
+    s.ItemSpacing = {4, 3};
+    s.ItemInnerSpacing = {4, 2};
     s.WindowRounding = 4;
     s.FrameRounding = 3;
     s.TabRounding = 4;
@@ -884,7 +885,7 @@ void UiContext::apply_editor_theme() {
     s.TabBarOverlineSize = 2;
     s.ScrollbarSize = 10;
     s.DockingSeparatorSize = 4;
-    s.IndentSpacing = 16;
+    s.IndentSpacing = 14;
     s.TreeLinesFlags = ImGuiTreeNodeFlags_DrawLinesFull;
     auto* c = s.Colors;
     auto gray = [](float v) { return ImVec4{v, v, v, 1}; };
@@ -1092,6 +1093,12 @@ math::Vec2 UiContext::mouse_delta() const {
     return {d.x, d.y};
 }
 
+void UiContext::reset_tree_view() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::GetStateStorage()->Clear();
+    ImGui::SetScrollY(0.0f);
+}
+
 bool UiContext::tree_node_ex(std::string_view label, bool is_leaf, bool is_selected, bool default_open) {
     ImGui::SetCurrentContext(impl_->ctx);
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick |
@@ -1203,6 +1210,21 @@ bool UiContext::begin_popup_context_item(std::string_view id) {
     ImGui::SetCurrentContext(impl_->ctx);
     const std::string s = to_null_terminated(id);
     return ImGui::BeginPopupContextItem(id.empty() ? nullptr : s.c_str());
+}
+
+bool UiContext::begin_modal(std::string_view title, f32 width) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    const auto name = to_null_terminated(title);
+    if (!ImGui::IsPopupOpen(name.c_str())) ImGui::OpenPopup(name.c_str());
+    const auto* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(width, viewport->WorkSize.x), 0.0f});
+    return ImGui::BeginPopupModal(name.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+}
+
+void UiContext::close_current_popup() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::CloseCurrentPopup();
 }
 
 void UiContext::end_popup() {

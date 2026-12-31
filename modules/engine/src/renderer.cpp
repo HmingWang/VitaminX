@@ -808,8 +808,7 @@ Status SceneRenderer::load_environment_hdr(
 }
 
 void SceneRenderer::destroy_hdr_targets(rhi::IDevice& device) {
-    history_valid_ = false;
-    temporal_frame_ = 0;
+    reset_temporal_history();
     safe_destroy_bg(device, history_tonemap_);
     safe_destroy_bg(device, history_fxaa_);
     safe_destroy_tex(device, history_color_);
@@ -1200,12 +1199,10 @@ Result<RenderStats> SceneRenderer::render_scene(
     const bool is_vulkan_headless =
         (device.info().backend == rhi::BackendType::Vulkan && device.info().headless);
     const bool temporal = use_ssao_fxaa && pp.enable_taa && (use_offscreen || !is_vulkan_headless);
-    if (!temporal) history_valid_ = false;
-    if (temporal) {
-        // 八帧低差异采样；剔除和阴影保持未抖动投影。
-        static constexpr math::Vec2 jitter[]{{0,-0.167f},{-0.25f,0.167f},{0.25f,-0.389f},{-0.375f,-0.056f},
-            {0.125f,0.278f},{-0.125f,-0.278f},{0.375f,0.056f},{-0.438f,0.389f}};
-        const auto j = jitter[temporal_frame_++ % 8u];
+    if (!temporal) {
+        reset_temporal_history();
+    } else {
+        const auto j = pp.temporal_jitter(temporal_frame_++);
         proj_draw.cols[2].x += 2.0f * j.x / static_cast<f32>(std::max(1u,scene_size.x));
         proj_draw.cols[2].y += 2.0f * j.y / static_cast<f32>(std::max(1u,scene_size.y));
     }

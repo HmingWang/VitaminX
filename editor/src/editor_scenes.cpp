@@ -31,16 +31,60 @@ vx::engine::TextureAssetHandle VitaminXEditorApp::make_floor_normal() {
     return vx::engine::TextureAssetHandle::invalid();
 }
 
-void VitaminXEditorApp::build_default_scene() {
+void VitaminXEditorApp::create_scene(SceneTemplate scene_template) {
+    stop_play_mode();
+    renderer().reset_temporal_history();
     cleanup_animator_gpu_meshes();
     audio().stop_all();
+    preview_voice_ = vx::audio::VoiceHandle::invalid();
+    script_events().clear();
+    combat_state().clear();
+    // reset 只卸载地块，切换到普通场景时还需要关闭流式加载。
     seamless_world().reset(scene(), &assets(), &physics());
+    seamless_world().configure({});
     scene().clear();
+    scene().nav_grid().clear_obstacles();
     physics().clear();
     undo_stack_.clear();
     play_snapshot_.clear();
     selected_ = vx::ecs::Entity::invalid();
+    editor_cam_ = {};
+    hierarchy_search_.clear();
+    hierarchy_reset_pending_ = true;
+    preview_pose_ = false;
 
+    if (workspace_ == 3 && scene_template != SceneTemplate::ThirdPerson) {
+        workspace_ = 0;
+        show_console_ = true;
+    }
+    switch (scene_template) {
+        case SceneTemplate::Basic: build_basic_scene(); break;
+        case SceneTemplate::Empty: break;
+        case SceneTemplate::Showcase: build_showcase_scene(); break;
+        case SceneTemplate::ThirdPerson: build_third_person_scene(); break;
+        case SceneTemplate::SeamlessWorld: build_seamless_world_scene(); break;
+    }
+    set_inspected_entity(selected_);
+}
+
+void VitaminXEditorApp::build_basic_scene() {
+    spawn_primitive("地面", "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
+                    {0.0f, -0.5f, 0.0f}, {16.0f, 1.0f, 16.0f},
+                    {0.55f, 0.57f, 0.60f, 1.0f}, 0.0f, 0.8f, 0.0f, true, vx::physics::BodyType::Static);
+    scene().spawn("点光源")
+        .with_position({3.0f, 5.0f, 3.0f})
+        .with<vx::engine::PointLightComponent>(vx::engine::PointLightComponent{
+            .color = vx::math::Color::white(), .intensity = 8.0f, .range = 16.0f, .enabled = true,
+        });
+    scene().spawn("主相机")
+        .with_position(editor_cam_.position)
+        .with_rotation(vx::math::Quat::from_euler_xyz({vx::math::to_radians(editor_cam_.pitch_deg), 0.0f, 0.0f}))
+        .with_camera({.fov_y_deg = editor_cam_.fov_y_deg, .near_plane = editor_cam_.near_plane,
+                      .far_plane = editor_cam_.far_plane, .primary = true});
+    scene().update_transforms();
+}
+
+void VitaminXEditorApp::build_showcase_scene() {
     const auto checker = make_default_checker();
     const auto bevel_norm = make_floor_normal();
 
@@ -177,35 +221,18 @@ void VitaminXEditorApp::build_default_scene() {
 
     scene().update_transforms();
     selected_ = sphere;
-    set_inspected_entity(selected_);
 }
 
 void VitaminXEditorApp::build_seamless_world_scene() {
-    cleanup_animator_gpu_meshes();
-    audio().stop_all();
-    seamless_world().reset(scene(), &assets(), &physics());
-    scene().clear();
-    physics().clear();
-    undo_stack_.clear();
-    play_snapshot_.clear();
-    selected_ = vx::ecs::Entity::invalid();
-
     const auto handles = vx::engine::setup_wow_seamless_world(
         scene(), assets(), physics(), seamless_world(), true);
     selected_ = handles.hero;
-    set_inspected_entity(selected_);
     editor_cam_.far_plane = 600.0f;
     editor_cam_.focus_on(vx::engine::WowLandmarkLayout::kHeroSpawn + vx::math::Vec3{0.0f, 1.5f, 0.0f}, 16.0f);
-    vx::log::info("[Editor] 已创建 Phase 30 无缝大世界演示场景（旅店/矿洞/无尽之海/云巅浮空岛）");
+    vx::log::info("[Editor] 已创建无缝大世界示例（旅店/矿洞/无尽之海/云巅浮空岛）");
 }
 
 void VitaminXEditorApp::build_third_person_scene() {
-    cleanup_animator_gpu_meshes();
-    seamless_world().reset(scene(), &assets(), &physics());
-    scene().clear();
-    physics().clear();
-    selected_ = vx::ecs::Entity::invalid();
-
     const auto checker = make_default_checker();
     const auto bevel_norm = make_floor_normal();
 
@@ -428,8 +455,7 @@ void VitaminXEditorApp::build_third_person_scene() {
     scene().update_transforms();
     vx::engine::sync_bone_sockets(scene());
     selected_ = hero_e;
-    set_inspected_entity(selected_);
-    vx::log::info("[Editor] 已创建第三人称演示场景 (Phase 28/29)，点击 Play 即可在 PIE 视口内操控角色（挂点骨骼={}）", socket_bone);
+    vx::log::info("[Editor] 已创建第三人称训练场，点击播放即可在视口内操控角色（挂点骨骼={}）", socket_bone);
 }
 
 void VitaminXEditorApp::spawn_combat_enemy(vx::math::Vec3 pos) {

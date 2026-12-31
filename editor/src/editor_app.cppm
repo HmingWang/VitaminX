@@ -121,9 +121,14 @@ private:
     void stop_play_mode();
 
     // 默认纹理、场景模板与实体创建（editor_scenes.cpp）
+    enum class SceneTemplate { Basic, Empty, Showcase, ThirdPerson, SeamlessWorld };
+    std::optional<SceneTemplate> pending_scene_{};
+    void draw_new_scene_dialog(vx::ui::UiContext& ui_ctx);
+    void create_scene(SceneTemplate scene_template);
+    void build_basic_scene();
     vx::engine::TextureAssetHandle make_default_checker();
     vx::engine::TextureAssetHandle make_floor_normal();
-    void build_default_scene();
+    void build_showcase_scene();
     void build_third_person_scene();
     void build_seamless_world_scene();
     void spawn_combat_enemy(vx::math::Vec3 pos);
@@ -224,6 +229,8 @@ private:
     void draw_battle_inspector(vx::ui::UiContext& ui);
     void draw_action_tracks(vx::ui::UiContext& ui);
     std::string hierarchy_search_{};
+    bool hierarchy_default_open_{true};
+    bool hierarchy_reset_pending_{false};
     bool show_hierarchy_{true};
     bool show_viewport_{true};
     bool show_inspector_{true};

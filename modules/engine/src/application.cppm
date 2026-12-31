@@ -90,6 +90,7 @@ struct EngineConfig {
     OverlayConfig overlay{};
     u64 max_frames{0}; // 0 表示持续运行直到退出请求或关闭窗口
     SceneRendererConfig renderer{};
+    bool dark_title_bar{false}; // 请求深色原生标题栏，默认沿用系统外观
 };
 
 // 引擎应用基类：封装完整子系统生命周期与固定/可变帧率主循环

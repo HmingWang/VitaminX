@@ -40,6 +40,7 @@ void VitaminXEditorApp::load_scene(std::string_view vfs_path) {
         vx::log::error("[Editor] 加载场景失败 ({}): {}", vfs_path, st.error().format());
         return;
     }
+    renderer().reset_temporal_history();
     selected_ = vx::ecs::Entity::invalid();
     set_inspected_entity(selected_);
     undo_stack_.clear();

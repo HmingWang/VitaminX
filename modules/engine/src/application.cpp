@@ -580,6 +580,7 @@ Status Application::initialize(const EngineConfig& config) {
             .resizable = config_.resizable,
             .fullscreen = config_.fullscreen,
             .vulkan_compatible = (config_.backend != RendererBackend::Null),
+            .dark_title_bar = config_.dark_title_bar,
         });
         if (!win_res) {
             shutdown();

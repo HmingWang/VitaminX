@@ -11,21 +11,27 @@ using namespace vx;
 
 const test::TestRegistrar kEditorLayout{"ui", "editor_docking_and_reset", [] {
     ui::UiContext ui;
-    test::expect_ok(ui.initialize(15.0f));
+    test::expect_ok(ui.initialize(11.0f));
     ui.set_ini_filename({});
     ui.apply_editor_theme();
     platform::InputState input;
     math::Vec2 viewport{}, hierarchy{}, inspector{}, assets{};
     math::Vec3 position{1.0f, 2.0f, 3.0f};
     for (int frame = 0; frame < 6; ++frame) {
-        ui.begin_frame(input, {1280.0f, 720.0f}, 1.0f / 60.0f, 1.0f);
+        // 高分屏只提高光栅化密度，编辑器控件的逻辑高度应保持一致。
+        const float scale = frame < 3 ? 1.0f : 2.0f;
+        ui.begin_frame(input, {1280.0f, 720.0f}, 1.0f / 60.0f, scale);
         ui.setup_default_editor_docking(ui.dockspace_over_viewport(), "场景", "视口", "属性",
                                         "资产", "控制台", "环境", "性能", frame == 3);
         auto panel = [&](std::string_view name, math::Vec2& origin) {
             if (ui.begin_window(name)) {
                 origin = ui.cursor_screen_pos();
                 if (name == "属性") ui.drag_float3("位置", position);
-                if (name == "视口") ui.tool_button("移动", true);
+                if (name == "视口") {
+                    ui.tool_button("移动", true);
+                    test::expect_near(ui.calc_text_size("移动").y, 11.0);
+                    test::expect_near(ui.cursor_screen_pos().y - origin.y, 20.0);
+                }
                 ui.end_window();
             }
         };
@@ -139,6 +145,51 @@ const test::TestRegistrar kImGuiWidgetInteraction{"ui", "imgui_widgets_mouse_and
     input.on_mouse_move({900.0f, 600.0f}, {});
     run_frame();
     test::expect_true(!ui.wants_capture_mouse());
+}};
+
+const test::TestRegistrar kTreeViewReset{"ui", "tree_reset_clears_manual_expansion", [] {
+    ui::UiContext ui;
+    test::expect_ok(ui.initialize(15.0f));
+    ui.set_ini_filename({});
+    platform::InputState input;
+    math::Vec2 arrow{};
+    auto frame = [&](bool reset, bool default_open) {
+        bool opened = false;
+        ui.begin_frame(input, {800.0f, 600.0f}, 1.0f / 60.0f, 1.0f);
+        if (ui.begin_window("场景层级树", {40.0f, 40.0f}, {280.0f, 240.0f})) {
+            if (ui.begin_child("tree", {}, false)) {
+                if (reset) ui.reset_tree_view();
+                const auto row = ui.cursor_screen_pos();
+                arrow = {row.x + 7.0f, row.y + 7.0f};
+                opened = ui.tree_node_ex("地图地形", false, false, default_open);
+                if (opened) ui.tree_pop();
+                ui.end_child();
+            }
+            ui.end_window();
+        }
+        ui.end_frame();
+        (void)ui.take_texture_ops();
+        return opened;
+    };
+
+    input.begin_frame();
+    frame(false, true);
+    input.begin_frame();
+    test::expect_false(frame(true, false));
+    // 手动展开后，即使默认值仍是折叠，节点也应保持展开，直到再次全部收起。
+    input.begin_frame();
+    input.on_mouse_move(arrow, {});
+    frame(false, false);
+    input.begin_frame();
+    input.on_mouse_button(platform::MouseButton::Left, true);
+    frame(false, false);
+    input.begin_frame();
+    input.on_mouse_button(platform::MouseButton::Left, false);
+    test::expect_true(frame(false, false));
+    input.begin_frame();
+    test::expect_false(frame(true, false));
+    input.begin_frame();
+    test::expect_true(frame(true, true));
 }};
 
 const test::TestRegistrar kImGuiClippedChildWindow{"ui", "imgui_clipped_child_window_does_not_assert", [] {

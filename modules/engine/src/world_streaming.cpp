@@ -293,10 +293,6 @@ math::Color biome_vertex_color(f32 height, f32 sea_level, f32 normal_y) noexcept
     return lerp_color(base, rock, slope_rock * 0.78f);
 }
 
-math::Aabb zone_world_bounds(const math::Vec3& center, const math::Vec3& half_ext) noexcept {
-    return math::Aabb::from_center_extents(center, half_ext);
-}
-
 f32 signed_distance_to_box(const math::Vec3& p, const math::Vec3& center, const math::Vec3& half_ext) noexcept {
     const math::Vec3 q{
         std::abs(p.x - center.x) - half_ext.x,

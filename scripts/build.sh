@@ -49,7 +49,6 @@ if [[ "$UNAME_S" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
     LLVM_PREFIX="$(brew --prefix llvm 2>/dev/null || true)"
     if [[ -n "$LLVM_PREFIX" && -d "$LLVM_PREFIX/bin" ]]; then
         export PATH="$LLVM_PREFIX/bin:$PATH"
-        export LDFLAGS="-L$LLVM_PREFIX/lib/c++ -Wl,-rpath,$LLVM_PREFIX/lib/c++ ${LDFLAGS:-}"
         export CPPFLAGS="-I$LLVM_PREFIX/include ${CPPFLAGS:-}"
         echo "[VitaminX] Using Homebrew LLVM from: $LLVM_PREFIX"
     fi

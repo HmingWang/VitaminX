@@ -15,6 +15,32 @@ namespace {
 using namespace vx;
 using namespace vx::engine;
 
+// 编辑器的采样位置不依赖相机类型，独立运行仍默认使用八帧采样序列。
+static_assert([] {
+    constexpr PostProcessConfig editor{.enable_temporal_jitter = false};
+    constexpr PostProcessConfig runtime{};
+    for (u32 frame = 0; frame < 16; ++frame) {
+        if (editor.temporal_jitter(frame) != math::Vec2::zero()) return false;
+        const auto sample = runtime.temporal_jitter(frame);
+        if (sample == math::Vec2::zero() || sample != runtime.temporal_jitter(frame + 8)) return false;
+        if (sample == runtime.temporal_jitter(frame + 1)) return false;
+    }
+    return editor.enable_taa && editor.enable_fxaa;
+}());
+
+const test::TestRegistrar kStableEditorPlayback{"engine", "editor_playback_stable_projection", [] {
+    SceneRenderer renderer;
+    renderer.post_process().enable_temporal_jitter = false;
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        renderer.set_camera_override({.active = true});
+        test::expect_true(renderer.post_process().temporal_jitter(0) == math::Vec2::zero());
+        renderer.clear_camera_override();
+        for (u32 frame = 0; frame < 16; ++frame) {
+            test::expect_true(renderer.post_process().temporal_jitter(frame) == math::Vec2::zero());
+        }
+    }
+}};
+
 class TestApp final : public Application {
 public:
     u32 init_calls{0};

@@ -117,6 +117,8 @@ vx::Status VitaminXEditorApp::on_init() {
         }
     }
     if (options_.disable_hdr) renderer().post_process().enable_hdr = false;
+    // 编辑、播放和暂停共用固定采样位置，保留时域历史混合和 FXAA。
+    renderer().post_process().enable_temporal_jitter = false;
     ui().apply_editor_theme();
     if (!options_.capture_ui.empty()) {
         using enum vx::rhi::TextureUsage;
@@ -167,7 +169,7 @@ vx::Status VitaminXEditorApp::on_init() {
     if (options_.battle_workspace) {
         workspace_ = 3;
         show_console_ = false;
-        build_third_person_scene();
+        create_scene(SceneTemplate::ThirdPerson);
         if (!active_character_.empty()) {
             const auto hero = find_first_character_entity();
             auto* anim = hero.is_valid() ? scene().world().try_get<vx::engine::AnimatorComponent>(hero) : nullptr;
@@ -193,7 +195,7 @@ vx::Status VitaminXEditorApp::on_init() {
                                  +vx::math::Vec3{0,0.85f,0},2.70f);
         }
     } else {
-        build_default_scene();
+        create_scene(SceneTemplate::Showcase);
     }
     refresh_asset_entries();
     if (options_.package_scene && !pack_editor_project_pak())
@@ -261,24 +263,6 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
             [fdt](const vx::engine::TransformComponent& tf, vx::engine::ParticleEmitterComponent& em) {
                 vx::engine::update_particle_emitter(em, tf.world_matrix.cols[3].xyz(), fdt);
             });
-
-        const auto vp_sz = renderer().has_viewport_target()
-                               ? renderer().viewport_target_size()
-                               : desired_vp_size_;
-        const vx::f32 aspect = vp_sz.y > 0
-                                   ? static_cast<vx::f32>(vp_sz.x) / static_cast<vx::f32>(vp_sz.y)
-                                   : 16.0f / 9.0f;
-        renderer().set_camera_override({
-            .active = true,
-            .view = editor_cam_.view_matrix(),
-            .proj_cull = editor_cam_.projection_matrix(aspect, false),
-            .proj_draw = editor_cam_.projection_matrix(aspect, true),
-            .position = editor_cam_.position,
-            .fov_y_deg = editor_cam_.fov_y_deg,
-            .near_plane = editor_cam_.near_plane,
-        });
-    } else {
-        renderer().clear_camera_override();
     }
 
     // PIE 运行态允许在视口内按住左/右键操控 WoW 弹簧臂相机与角色转向
@@ -300,15 +284,17 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
         set_gameplay_mouse_allowed(false);
     }
 
-    // 输入处理：仅在编辑文本时拦截键盘快捷键，避免 Docking WantCaptureKeyboard 误吞
-    if (auto* win = window(); win && editor_state_ == EditorState::Edit) {
+    // 编辑文本或选择场景模板时，避免快捷键误操作当前场景。
+    if (auto* win = window(); win && editor_state_ == EditorState::Edit && !pending_scene_) {
         const auto& input = win->input();
         const bool typing_text = ui().wants_text_input();
         const bool ctrl_down = input.is_key_down(vx::platform::KeyCode::LeftCtrl) ||
                                input.is_key_down(vx::platform::KeyCode::RightCtrl);
 
         if (!typing_text && ctrl_down) {
-            if (input.is_key_pressed(vx::platform::KeyCode::Z)) {
+            if (input.is_key_pressed(vx::platform::KeyCode::N)) {
+                pending_scene_ = SceneTemplate::Basic;
+            } else if (input.is_key_pressed(vx::platform::KeyCode::Z)) {
                 perform_undo();
             } else if (input.is_key_pressed(vx::platform::KeyCode::Y)) {
                 perform_redo();
@@ -496,6 +482,7 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
 
 void VitaminXEditorApp::on_ui(vx::ui::UiContext& ui_ctx) {
     draw_main_menu_bar(ui_ctx);
+    if (pending_scene_) draw_new_scene_dialog(ui_ctx);
 
     const vx::u32 dock_id = ui_ctx.dockspace_over_viewport();
     ui_ctx.setup_default_editor_docking(
@@ -519,6 +506,27 @@ void VitaminXEditorApp::on_pre_render() {
             cur.x != desired_vp_size_.x || cur.y != desired_vp_size_.y) {
             (void)renderer().ensure_viewport_target(device(), assets(), desired_vp_size_.x, desired_vp_size_.y);
         }
+    }
+
+    // 输入、新建场景和视口尺寸都已确定，本帧绘制与拾取使用同一台编辑相机。
+    if (editor_state_ == EditorState::Edit) {
+        const auto vp_sz = renderer().has_viewport_target()
+                               ? renderer().viewport_target_size()
+                               : desired_vp_size_;
+        const vx::f32 aspect = vp_sz.y > 0
+                                   ? static_cast<vx::f32>(vp_sz.x) / static_cast<vx::f32>(vp_sz.y)
+                                   : 16.0f / 9.0f;
+        renderer().set_camera_override({
+            .active = true,
+            .view = editor_cam_.view_matrix(),
+            .proj_cull = editor_cam_.projection_matrix(aspect, false),
+            .proj_draw = editor_cam_.projection_matrix(aspect, true),
+            .position = editor_cam_.position,
+            .fov_y_deg = editor_cam_.fov_y_deg,
+            .near_plane = editor_cam_.near_plane,
+        });
+    } else {
+        renderer().clear_camera_override();
     }
 }
 

@@ -37,6 +37,7 @@ struct WindowDesc {
     bool fullscreen{false};
     bool vulkan_compatible{true};
     WindowBackend backend{WindowBackend::Auto};
+    bool dark_title_bar{false}; // 当前窗口单独启用，平台不支持时沿用系统外观
 };
 
 // 跨平台窗口抽象接口，底层 GLFW/OS 细节全部隐藏在实现单元内

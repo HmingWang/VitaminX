@@ -163,13 +163,12 @@ if (APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         target_compile_options(__cmake_cxx23 PRIVATE -include __float_infinity_nan.h)
     endif ()
 
-    # 当直接通过 CMake/VS Code preset 调用 Homebrew LLVM 时，补充 libc++ 搜索路径与 rpath。
+    # 只添加 Homebrew LLVM 的 libc++ 搜索目录，由 CMake 自动生成构建目录下的运行时搜索路径。
     get_filename_component(_vx_clang_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set(_vx_llvm_libcxx_dir "${_vx_clang_bin_dir}/../lib/c++")
     cmake_path(NORMAL_PATH _vx_llvm_libcxx_dir)
     if (EXISTS "${_vx_llvm_libcxx_dir}/libc++.dylib")
         link_directories("${_vx_llvm_libcxx_dir}")
-        add_link_options("-Wl,-rpath,${_vx_llvm_libcxx_dir}")
     endif ()
 endif ()
 

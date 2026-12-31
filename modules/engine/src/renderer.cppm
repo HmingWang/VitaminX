@@ -135,6 +135,7 @@ struct PostProcessConfig {
     bool enable_ssao{true};
     bool enable_fxaa{true};
     bool enable_taa{true};
+    bool enable_temporal_jitter{true};
     bool enable_water_optics{true};
     bool enable_contact_shadows{true};
     f32 fog_density{0.0045f};
@@ -160,6 +161,16 @@ struct PostProcessConfig {
     math::Color sky_zenith{0.08f, 0.22f, 0.50f, 1.0f};
     math::Color sky_horizon{0.50f, 0.66f, 0.86f, 1.0f};
     math::Color sky_ground{0.08f, 0.09f, 0.12f, 1.0f};
+
+    // 采样偏移属于视口的后处理设置，切换场景相机时保持不变。
+    constexpr math::Vec2 temporal_jitter(u32 frame) const noexcept {
+        if (!enable_taa || !enable_temporal_jitter) return {};
+        constexpr math::Vec2 samples[]{
+            {0, -0.167f}, {-0.25f, 0.167f}, {0.25f, -0.389f}, {-0.375f, -0.056f},
+            {0.125f, 0.278f}, {-0.125f, -0.278f}, {0.375f, 0.056f}, {-0.438f, 0.389f},
+        };
+        return samples[frame % std::size(samples)];
+    }
 };
 
 // 单帧渲染统计信息
@@ -273,8 +284,18 @@ public:
     const PostProcessConfig& post_process() const noexcept { return config_.post_process; }
 
     // 外部相机覆盖（开启后优先替代场景主相机）
-    void set_camera_override(const CameraOverride& cam) noexcept { camera_override_ = cam; }
-    void clear_camera_override() noexcept { camera_override_.active = false; }
+    void reset_temporal_history() noexcept {
+        history_valid_ = false;
+        temporal_frame_ = 0;
+    }
+    void set_camera_override(const CameraOverride& cam) noexcept {
+        if (cam.active != camera_override_.active) reset_temporal_history();
+        camera_override_ = cam;
+    }
+    void clear_camera_override() noexcept {
+        if (camera_override_.active) reset_temporal_history();
+        camera_override_.active = false;
+    }
     const CameraOverride& camera_override() const noexcept { return camera_override_; }
 
     // 离屏 3D 视口渲染目标（供编辑器嵌入 ImGui Viewport 窗口）

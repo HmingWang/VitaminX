@@ -6,6 +6,22 @@ module;
 #endif
 #include <GLFW/glfw3.h>
 
+#if defined(__APPLE__)
+#define GLFW_EXPOSE_NATIVE_COCOA
+#include <GLFW/glfw3native.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+// AppKit 的外观名称是公开的字符串对象，在纯 C++ 中只需传递其对象指针。
+extern "C" id const NSAppearanceNameDarkAqua API_AVAILABLE(macos(10.14));
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#include <dwmapi.h>
+#endif
+
 module vx.platform;
 
 import std;
@@ -22,6 +38,36 @@ namespace {
 // 简单引用计数管理 glfwInit / glfwTerminate 生命周期
 std::atomic<u32> g_glfw_window_count{0};
 std::atomic<bool> g_glfw_initialized{false};
+
+#if defined(__APPLE__) || defined(_WIN32)
+void apply_dark_title_bar(GLFWwindow* handle) noexcept {
+#if defined(__APPLE__)
+    if (__builtin_available(macOS 10.14, *)) {
+        const auto window = glfwGetCocoaWindow(handle);
+        const auto appearance_class = objc_lookUpClass("NSAppearance");
+        if (!window || !appearance_class) return;
+
+        // 只修改当前 NSWindow，保留原生标题栏与窗口控制按钮。
+        using AppearanceNamed = id (*)(Class, SEL, id);
+        using SetAppearance = void (*)(id, SEL, id);
+        const auto dark = reinterpret_cast<AppearanceNamed>(objc_msgSend)(
+            appearance_class, sel_registerName("appearanceNamed:"), NSAppearanceNameDarkAqua);
+        if (dark) {
+            reinterpret_cast<SetAppearance>(objc_msgSend)(window, sel_registerName("setAppearance:"), dark);
+        }
+    }
+#elif defined(_WIN32)
+    const HWND window = glfwGetWin32Window(handle);
+    if (!window) return;
+    const BOOL dark = TRUE;
+    const COLORREF background = RGB(30, 30, 30);
+    const COLORREF foreground = RGB(232, 232, 232);
+    (void)DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    (void)DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &background, sizeof(background));
+    (void)DwmSetWindowAttribute(window, DWMWA_TEXT_COLOR, &foreground, sizeof(foreground));
+#endif
+}
+#endif
 
 // 将 Unicode 码点编码为 1–4 字节 UTF-8 字符串（供 GLFW 字符回调使用）
 std::string encode_utf8(unsigned int cp) {
@@ -472,6 +518,10 @@ Result<std::unique_ptr<IWindow>> create_glfw_window_impl(const WindowDesc& desc)
         }
     }
 
+#if defined(__APPLE__) || defined(_WIN32)
+    // 先配置标题栏再显示，避免浅色系统主题下启动时闪白。
+    if (desc.dark_title_bar && !monitor) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+#endif
     GLFWwindow* handle = glfwCreateWindow(
         create_w,
         create_h,
@@ -488,6 +538,12 @@ Result<std::unique_ptr<IWindow>> create_glfw_window_impl(const WindowDesc& desc)
                    std::format("glfwCreateWindow 失败: {}", msg));
     }
 
+#if defined(__APPLE__) || defined(_WIN32)
+    if (desc.dark_title_bar) {
+        apply_dark_title_bar(handle);
+        if (!monitor) glfwShowWindow(handle);
+    }
+#endif
     return std::unique_ptr<IWindow>(new GlfwWindow(
         handle,
         monitor != nullptr,

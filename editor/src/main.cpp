@@ -13,6 +13,8 @@ int main(int argc, char** argv) {
     cfg.app_name = "VitaminX - Visual Editor";
     cfg.window_width = 1280;
     cfg.window_height = 720;
+    cfg.ui_font_size = 11.0f;
+    cfg.dark_title_bar = true;
     cfg.backend = vx::engine::RendererBackend::Auto;
     cfg.overlay.show_perf_hud = false;
     cfg.overlay.show_inspector_hud = false;

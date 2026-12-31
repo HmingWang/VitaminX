@@ -1121,6 +1121,8 @@ bool preview_spring_arm_camera(
     arm.pitch_deg = std::clamp(arm.pitch_deg, lo_pitch, hi_pitch);
 
     arm.smoothed_pivot = target_pos + arm.target_offset;
+    // 进入播放时从预览距离继续平滑，避免先向旧预设距离回缩。
+    arm.smoothed_target_arm_length = target_arm_len;
     arm.current_arm_length = target_arm_len;
     arm.hit_distance = target_arm_len;
     arm.collision_hit = false;

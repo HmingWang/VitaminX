@@ -141,6 +141,8 @@ public:
     math::Vec2 mouse_delta() const;
 
     // 树形、拖放、子窗口、右键菜单、宽度与按钮配色
+    // 仅在树独占的子窗口内调用，清除该窗口的控件状态并滚回顶部。
+    void reset_tree_view();
     bool tree_node_ex(std::string_view label, bool is_leaf, bool is_selected, bool default_open = true);
     void tree_pop();
     bool begin_drag_drop_source();
@@ -156,6 +158,9 @@ public:
     void end_child();
     bool begin_popup_context_window(std::string_view id = {});
     bool begin_popup_context_item(std::string_view id = {});
+    // 在需要显示时逐帧调用，返回 true 后须配对 end_popup()。
+    bool begin_modal(std::string_view title, f32 width);
+    void close_current_popup();
     void end_popup();
     void set_next_item_width(f32 width);
     void push_button_colors(math::Color normal, math::Color hovered, math::Color active);
