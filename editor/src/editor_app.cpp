@@ -106,6 +106,14 @@ vx::Status VitaminXEditorApp::on_mount_vfs(vx::io::VirtualFileSystem& vfs) {
 
 vx::Status VitaminXEditorApp::on_init() {
     log_buffer_.attach_to_default_logger();
+    if (!options_.project.empty()) {
+        if (auto st = open_project(); !st) return st;
+        if (!options_.source.empty()) {
+            auto model = register_model(options_.source);
+            if (!model) return std::unexpected(model.error());
+            active_character_ = model->path();
+        }
+    }
     if (options_.disable_hdr) renderer().post_process().enable_hdr = false;
     ui().apply_editor_theme();
     if (!options_.capture_ui.empty()) {
@@ -140,7 +148,8 @@ vx::Status VitaminXEditorApp::on_init() {
         vx::log::warn("[Editor] 创建离屏视口纹理失败: {}", st.error().format());
     }
 
-    if (vfs().stat(kEditorAssetsDir).is_directory) {
+    if (!options_.project.empty()) asset_dir_ = "/project/Content";
+    else if (vfs().stat(kEditorAssetsDir).is_directory) {
         asset_dir_ = std::string{kEditorAssetsDir};
     } else if (vfs().stat(kEditorRootDir).is_directory) {
         asset_dir_ = std::string{kEditorRootDir};
@@ -253,7 +262,7 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
             } else if (input.is_key_pressed(vx::platform::KeyCode::Y)) {
                 perform_redo();
             } else if (input.is_key_pressed(vx::platform::KeyCode::S)) {
-                save_scene(kDefaultScenePath);
+                save_scene(scene_path());
             }
         }
 

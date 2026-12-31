@@ -11,6 +11,7 @@ target_sources(vx_editor
         src/editor_app.cpp
         src/editor_scenes.cpp
         src/editor_assets.cpp
+        src/editor_project.cpp
         src/editor_panels.cpp
         src/editor_battle.cpp
         src/main.cpp

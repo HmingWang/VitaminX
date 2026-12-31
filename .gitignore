@@ -19,3 +19,8 @@ imgui_log.txt
 .DS_Store
 Thumbs.db
 *.glb
+/editor/assets/Tifa/
+/projects/Local/
+/projects/*/Cache/
+/projects/*/Builds/
+/projects/*/Saved/

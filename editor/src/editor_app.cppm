@@ -58,7 +58,15 @@ enum class AssetFilter : vx::u8 {
     Audio,
 };
 
+struct ProjectAsset {
+    std::string guid, source;
+    std::vector<std::string> dependencies;
+    std::string path() const { return "/project/Content/" + guid + ".glb"; }
+};
+
 struct EditorOptions {
+    std::filesystem::path project{};
+    std::string source{};
     bool headless{false};
     bool disable_hdr{false};
     bool battle_workspace{false};
@@ -222,6 +230,13 @@ private:
     bool console_show_error_{true};
     std::string console_filter_{};
 
+    std::vector<ProjectAsset> catalog_{};
+    std::string active_character_{};
+    vx::Status open_project();
+    vx::Result<ProjectAsset> register_model(std::string source);
+    std::string_view scene_path() const {
+        return options_.project.empty() ? kDefaultScenePath : "/project/Content/main.json";
+    }
     std::string asset_dir_{std::string{kEditorRootDir}};
     AssetFilter asset_filter_{AssetFilter::All};
     std::string asset_search_{};

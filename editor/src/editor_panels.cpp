@@ -30,10 +30,10 @@ void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
             stop_play_mode();
             build_seamless_world_scene();
         }
-        if (ui_ctx.menu_item("保存场景", "Ctrl+S")) save_scene(kDefaultScenePath);
+        if (ui_ctx.menu_item("保存场景", "Ctrl+S")) save_scene(scene_path());
         if (ui_ctx.menu_item("加载场景 (editor_scene.json)")) {
             stop_play_mode();
-            load_scene(kDefaultScenePath);
+            load_scene(scene_path());
         }
         ui_ctx.separator();
         if (ui_ctx.menu_item("保存选中为预制体 (.vxprefab.json)", {}, false, is_selected_valid())) {
