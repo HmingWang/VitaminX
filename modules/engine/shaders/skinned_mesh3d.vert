@@ -38,6 +38,8 @@ layout(location = 2) in vec4 in_color;
 layout(location = 3) in vec2 in_uv;
 layout(location = 4) in vec4 in_joints;
 layout(location = 5) in vec4 in_weights;
+layout(location = 6) in vec4 in_extra;
+layout(location = 7) in vec4 in_weight2;
 
 layout(location = 0) out vec3 out_world_pos;
 layout(location = 1) out vec3 out_world_normal;
@@ -49,12 +51,17 @@ layout(location = 6) out vec4 out_extra_params;
 
 void main() {
     ivec4 j = clamp(ivec4(in_joints + 0.5), ivec4(0), ivec4(255));
-    float wsum = in_weights.x + in_weights.y + in_weights.z + in_weights.w;
+    ivec4 h = clamp(ivec4(in_extra + 0.5), ivec4(0), ivec4(255));
+    float wsum = dot(in_weights+in_weight2,vec4(1.0));
     mat4 skin = (wsum > 1e-4)
         ? ((u_skin.joints[j.x] * in_weights.x +
             u_skin.joints[j.y] * in_weights.y +
             u_skin.joints[j.z] * in_weights.z +
-            u_skin.joints[j.w] * in_weights.w) / wsum)
+            u_skin.joints[j.w] * in_weights.w +
+            u_skin.joints[h.x] * in_weight2.x +
+            u_skin.joints[h.y] * in_weight2.y +
+            u_skin.joints[h.z] * in_weight2.z +
+            u_skin.joints[h.w] * in_weight2.w) / wsum)
         : mat4(1.0);
     vec4 local_pos = skin * vec4(in_pos, 1.0);
     vec3 local_n = normalize(mat3(skin) * in_normal);

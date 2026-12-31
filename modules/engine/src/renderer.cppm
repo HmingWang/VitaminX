@@ -121,7 +121,7 @@ static_assert(std::is_trivially_copyable_v<ShadowPushConstants> && sizeof(Shadow
 
 // 骨骼调色板 Uniform 布局：256 * 64 = 16384B
 struct SkinUniformData {
-    std::array<math::Mat4, kMaxSkinJoints> joints{};
+    std::array<math::Mat4, kDrawSkinJoints> joints{};
 };
 
 static_assert(std::is_trivially_copyable_v<SkinUniformData> && sizeof(SkinUniformData) == 16384);

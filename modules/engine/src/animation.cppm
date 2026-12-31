@@ -1,11 +1,11 @@
 // ============================================================================
 // 模块分区：vx.engine:animation（骨骼蒙皮动画、交叉融合、状态机与事件）
-// 功能：定义 80 字节蒙皮顶点布局、最多 256 骨骼的 Skeleton / AnimationClip
+// 功能：定义 112 字节蒙皮顶点布局、最多 1024 骨骼的 Skeleton / AnimationClip
 //       数据结构、关键帧事件、双剪辑交叉淡入淡出混合（Crossfade）、轻量动画
 //       状态机（AnimationStateMachine）、全局骨骼姿态导出（供骨骼挂点 Socket），
 //       多材质子网格蒙皮资产与完整 glTF 2.0 骨骼动画加载接口。
 // 核心接口：
-//   kMaxSkinJoints (256), SkinnedVertex3D（80B）, Joint, Skeleton
+//   kMaxSkinJoints (1024), SkinnedVertex3D（112B）, Joint, Skeleton
 //   SkinnedSubMesh, GpuSkinnedSubMesh, AnimationEvent, AnimationChannel, AnimationClip
 //   SkeletonAsset, GpuSkinnedMesh, AnimationStateMachine, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation(), advance_animator()
@@ -33,9 +33,10 @@ import :loaders;
 
 export namespace vx::engine {
 
-inline constexpr usize kMaxSkinJoints = 256;
+inline constexpr usize kMaxSkinJoints = 1024;
+inline constexpr usize kDrawSkinJoints = 256;
 
-// GPU 骨骼蒙皮顶点布局：12 + 12 + 16 + 8 + 16 + 16 = 80 字节
+// GPU 骨骼蒙皮顶点布局：12 + 12 + 16 + 8 + 16 + 16 = 112 字节
 struct SkinnedVertex3D {
     math::Vec3 position{math::Vec3::zero()};
     math::Vec3 normal{math::Vec3::up()};
@@ -43,9 +44,11 @@ struct SkinnedVertex3D {
     math::Vec2 uv{0.0f, 0.0f};
     math::Vec4 joint_indices{0.0f, 0.0f, 0.0f, 0.0f};
     math::Vec4 joint_weights{1.0f, 0.0f, 0.0f, 0.0f};
+    math::Vec4 extra_indices{0,0,0,0};
+    math::Vec4 extra_weights{0,0,0,0};
 };
 
-static_assert(std::is_trivially_copyable_v<SkinnedVertex3D> && sizeof(SkinnedVertex3D) == 80);
+static_assert(std::is_trivially_copyable_v<SkinnedVertex3D> && sizeof(SkinnedVertex3D) == 112);
 
 // 骨骼节点定义（pre_transform 保存非骨骼中间 Pivot 父节点的累积变换）
 struct Joint {
@@ -88,6 +91,7 @@ struct AnimationClip {
 
 // 按材质分组的 CPU 蒙皮子网格
 struct SkinnedSubMesh {
+    std::vector<u32> palette{};
     u32 index_offset{0};
     u32 index_count{0};
     math::Color base_color{math::Color::white()};
@@ -100,6 +104,7 @@ struct SkinnedSubMesh {
 
 // 按材质分组的 GPU 蒙皮子网格
 struct GpuSkinnedSubMesh {
+    std::vector<u32> palette{};
     u32 index_offset{0};
     u32 index_count{0};
     TextureAssetHandle albedo_texture{TextureAssetHandle::invalid()};
@@ -262,7 +267,7 @@ SkeletonAsset make_demo_skinned_beacon();
 // 快速检测 glTF/GLB 文件是否包含 skins 骨骼蒙皮定义
 bool has_gltf_skin(const io::VirtualFileSystem& vfs, std::string_view virtual_path);
 
-// 完整 glTF 2.0 骨骼动画加载器（支持最多 256 骨骼、中间 Pivot 父节点、多材质贴图与流式动画解析）
+// 完整 glTF 2.0 骨骼动画加载器（支持最多 1024 骨骼、中间 Pivot 父节点、多材质贴图与流式动画解析）
 Result<SkeletonAsset> load_gltf_skinned_asset(
     const io::VirtualFileSystem& vfs,
     std::string_view virtual_path);

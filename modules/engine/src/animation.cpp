@@ -518,6 +518,12 @@ Result<GpuSkinnedMesh> create_gpu_skinned_mesh(
         out.submeshes.reserve(asset.submeshes.size());
         for (const auto& sm : asset.submeshes) {
             GpuSkinnedSubMesh gsm{};
+            if (sm.palette.size()>kDrawSkinJoints ||
+                std::ranges::any_of(sm.palette,[](u32 j){return j>=kMaxSkinJoints;})) {
+                destroy_gpu_skinned_mesh(device,out);
+                return err(ErrorCode::InvalidArgument,"子网格调色板无效");
+            }
+            gsm.palette = sm.palette;
             gsm.index_offset = sm.index_offset;
             gsm.index_count = sm.index_count;
             gsm.base_color = sm.base_color;
@@ -1490,7 +1496,8 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
         return err(ErrorCode::InvalidArgument, "glTF skin 缺少 joints");
     }
     const auto& joints_arr = *joints_val->as_array();
-    const usize joint_count = std::min(joints_arr.size(), kMaxSkinJoints);
+    if (joints_arr.size()>kMaxSkinJoints) return err(ErrorCode::InvalidArgument,"骨架超过 1024 个节点");
+    const usize joint_count = joints_arr.size();
 
     std::unordered_map<i32, u32> node_to_joint;
     node_to_joint.reserve(joint_count);
@@ -1664,6 +1671,17 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                 }
             }
 
+            auto second = [&](std::string_view key) -> std::optional<SkAccessorView> {
+                const auto* val = attrs->find(key);
+                if (!val) return {};
+                const auto index = val->as_i64().value_or(-1);
+                if (index < 0) return {};
+                auto view = sk_resolve_accessor(accessors,views,buffers,static_cast<usize>(index));
+                if (!view || view->component_count != 4 || view->count != pos_view->count) return {};
+                return *view;
+            };
+            const auto extra_joints = second("JOINTS_1");
+            const auto extra_weights = second("WEIGHTS_1");
             auto read_sk_vert = [&](usize vi) -> SkinnedVertex3D {
                 SkinnedVertex3D v{};
                 const byte* pp = pos_view->base_ptr + vi * pos_view->stride;
@@ -1710,7 +1728,19 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                         sk_read_scalar(wp + csz * 2u, wgt_view->component_type, wgt_view->normalized),
                         sk_read_scalar(wp + csz * 3u, wgt_view->component_type, wgt_view->normalized),
                     };
-                    const f32 sum = w.x + w.y + w.z + w.w;
+                    f32 sum = w.x + w.y + w.z + w.w;
+                    if (extra_joints && extra_weights) {
+                        for (usize k=0;k<4;++k) {
+                            const auto read = [&](const SkAccessorView& view) {
+                                return sk_read_scalar(view.base_ptr + vi*view.stride + k*sk_comp_size(view.component_type),
+                                                      view.component_type, view.normalized);
+                            };
+                            v.extra_indices[k] = std::clamp(read(*extra_joints),0.0f,static_cast<f32>(joint_count-1));
+                            v.extra_weights[k] = read(*extra_weights);
+                            sum += v.extra_weights[k];
+                        }
+                        if (sum>1e-5f) v.extra_weights = v.extra_weights / sum;
+                    }
                     if (sum > 1e-5f) {
                         w = w / sum;
                     } else {
@@ -1761,6 +1791,7 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
     }
 
     // 拼接材质分组索引缓冲区并生成 SkinnedSubMesh
+    std::vector<bool> mapped(asset.vertices.size());
     for (i32 mat_idx : mat_order) {
         const auto& grp = indices_by_mat[mat_idx];
         if (grp.empty()) continue;
@@ -1775,6 +1806,28 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
             sm.emissive_strength = m.emissive_strength;
             sm.albedo_image = m.albedo_image;
             sm.normal_image = m.normal_image;
+        }
+        if (joint_count>kDrawSkinJoints) {
+            // 同一图元的顶点只写入本材质，每个顶点仅重映射一次。
+            std::unordered_map<u32,u32> local;
+            for (const auto index : grp) {
+                if (mapped[index]) continue;
+                mapped[index] = true;
+                auto& v = asset.vertices[index];
+                for (usize k=0;k<8;++k) {
+                    auto& j = k<4 ? v.joint_indices[k] : v.extra_indices[k-4];
+                    const auto weight = k<4 ? v.joint_weights[k] : v.extra_weights[k-4];
+                    if (!(weight>0)) { j=0; continue; }
+                    if (!(j>=0 && j<static_cast<f32>(joint_count)))
+                        return err(ErrorCode::InvalidArgument,"蒙皮索引无效");
+                    const auto id = static_cast<u32>(j);
+                    auto [it,added] = local.emplace(id,static_cast<u32>(sm.palette.size()));
+                    if (added) sm.palette.push_back(id);
+                    j = static_cast<f32>(it->second);
+                }
+            }
+            if (sm.palette.size()>kDrawSkinJoints)
+                return err(ErrorCode::InvalidArgument,"同材质骨骼超过 256 个，请拆分材质");
         }
         asset.indices.insert(asset.indices.end(), grp.begin(), grp.end());
         asset.submeshes.push_back(sm);

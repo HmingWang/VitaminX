@@ -567,6 +567,8 @@ Status SceneRenderer::initialize(
                     {3, 0, rhi::Format::R32G32_Float, 40},
                     {4, 0, rhi::Format::R32G32B32A32_Float, 48},
                     {5, 0, rhi::Format::R32G32B32A32_Float, 64},
+                    {6, 0, rhi::Format::R32G32B32A32_Float, 80},
+                    {7, 0, rhi::Format::R32G32B32A32_Float, 96},
                 },
                 .topology = rhi::PrimitiveTopology::TriangleList,
                 .cull_mode = rhi::CullMode::None,
@@ -1617,6 +1619,7 @@ Result<RenderStats> SceneRenderer::render_scene(
         // 绘制骨骼蒙皮网格（每实体独立 SkinUBO 槽位 + 子网格 PBR 贴图）
         if (!skinned_list.empty() && active_skin.is_valid()) {
             c->bind_pipeline(active_skin);
+            usize next_slot = skinned_list.size();
             for (usize si = 0; si < skinned_list.size(); ++si) {
                 const auto& sk = skinned_list[si];
                 const rhi::BufferHandle ubo = ensure_skin_ubo_slot(device, si);
@@ -1624,7 +1627,7 @@ Result<RenderStats> SceneRenderer::render_scene(
                     continue;
                 }
                 SkinUniformData su{};
-                su.joints = sk.anim->bone_palette;
+                std::copy_n(sk.anim->bone_palette.begin(), su.joints.size(), su.joints.begin());
                 (void)device.write_buffer(ubo, std::as_bytes(std::span{&su, 1}), 0);
 
                 c->bind_vertex_buffer(0, sk.anim->gpu_mesh.vertex_buffer, 0);
@@ -1632,8 +1635,16 @@ Result<RenderStats> SceneRenderer::render_scene(
 
                 if (!sk.anim->gpu_mesh.submeshes.empty()) {
                     for (const auto& sub : sk.anim->gpu_mesh.submeshes) {
+                        auto draw_ubo = ubo;
+                        if (!sub.palette.empty()) {
+                            draw_ubo = ensure_skin_ubo_slot(device,next_slot++);
+                            if (!draw_ubo.is_valid()) continue;
+                            for (usize k=0; k<sub.palette.size(); ++k)
+                                su.joints[k] = sk.anim->bone_palette[sub.palette[k]];
+                            (void)device.write_buffer(draw_ubo,std::as_bytes(std::span{&su,1}),0);
+                        }
                         auto bg_res = get_or_create_skinned_bind_group(
-                            device, assets, ubo, sub.albedo_texture, sub.normal_texture);
+                            device, assets, draw_ubo, sub.albedo_texture, sub.normal_texture);
                         if (!bg_res) {
                             draw_status = std::unexpected(bg_res.error());
                             return;
