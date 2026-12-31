@@ -86,3 +86,14 @@ if 'FINISHED' not in bpy.ops.export_scene.gltf(filepath=str(output),export_forma
         export_animations=False,export_skins=True,export_influence_nb=8,
         export_vertex_color='NONE',export_image_format='AUTO',export_yup=True):
     raise ValueError("导出角色失败")
+
+# 只运行随编辑器发布的预设，项目文件仅提供数据。
+if config.get("humanoid",True):
+    import runpy
+    library = runpy.run_path(str(Path(__file__).with_name("humanoid.py")))
+    mapped = library["bake"](output,config)
+    print("人形动画骨骼",mapped)
+    if "bones" not in config:
+        settings = json.loads(profile.read_text(encoding="utf-8-sig"))
+        settings["bones"] = mapped
+        profile.write_text(json.dumps(settings,indent=2,ensure_ascii=False),encoding="utf-8")
