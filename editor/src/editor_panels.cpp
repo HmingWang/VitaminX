@@ -826,6 +826,18 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
         refresh_asset_entries();
     }
     ui_ctx.same_line();
+    if (!options_.project.empty()) {
+        if (ui_ctx.button("项目")) {
+            asset_dir_ = "/project";
+            refresh_asset_entries();
+        }
+        ui_ctx.same_line();
+        if (ui_ctx.button("批量导入 FBX")) {
+            for (const auto& name : asset_entries_) if (to_lower_copy(name).ends_with(".fbx"))
+                import_queue_.push_back(asset_dir_ + "/" + name);
+        }
+        ui_ctx.same_line();
+    }
     if (ui_ctx.button("根目录")) {
         asset_dir_ = "/workspace";
         refresh_asset_entries();
@@ -895,6 +907,7 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
                  {0.62f, 0.78f, 0.92f, 1.0f});
     ui_ctx.separator();
 
+    if (!import_status_.empty()) ui_ctx.label_wrapped(import_status_);
     // 资产卡片网格（支持拖拽至 3D 视口 / 层级树 / 检查器）
     if (ui_ctx.begin_child("assets_grid", {0.0f, 0.0f}, false)) {
         const vx::f32 avail_w = std::max(220.0f, ui_ctx.content_region_avail().x);
@@ -905,7 +918,12 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
 
         int col = 0;
         for (const auto& name : asset_entries_) {
-            if (!search_lower.empty() && to_lower_copy(name).find(search_lower) == std::string::npos) {
+            if (name.ends_with(".meta")) continue;
+            const auto asset = std::ranges::find_if(catalog_, [&](const auto& item) {
+                return item.path() == asset_dir_ + "/" + name;
+            });
+            const auto display = asset == catalog_.end() ? name : asset->source.substr(asset->source.rfind('/')+1);
+            if (!search_lower.empty() && to_lower_copy(display).find(search_lower) == std::string::npos) {
                 continue;
             }
             const std::string full = asset_dir_ == "/" ? ("/" + name) : (asset_dir_ + "/" + name);
@@ -916,17 +934,39 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
 
             if (col > 0) ui_ctx.same_line(0.0f, kGap);
             const auto [badge, badge_col] = asset_badge(name, st.is_directory);
-            std::string short_label = name.size() > 16 ? (name.substr(0, 15) + "…") : name;
+            std::string short_label = display;
+            if (short_label.size() > 17) {
+                vx::usize cut = 16;
+                while (cut && (static_cast<unsigned char>(display[cut]) & 0xc0) == 0x80) --cut;
+                short_label = display.substr(0,cut) + "…";
+            }
+            const auto corner = ui_ctx.cursor_screen_pos();
             ui_ctx.push_id(full);
             ui_ctx.push_button_colors(
                 {badge_col.r * 0.22f, badge_col.g * 0.22f, badge_col.b * 0.22f, 0.95f},
                 {badge_col.r * 0.34f, badge_col.g * 0.34f, badge_col.b * 0.34f, 0.98f},
                 {badge_col.r * 0.42f, badge_col.g * 0.42f, badge_col.b * 0.42f, 1.0f});
-            (void)ui_ctx.button(std::format("[{}] {}", badge, short_label), {kCardW, 38.0f});
+            (void)ui_ctx.button(asset == catalog_.end() ? std::format("[{}] {}", badge, short_label)
+                                                     : "        " + short_label, {kCardW, 38.0f});
+            if (asset != catalog_.end()) {
+                auto [it, fresh] = thumbnails_.try_emplace(asset->guid);
+                if (fresh) {
+                    if (auto pixels = vfs().read_bytes("/project/Cache/" + asset->guid + ".rgb"))
+                        it->second = std::move(*pixels);
+                }
+                if (it->second.size() == 16*16*3) {
+                    for (int y=0; y<16; ++y) for (int x=0; x<16; ++x) {
+                        auto* rgb = it->second.data() + (y*16+x)*3;
+                        const vx::math::Vec2 pt{corner.x+3+2.0f*x,corner.y+3+2.0f*y};
+                        ui_ctx.draw_rect_filled(pt,pt+vx::math::Vec2{2,2},
+                            {static_cast<float>(rgb[0])/255,static_cast<float>(rgb[1])/255,static_cast<float>(rgb[2])/255,1});
+                    }
+                }
+            }
             ui_ctx.pop_button_colors();
 
             if (ui_ctx.is_item_hovered()) {
-                ui_ctx.set_tooltip(st.is_directory
+                ui_ctx.set_tooltip(asset != catalog_.end() ? std::format("{}\n编号 {}\n依赖 {} 项",asset->source,asset->guid,asset->dependencies.size()) : st.is_directory
                                        ? std::format("目录: {}\n双击打开", full)
                                        : std::format("文件: {}\n大小: {} 字节\n双击打开/试听/实例化，或拖入视口/检查器", full, st.size));
             }
@@ -946,7 +986,9 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
                 } else {
                     std::string ext;
                     const auto ev = file_extension_lower(name, ext);
-                    if (ev == ".json") {
+                    if (ev == ".fbx") {
+                        import_queue_.push_back(full);
+                    } else if (ev == ".json") {
                         stop_play_mode();
                         load_scene(full);
                     } else if (ev == ".gltf" || ev == ".glb") {

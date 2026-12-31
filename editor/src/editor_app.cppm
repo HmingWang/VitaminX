@@ -230,6 +230,10 @@ private:
     bool console_show_error_{true};
     std::string console_filter_{};
 
+    std::unordered_map<std::string,std::vector<vx::byte>> thumbnails_{};
+    std::vector<std::string> import_queue_{};
+    std::string import_status_{};
+    void process_imports();
     std::vector<ProjectAsset> catalog_{};
     std::string active_character_{};
     vx::Status open_project();

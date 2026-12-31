@@ -22,6 +22,24 @@ std::string new_id() {
 }
 }
 
+void VitaminXEditorApp::process_imports() {
+    const auto path = import_queue_.front();
+    import_queue_.erase(import_queue_.begin());
+    if (options_.project.empty()) {
+        options_.project = "projects/Local";
+        if (auto st = open_project(); !st) {
+            import_status_ = st.error().format();
+            options_.project.clear();
+            return;
+        }
+    }
+    auto entry = register_model(path);
+    if (!entry) { import_status_ = entry.error().format(); return; }
+    thumbnails_.erase(entry->guid);
+    import_status_ = std::format("已登记 {}，待处理 {} 项",entry->source,import_queue_.size());
+    refresh_asset_entries();
+}
+
 vx::Status VitaminXEditorApp::open_project() {
     const auto root = std::filesystem::absolute(options_.project);
     std::error_code ec;

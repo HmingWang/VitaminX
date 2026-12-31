@@ -62,8 +62,8 @@ bool matches_asset_filter(std::string_view name, bool is_dir, AssetFilter filter
     switch (filter) {
     case AssetFilter::Prefab: return lower.ends_with(".vxprefab.json");
     case AssetFilter::Scene: return lower.ends_with(".json") && !lower.ends_with(".vxprefab.json");
-    case AssetFilter::Model: return lower.ends_with(".gltf") || lower.ends_with(".glb");
-    case AssetFilter::Texture: return lower.ends_with(".png") || lower.ends_with(".tga") || lower.ends_with(".bmp") || lower.ends_with(".hdr");
+    case AssetFilter::Model: return lower.ends_with(".fbx") || lower.ends_with(".gltf") || lower.ends_with(".glb");
+    case AssetFilter::Texture: return lower.ends_with(".dds") || lower.ends_with(".png") || lower.ends_with(".tga") || lower.ends_with(".bmp") || lower.ends_with(".hdr");
     case AssetFilter::Script: return lower.ends_with(".lua");
     case AssetFilter::Audio: return lower.ends_with(".wav");
     case AssetFilter::All: return true;
@@ -76,9 +76,9 @@ std::pair<std::string_view, vx::math::Color> asset_badge(std::string_view name, 
     const std::string lower = to_lower_copy(name);
     if (lower.ends_with(".vxprefab.json")) return {"PREFAB", {0.36f, 0.88f, 0.64f, 1.0f}};
     if (lower.ends_with(".json")) return {"SCENE", {0.42f, 0.76f, 1.0f, 1.0f}};
-    if (lower.ends_with(".gltf") || lower.ends_with(".glb")) return {"MODEL", {0.86f, 0.56f, 0.96f, 1.0f}};
+    if (lower.ends_with(".fbx") || lower.ends_with(".gltf") || lower.ends_with(".glb")) return {"MODEL", {0.86f, 0.56f, 0.96f, 1.0f}};
     if (lower.ends_with(".hdr")) return {"HDR", {1.0f, 0.78f, 0.24f, 1.0f}};
-    if (lower.ends_with(".png") || lower.ends_with(".tga") || lower.ends_with(".bmp")) return {"TEX", {0.98f, 0.62f, 0.32f, 1.0f}};
+    if (lower.ends_with(".dds") || lower.ends_with(".png") || lower.ends_with(".tga") || lower.ends_with(".bmp")) return {"TEX", {0.98f, 0.62f, 0.32f, 1.0f}};
     if (lower.ends_with(".lua")) return {"LUA", {0.44f, 0.84f, 0.98f, 1.0f}};
     if (lower.ends_with(".wav")) return {"AUDIO", {0.98f, 0.48f, 0.64f, 1.0f}};
     return {"FILE", {0.66f, 0.72f, 0.80f, 1.0f}};
@@ -177,6 +177,7 @@ vx::Status VitaminXEditorApp::on_init() {
 }
 
 void VitaminXEditorApp::on_update(vx::f64 dt) {
+    if (editor_state_ == EditorState::Edit && !import_queue_.empty()) process_imports();
     const auto fdt = static_cast<vx::f32>(dt);
 
     // 编辑态下也持续预览骨骼摆动、状态机混合、骨骼挂点与粒子火花，所见即所得
