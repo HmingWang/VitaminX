@@ -33,7 +33,14 @@ target_compile_definitions(vx_editor
         VX_PROJECT_ROOT="${CMAKE_SOURCE_DIR}"
 )
 
-find_program(VX_BLENDER NAMES blender PATHS "/Applications/Blender.app/Contents/MacOS")
+if (WIN32)
+    file(GLOB blender_roots LIST_DIRECTORIES TRUE
+        "$ENV{ProgramFiles}/Blender Foundation/Blender *"
+        "D:/Program Files/Blender Foundation/Blender *"
+        "E:/Program Files/Blender Foundation/Blender *")
+    list(SORT blender_roots COMPARE NATURAL ORDER DESCENDING)
+endif ()
+find_program(VX_BLENDER NAMES blender PATHS ${blender_roots} "/Applications/Blender.app/Contents/MacOS")
 if (VX_BLENDER)
     target_compile_definitions(vx_editor PRIVATE VX_BLENDER_PATH="${VX_BLENDER}")
 endif ()

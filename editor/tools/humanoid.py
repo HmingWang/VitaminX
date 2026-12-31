@@ -66,10 +66,15 @@ def bake(path, profile):
     lookup = {nodes[i]["name"].split(":")[-1].lower():i for i in doc["skins"][0]["joints"]}
     mapping = {}
     for role, aliases in ALIASES.items():
-        for key in [profile.get("bones",{}).get(role,""),role]+aliases:
+        specified = profile.get("bones",{}).get(role)
+        if specified and specified.lower() not in lookup:
+            raise ValueError("骨骼不存在 " + specified)
+        for key in [specified,role]+aliases:
             if key and key.lower() in lookup:
                 mapping[role] = lookup[key.lower()]
                 break
+    if len(set(mapping.values())) != len(mapping):
+        raise ValueError("多个角色部位映射到了同一骨骼")
     if not {"Hips","Chest","LeftArm","RightArm","LeftUpLeg","RightUpLeg"} <= mapping.keys():
         raise ValueError("人形映射不完整，请在导入配置中指定 bones")
     def rest(i):

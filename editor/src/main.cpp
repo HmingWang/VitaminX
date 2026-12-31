@@ -39,6 +39,9 @@ int main(int argc, char** argv) {
         } else if (arg.starts_with("--character=")) {
             opts.character = arg.substr(12);
             opts.battle_workspace = true;
+        } else if (arg == "--verify-character") {
+            opts.verify_character = opts.headless = cfg.headless = opts.start_playing = true;
+            if (!cfg.max_frames) cfg.max_frames = 30;
         } else if (arg == "--pack-project") {
             opts.package_scene = true;
         } else if (arg == "--save-project-scene") {

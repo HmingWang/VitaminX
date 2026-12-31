@@ -2,6 +2,7 @@ module vx.editor.app;
 import std;
 import vx.core;
 import vx.io;
+import vx.ui;
 
 namespace vx::editor_app {
 namespace {
@@ -22,10 +23,81 @@ std::string new_id() {
 }
 }
 
+void VitaminXEditorApp::draw_character_import(vx::ui::UiContext& ui) {
+    const auto record = std::ranges::find_if(catalog_, [&](const auto& item){return item.path()==active_character_;});
+    if (record==catalog_.end() || !ui.collapsing_header("角色导入与材质",false)) return;
+    ui.label_wrapped(record->source);
+    if (!import_status_.empty()) ui.label_wrapped(import_status_);
+    if (converter_.valid() || !import_queue_.empty()) return;
+    const auto path = "/project/Content/" + record->guid + ".import.json";
+    if (settings_id_!=record->guid) {
+        auto text = vfs().read_text(path);
+        if (!text) { ui.label("未找到导入设置"); return; }
+        auto json = vx::io::parse_json(*text);
+        if (!json || !json->is_object()) { ui.label("导入设置解析失败"); return; }
+        settings_ = std::move(*json);
+        settings_id_ = record->guid;
+    }
+    const auto slider = [&](Json& obj,const char* key,const char* title,float init,float min) {
+        auto* item = obj.find(key);
+        float value = item ? static_cast<float>(item->as_f64().value_or(init)) : init;
+        if (ui.slider_float(title,value,min,1)) obj.set(key,static_cast<double>(value));
+    };
+    slider(settings_,"lod_ratio","保留面数比例",1,0.05f);
+    const auto* size = settings_.find("size");
+    if (ui.begin_combo("贴图上限",std::to_string(size ? size->as_i64().value_or(512) : 512))) {
+        for (int n : {256,512,1024,2048,4096})
+            if (ui.selectable(std::to_string(n),false)) settings_.set("size",n);
+        ui.end_combo();
+    }
+    if (auto* bones = settings_.find("bones"); bones && bones->as_object() && ui.collapsing_header("人形骨骼映射",false)) {
+        for (auto& [name,id] : *bones->as_object()) {
+            std::string target{id.as_string().value_or("")};
+            if (ui.text_input(name,target)) id = Json{target};
+        }
+    }
+    if (auto* mats = settings_.find("materials"); mats && mats->as_object()) {
+        for (auto& [name,mat] : *mats->as_object()) {
+            if (!ui.collapsing_header(name,false)) continue;
+            ui.push_id(name);
+            const auto select = [&](const char* key,const char* title) {
+                const auto current = field(mat,key);
+                if (ui.begin_combo(title,current.empty() ? "无" : current)) {
+                    if (ui.selectable("无",current.empty())) mat.set(key,"");
+                    for (const auto& file : record->dependencies) {
+                        const auto label = file.substr(file.rfind('/')+1);
+                        if (ui.selectable(label,label==current)) mat.set(key,label);
+                    }
+                    ui.end_combo();
+                }
+            };
+            select("color","基础色");
+            select("normal","法线");
+            slider(mat,"metallic","金属度",0,0);
+            slider(mat,"roughness","粗糙度",0.65f,0.04f);
+            ui.pop_id();
+        }
+    }
+    if (ui.button("保存设置并重新导入")) {
+        if (auto st = vfs().write_text(path,vx::io::dump_json(settings_,2)); !st)
+            import_status_ = st.error().format();
+        else import_queue_.push_back(record->source);
+    }
+    ui.same_line();
+    if (ui.button("放弃修改")) settings_id_.clear();
+    ui.label_wrapped("导入完成后重新打开项目或新建训练场应用。新建前请保存场景。");
+}
+
 void VitaminXEditorApp::process_imports() {
     if (converter_.valid()) {
         if (converter_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
-        import_status_ = converter_.get() ? "角色已导入，打开项目 / Content 查看" : "转换失败，请检查 Blender 路径和模型";
+        const bool converted = converter_.get();
+        settings_id_.clear();
+        if (converted) {
+            asset_dir_ = "/project/Content";
+            thumbnails_.clear();
+        }
+        import_status_ = converted ? "角色已导入，打开项目 / Content 查看" : "转换失败，请检查 Blender 路径和模型";
         refresh_asset_entries();
         return;
     }
@@ -41,6 +113,7 @@ void VitaminXEditorApp::process_imports() {
     }
     auto entry = register_model(path);
     if (!entry) { import_status_ = entry.error().format(); return; }
+    active_character_ = entry->path();
     thumbnails_.erase(entry->guid);
     converter_ = std::async(std::launch::async,convert_character,options_,*entry);
     import_status_ = std::format("转换中 {}，待处理 {} 项",entry->source,import_queue_.size());

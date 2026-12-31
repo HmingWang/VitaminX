@@ -402,7 +402,7 @@ std::string VitaminXEditorApp::build_rewritten_scene_json() {
     return vx::io::dump_json(scene_json, 2);
 }
 
-void VitaminXEditorApp::pack_editor_project_pak() {
+bool VitaminXEditorApp::pack_editor_project_pak() {
     constexpr std::string_view kStageMount = "/__vx_pack_stage";
     const std::string_view kOutPak = options_.project.empty() ? "/workspace/build/dist/editor_game.vxpak"
                                                              : "/project/Builds/game.vxpak";
@@ -410,7 +410,7 @@ void VitaminXEditorApp::pack_editor_project_pak() {
     auto stage_mem = std::make_shared<vx::io::MemoryMount>();
     if (auto st = vfs().mount(kStageMount, stage_mem, 100); !st) {
         vx::log::error("[Editor] 创建临时打包挂载点失败: {}", st.error().format());
-        return;
+        return false;
     }
     vx::ScopeExit unmount_guard{[this, kStageMount] {
         (void)vfs().unmount(kStageMount);
@@ -422,15 +422,16 @@ void VitaminXEditorApp::pack_editor_project_pak() {
     auto report_res = vx::engine::package_project_to_vfs(vfs(), vfs(), kOutPak, cfg);
     if (!report_res) {
         vx::log::error("[Editor] 打包资产归档失败: {}", report_res.error().format());
-        return;
+        return false;
     }
 
     auto raw_pak = vfs().read_bytes(kOutPak);
-    if (raw_pak) {
+    if (!raw_pak) return false;
+    {
         auto mount_res = vx::io::PakMount::open_bytes(std::move(*raw_pak));
         if (!mount_res || !(*mount_res)->verify_all()) {
             vx::log::error("[Editor] 打包后的 .vxpak 完整性校验失败");
-            return;
+            return false;
         }
     }
 
@@ -444,6 +445,7 @@ void VitaminXEditorApp::pack_editor_project_pak() {
     for (const auto& w : report_res->warnings) {
         vx::log::warn("[Editor] 打包提示: {}", w);
     }
+    return report_res->warnings.empty();
 }
 
 void VitaminXEditorApp::export_standalone_game() {

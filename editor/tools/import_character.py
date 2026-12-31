@@ -17,6 +17,8 @@ files = sorted(textures.glob("*.dds"))
 config = json.loads(profile.read_text(encoding="utf-8-sig")) if profile.exists() else {}
 slots = config.get("materials", {})
 limit = config.get("size", 512)
+if limit not in (256,512,1024,2048,4096):
+    raise ValueError("贴图上限必须为 256 至 4096 之间的二次幂")
 if not slots and any(f.name.endswith("_BodyA_Cout.dds") for f in files):
     # 缺少材质槽的分件模型按几何部位分配，可在项目内覆盖。
     parts = ["Hair", "BodyB", "BodyA", "Head", "Eye", "Eye", "Eye",
@@ -29,6 +31,9 @@ if not slots and any(f.name.endswith("_BodyA_Cout.dds") for f in files):
             normal = albedo.name.replace("_Cout.", "_Nout.").replace("_C.", "_N.")
             slots["Submesh_"+str(index)] = {"color":albedo.name, "normal":normal if (textures/normal).exists() else "",
                                              "roughness":0.62, "metallic":0.0}
+for part in meshes:
+    if not part.data.materials and part.name not in slots:
+        slots[part.name] = {"color":"","normal":"","roughness":0.65,"metallic":0.0}
 if not profile.exists():
     profile.write_text(json.dumps({"materials":slots,"size":limit,"lod_ratio":1.0}, indent=2), encoding="utf-8")
 
@@ -81,6 +86,10 @@ for obj in meshes:
         modifier.ratio = ratio
         bpy.ops.object.modifier_move_to_index(modifier=modifier.name,index=0)
         bpy.ops.object.modifier_apply(modifier=modifier.name)
+        # 减面可能合并顶点组，导出前重新限制并归一化权重。
+        if obj.vertex_groups:
+            bpy.ops.object.vertex_group_limit_total(group_select_mode='ALL',limit=8)
+            bpy.ops.object.vertex_group_normalize_all(group_select_mode='ALL',lock_active=False)
     world = obj.matrix_world
     points.extend(world @ v.co for v in obj.data.vertices)
 # 按模型正面轮廓生成轻量资产缩略图。

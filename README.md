@@ -112,6 +112,35 @@ bash scripts/build.sh --test --run-demo
 bash scripts/build.sh --preset linux-gcc-release --test --run-demo
 ```
 
+### 在编辑器中导入已有蒙皮的人形 FBX
+
+从仓库根目录执行下面的命令，打开或创建独立项目。已有项目会加载 `Content/main.json`。加上 `--play` 可直接试玩。
+
+```powershell
+.\build\msvc-debug\bin\vx_editor.exe --project=projects/Local
+```
+
+1. 把单骨架 FBX 放进项目的 `SourceAssets/角色名/`，外置 DDS 放到同级 `Textures/`。编辑器也能读取仓库内的素材。导入由 Blender 后台进程处理，已经在 Blender 5.3.1 上验证。配置时查找不到 Blender 可以传入 `"--blender=完整可执行文件路径"`。播放器无需安装 Blender。
+2. 在「布局」的资产浏览器点「项目」，进入源文件夹。双击 FBX、拖到视口或使用「批量导入 FBX」处理当前目录。完成后「角色库」显示角色轮廓图，将鼠标移到卡片上可以查看来源、编号和候选依赖数。拖入场景可创建蒙皮实体。
+3. 先保存现有工作，再进入「战斗 UI」。选定角色，点「新建战斗训练场」。此操作会替换当前场景。战斗属性可以显示骨架、切换正面视角、指定连招剪辑。在「角色导入与材质」里校正目标骨骼名称、分件基础色、法线、金属度、粗糙度、最大贴图尺寸和减面比例。重新导入后重新打开项目或新建训练场刷新已载入的网格。
+4. 按 Ctrl+S 保存。选中主角后可导出角色预制体。武器、敌人和弹簧臂相机是训练场的独立实体，由场景保存。点击「播放」验证角色动作。
+5. 「打包」将项目包写到 `Builds/game.vxpak`。收集场景直接引用的项目资源、内置素材、外链 glTF 缓冲与图像，以及必要脚本和着色器。脚本动态拼接的资源路径需另外登记。
+
+用命令行重复导入、保存训练场并验证换武攻击时，可在全新测试项目中执行以下命令。`--save-project-scene` 会覆盖该项目的默认场景和同名主角预制体。
+
+```powershell
+.\build\msvc-debug\bin\vx_editor.exe --project=projects/Local --import-fbx=editor/assets/角色名/模型.fbx --battle --save-project-scene --verify-character --frames=20
+.\build\msvc-debug\bin\vx_editor.exe --project=projects/Local --pack-project --null --frames=3
+.\build\msvc-debug\bin\vx_player.exe --pak=projects/Local/Builds/game.vxpak
+```
+
+#### 项目文件与兼容范围
+
+- `game.vxproject` 标记项目格式。每个源路径对应一个 GUID，`Content/<GUID>.meta` 保存源路径和候选 DDS 列表，`<GUID>.import.json` 保存转换设置，`<GUID>.glb` 包含可播放的模型、贴图和动作。同路径重新导入保留编号。移动源文件时同步更新元数据中的源路径，保持编号文件名不变。
+- 原始文件和导入配置应分别备份。仓库默认忽略本地测试项目、GLB 和生成缓存。需要多人协作时，应另行管理原始素材和已生成的二进制资源。
+- 共享预设按目标骨架的静止姿态和局部坐标烘焙 14 个动作，支持 `bones` 手动映射。导入不读取 FBX 原动画。首版主要适配已有蒙皮的单骨架人形角色，默认启用人形映射。非人形模型可在导入配置里设 `"humanoid": false` 后重新导入。
+- CPU 支持 1024 个节点，每个材质组最多使用 256 个有效骨骼，每个顶点最多 8 个权重。带 `_Phy` 后缀的辅助骨使用阻尼弹簧。减面比例作用于导入时生成的单一网格，运行时不会按距离切换多级网格。
+
 ### 在编辑器中配置战斗界面
 
 启动 `vx_editor`，进入顶部「战斗 UI」。从空白项目试用时，先保存当前工作，再点视口上方「新建战斗训练场」。也可运行以下命令直接打开训练场。

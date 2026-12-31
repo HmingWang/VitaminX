@@ -342,6 +342,12 @@ void VitaminXEditorApp::build_third_person_scene() {
         .follow_rotation = true,
         .weapon_set = 1,
     });
+    // 让剑柄落在手骨原点，沿剑身方向移开模型中心。
+    if (!active_character_.empty()) {
+        auto& hand = scene().world().get<vx::engine::BoneSocketComponent>(weapon_e);
+        hand.local_euler_deg = {-90,0,0};
+        hand.local_offset = {0,0,-0.34f};
+    }
     // 同一角色的两套挂点跟随战斗状态切换，存档后由播放器还原。
     const auto add_blade = [&](std::string name, const std::string& bone, bool great) {
         const auto blade = spawn_primitive(std::move(name), "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
@@ -351,9 +357,13 @@ void VitaminXEditorApp::build_third_person_scene() {
         scene().world().remove<vx::engine::RigidBodyComponent>(blade);
         auto socket = scene().world().get<vx::engine::BoneSocketComponent>(weapon_e);
         socket.bone_name = bone;
+        if (!great && !active_character_.empty()) {
+            socket.local_euler_deg = {90,0,0};
+            socket.local_offset = {0,0,0.34f};
+        }
         if (great) {
             socket.weapon_set = 2;
-            socket.local_offset = {0,-0.57f,0.38f};
+            socket.local_offset = active_character_.empty() ? vx::math::Vec3{0,-0.57f,0.38f} : vx::math::Vec3{0,0,-0.59f};
         }
         scene().world().emplace<vx::engine::BoneSocketComponent>(blade, std::move(socket));
     };
@@ -403,6 +413,9 @@ void VitaminXEditorApp::build_third_person_scene() {
     vx::engine::apply_wow_camera_preset(demo_arm);
     if (!active_character_.empty()) {
         demo_arm.arm_length = demo_arm.current_arm_length = demo_arm.smoothed_target_arm_length = 3.8f;
+        editor_cam_.yaw_deg = 180.0f;
+        editor_cam_.pitch_deg = -3.0f;
+        editor_cam_.focus_on({0.0f,0.85f,1.60f},2.70f);
         demo_arm.target_offset.y = 1.12f;
         demo_arm.pitch_deg = -10.0f;
     }

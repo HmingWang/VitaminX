@@ -180,11 +180,24 @@ vx::Status VitaminXEditorApp::on_init() {
         }
     } else if (!options_.project.empty() && vfs().exists(scene_path())) {
         load_scene(scene_path());
+        const auto hero = find_first_character_entity();
+        auto* anim = hero.is_valid() ? scene().world().try_get<vx::engine::AnimatorComponent>(hero) : nullptr;
+        if (anim && anim->asset_path.starts_with("/project/Content/")) {
+            if (!anim->asset) return vx::err(vx::ErrorCode::NotFound,"场景角色资源缺失");
+            active_character_ = anim->asset_path;
+            workspace_ = 3;
+            show_console_ = false;
+            editor_cam_.yaw_deg = 180;
+            editor_cam_.pitch_deg = -3;
+            editor_cam_.focus_on(scene().world().get<vx::engine::TransformComponent>(hero).world_matrix[3].xyz()
+                                 +vx::math::Vec3{0,0.85f,0},2.70f);
+        }
     } else {
         build_default_scene();
     }
     refresh_asset_entries();
-    if (options_.package_scene) pack_editor_project_pak();
+    if (options_.package_scene && !pack_editor_project_pak())
+        return vx::err(vx::ErrorCode::InvalidArgument,"项目打包失败");
     if (options_.start_playing) enter_play_mode();
 
     vx::log::CategoryLogger log{"editor"};
@@ -198,6 +211,23 @@ vx::Status VitaminXEditorApp::on_init() {
 
 void VitaminXEditorApp::on_update(vx::f64 dt) {
     if (editor_state_ == EditorState::Edit && (converter_.valid() || !import_queue_.empty())) process_imports();
+    if (options_.verify_character && editor_state_==EditorState::Play) {
+        const auto hero = find_first_character_entity();
+        auto* actor = hero.is_valid() ? scene().world().try_get<vx::engine::CombatantComponent>(hero) : nullptr;
+        auto* anim = actor ? scene().world().try_get<vx::engine::AnimatorComponent>(hero) : nullptr;
+        if (anim && anim->asset && anim->asset_path.starts_with("/project/Content/")) {
+            auto& keys = actor->action.input;
+            if (frame_index()==1) keys.pressed[static_cast<vx::usize>(vx::engine::BattleMove::Swap)] = true;
+            if (frame_index()==4) keys.pressed[static_cast<vx::usize>(vx::engine::BattleMove::Light)] = true;
+            if (!action_verified_ && actor->greatsword() && anim->clip_index<anim->asset->clips.size() &&
+                anim->asset->clips[anim->clip_index].name == "Attack" && anim->time_sec>0 &&
+                anim->gpu_mesh.vertex_buffer.is_valid()) {
+                action_verified_ = true;
+                vx::log::info("角色试玩验证通过，已切换巨剑并播放攻击，资源 {}，辅助骨骼 {}",
+                              anim->asset_path,anim->springs.size());
+            }
+        }
+    }
     const auto fdt = static_cast<vx::f32>(dt);
 
     // 编辑态下也持续预览骨骼摆动、状态机混合、骨骼挂点与粒子火花，所见即所得
@@ -359,7 +389,23 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
 
     // 视口调试线框
     auto& dbg = renderer().debug_draw();
-    if (show_grid_) {
+    if (show_skeleton_ && editor_state_ == EditorState::Edit) {
+        const auto hero = find_first_character_entity();
+        const auto* anim = hero.is_valid() ? scene().world().try_get<vx::engine::AnimatorComponent>(hero) : nullptr;
+        if (anim && anim->asset) {
+            const auto& tf = scene().world().get<vx::engine::TransformComponent>(hero);
+            const auto point = [&](vx::usize i) {return (tf.world_matrix * anim->global_bone_poses[i])[3].xyz();};
+            const auto& bones = anim->asset->skeleton.joints;
+            for (vx::usize i=0;i<bones.size() && i<anim->global_bone_poses.size();++i) {
+                const auto parent = static_cast<vx::usize>(bones[i].parent_index);
+                if (parent<bones.size() && parent<anim->global_bone_poses.size()) {
+                    dbg.line(point(parent),point(i),bones[i].name.ends_with("_Phy") ?
+                        vx::math::Color{1,0.56f,0.14f,1}:vx::math::Color{0.2f,1,0.85f,1});
+                }
+            }
+        }
+    }
+    if (show_grid_ && workspace_!=3 && editor_state_ == EditorState::Edit) {
         dbg.grid(16.0f, 16, {0.26f, 0.30f, 0.36f, 0.55f});
         dbg.axes(vx::math::Transform::identity(), 1.2f);
     }
@@ -379,8 +425,8 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
                                             : vx::math::Color{0.98f, 0.48f, 0.64f, 0.90f};
             dbg.aabb(vx::math::Aabb::from_center_extents(pos, {0.20f, 0.20f, 0.20f}), col);
         });
-    // 可视化第三人称角色控制器胶囊包围盒
-    scene().world().view<vx::engine::TransformComponent, vx::engine::CharacterControllerComponent>().each(
+    // 试玩时隐藏角色胶囊，避免遮住蒙皮。
+    if (editor_state_ == EditorState::Edit && workspace_!=3) scene().world().view<vx::engine::TransformComponent, vx::engine::CharacterControllerComponent>().each(
         [&](vx::ecs::Entity, const vx::engine::TransformComponent& tf, const vx::engine::CharacterControllerComponent& cc) {
             const vx::math::Vec3 center =
                 tf.world_matrix.cols[3].xyz() + vx::math::Vec3{0.0f, cc.capsule_center_offset_y(), 0.0f};
@@ -407,6 +453,7 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
                 if (!target_tf) return;
                 const vx::math::Vec3 pivot = target_tf->world_matrix.cols[3].xyz() + arm.target_offset;
                 const vx::math::Vec3 cam_pos = cam_tf.world_matrix.cols[3].xyz();
+                if (workspace_==3) return;
                 dbg.line(pivot, cam_pos, {0.22f, 0.88f, 1.0f, 0.92f});
                 dbg.aabb(vx::math::Aabb::from_center_extents(pivot, {0.10f, 0.10f, 0.10f}),
                          {0.22f, 0.88f, 1.0f, 0.92f});

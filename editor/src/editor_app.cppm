@@ -71,6 +71,7 @@ struct EditorOptions {
     std::string character{};
     bool save_project_scene{false};
     bool package_scene{false};
+    bool verify_character{false};
     bool headless{false};
     bool disable_hdr{false};
     bool battle_workspace{false};
@@ -93,7 +94,7 @@ std::pair<std::string_view, vx::math::Color> asset_badge(std::string_view name, 
 class VitaminXEditorApp final : public vx::engine::Application {
 public:
     explicit VitaminXEditorApp(EditorOptions opts);
-    bool capture_ok() const noexcept { return options_.capture_ui.empty() || captured_; }
+    bool capture_ok() const noexcept { return (options_.capture_ui.empty() || captured_) && (!options_.verify_character || action_verified_); }
 
 protected:
     vx::Status on_mount_vfs(vx::io::VirtualFileSystem& vfs) override;
@@ -163,7 +164,7 @@ private:
         std::string_view stage_scene_vfs_path,
         std::string_view project_name);
     std::string build_rewritten_scene_json();
-    void pack_editor_project_pak();
+    bool pack_editor_project_pak();
     void export_standalone_game();
 
     // Docking 菜单与各工作台面板绘制（editor_panels.cpp）
@@ -206,6 +207,8 @@ private:
     vx::rhi::TextureHandle ui_color_{vx::rhi::TextureHandle::invalid()};
     vx::rhi::TextureHandle ui_depth_{vx::rhi::TextureHandle::invalid()};
     bool captured_{false};
+    bool action_verified_{false};
+    bool show_skeleton_{false};
     bool reset_layout_{false};
     int workspace_{0};
     int skill_selection_{0};
@@ -241,6 +244,9 @@ private:
     std::future<bool> converter_{};
     std::string import_status_{};
     void process_imports();
+    void draw_character_import(vx::ui::UiContext& ui);
+    std::string settings_id_{};
+    vx::io::JsonValue settings_{};
     std::vector<ProjectAsset> catalog_{};
     std::string active_character_{};
     vx::Status open_project();

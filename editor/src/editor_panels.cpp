@@ -485,7 +485,9 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
                 std::clamp((mp.x - origin.x) / vw, 0.0f, 1.0f),
                 std::clamp((mp.y - origin.y) / vh, 0.0f, 1.0f),
             };
-            if (is_prefab_file(*asset_path)) {
+            if (to_lower_copy(*asset_path).ends_with(".fbx")) {
+                import_queue_.push_back(*asset_path);
+            } else if (is_prefab_file(*asset_path)) {
                 const auto drop_pos = compute_viewport_drop_position(uv, aspect);
                 instantiate_prefab_from_vfs(*asset_path, vx::ecs::Entity::invalid(), drop_pos);
             } else {
@@ -842,6 +844,11 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
     if (!options_.project.empty()) {
         if (ui_ctx.button("项目")) {
             asset_dir_ = "/project";
+            refresh_asset_entries();
+        }
+        ui_ctx.same_line();
+        if (ui_ctx.button("角色库")) {
+            asset_dir_ = "/project/Content";
             refresh_asset_entries();
         }
         ui_ctx.same_line();

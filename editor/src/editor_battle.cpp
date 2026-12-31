@@ -43,6 +43,15 @@ void VitaminXEditorApp::draw_battle_inspector(vx::ui::UiContext& ui) {
         ui.label("停止试玩后可编辑配置");
         return;
     }
+    draw_character_import(ui);
+    ui.checkbox("显示骨架",show_skeleton_);
+    ui.same_line();
+    if (ui.button("角色正面")) {
+        editor_cam_.yaw_deg = 180.0f;
+        editor_cam_.pitch_deg = -3.0f;
+        editor_cam_.focus_on(scene().world().get<vx::engine::TransformComponent>(hero).world_matrix[3].xyz()
+                             +vx::math::Vec3{0,0.85f,0},2.70f);
+    }
     auto& cfg = unit->battle;
     ui.checkbox("自由近战", cfg.enabled);
     ui.same_line();
