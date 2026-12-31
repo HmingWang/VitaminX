@@ -125,6 +125,8 @@ pwsh -NoProfile -File scripts/package-game.ps1
 
 将 ZIP 发给玩家，解压后保持 `VitaminXGame.exe` 与 `game.vxpak` 同目录。MSVC 发布版使用静态运行库（`/MT`），无需另装 VC++ 运行库。图形模式仍需支持 Vulkan 的显卡和驱动。调试版使用 `/MTd`，仅用于本地开发。
 
+单独分发无缝大世界演示时，无需导出编辑器场景。完成 Release 构建后运行 `pwsh -NoProfile -File scripts/package-game.ps1 -SeamlessWorld`。将 `build/dist/vx_seamless_world_demo-win64.zip` 完整解压后启动 `vx_seamless_world_demo.exe`，保留同级 `shaders` 目录。如果本地存在 `editor/assets/bloodelffemale_hd.glb`，脚本会将它放入包内的 `models` 目录，否则使用内置人形。
+
 ### 运行可玩 Demo 游戏与基准测试
 
 ```powershell

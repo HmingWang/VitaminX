@@ -21,6 +21,7 @@ import vx.rhi;
 namespace {
 
 struct DemoOptions {
+    std::filesystem::path exe_dir{};
     std::string capture{};
     std::string view{"inn"};
     bool autoplay{false};
@@ -35,15 +36,17 @@ public:
 
 protected:
     vx::Status on_mount_vfs(vx::io::VirtualFileSystem& vfs) override {
-#if defined(VX_ENGINE_SHADER_DIR)
-        const std::filesystem::path shader_dir{VX_ENGINE_SHADER_DIR};
         std::error_code ec;
-        if (std::filesystem::exists(shader_dir, ec)) {
+        auto shader_dir = options_.exe_dir / "shaders";
+        portable_ = std::filesystem::is_directory(shader_dir, ec);
+#if defined(VX_ENGINE_SHADER_DIR)
+        if (!portable_) shader_dir = VX_ENGINE_SHADER_DIR;
+#endif
+        if (std::filesystem::is_directory(shader_dir, ec)) {
             if (auto st = vfs.mount("/shaders", std::make_shared<vx::io::PhysicalMount>(shader_dir, true)); !st) {
                 return st;
             }
         }
-#endif
         return vx::ok();
     }
 
@@ -66,9 +69,10 @@ protected:
         }
 
         // 若本地存在 bloodelffemale_hd.glb，可选自动挂载（未存在时无缝使用程序化战斗人形）
+        auto glb_path = options_.exe_dir / "models/bloodelffemale_hd.glb";
 #if defined(VX_PROJECT_ROOT)
-        const std::filesystem::path glb_path =
-            std::filesystem::path{VX_PROJECT_ROOT} / "editor/assets/bloodelffemale_hd.glb";
+        if (!portable_) glb_path = std::filesystem::path{VX_PROJECT_ROOT} / "editor/assets/bloodelffemale_hd.glb";
+#endif
         std::error_code ec;
         if (std::filesystem::exists(glb_path, ec)) {
             if (auto st = vfs().mount("/models", std::make_shared<vx::io::PhysicalMount>(glb_path.parent_path(), true)); st) {
@@ -84,12 +88,12 @@ protected:
                                 vx::engine::apply_character_locomotion(*anim, *cc);
                             }
                             vx::engine::advance_animator(*anim, 0.0f);
+                            vx::log::info("[SeamlessDemo] 已加载角色模型，使用随包资源={}", portable_);
                         }
                     }
                 }
             }
         }
-#endif
         vx::log::info("[SeamlessDemo] 无缝大世界初始化完成: 已预热 {} 个地块, BVH 碰撞体 {} 个",
                       seamless_world().stats().loaded_tiles, physics().static_mesh_count());
         return vx::ok();
@@ -218,6 +222,7 @@ protected:
 
 private:
     DemoOptions options_{};
+    bool portable_{false};
     vx::engine::SeamlessWowWorldHandles handles_{};
     bool show_telemetry_{true};
     vx::f32 auto_timer_{0.0f};
@@ -228,10 +233,16 @@ private:
 
 } // namespace
 
+#if defined(_MSC_VER)
+// 使用宽字符入口，支持玩家将演示解压到包含中文的目录。
+int wmain(int argc, wchar_t** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     DemoOptions opts{};
+    opts.exe_dir = std::filesystem::absolute(argv[0]).parent_path();
     for (int i = 1; i < argc; ++i) {
-        const std::string_view arg{argv[i]};
+        const auto arg = std::filesystem::path{argv[i]}.string();
         if (arg.starts_with("--capture=")) opts.capture = arg.substr(10);
         else if (arg.starts_with("--view=")) opts.view = arg.substr(7);
         else if (arg == "--autoplay") opts.autoplay = true;
