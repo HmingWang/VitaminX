@@ -21,6 +21,7 @@ import std;
 import vx.core;
 import vx.io;
 import vx.math;
+import vx.rhi;
 import vx.ecs;
 import vx.physics;
 import vx.audio;
@@ -59,6 +60,7 @@ enum class AssetFilter : vx::u8 {
 
 struct EditorOptions {
     bool headless{false};
+    std::string capture_ui{};
     std::filesystem::path exe_dir{};
 };
 
@@ -74,6 +76,7 @@ std::pair<std::string_view, vx::math::Color> asset_badge(std::string_view name, 
 class VitaminXEditorApp final : public vx::engine::Application {
 public:
     explicit VitaminXEditorApp(EditorOptions opts);
+    bool capture_ok() const noexcept { return options_.capture_ui.empty() || captured_; }
 
 protected:
     vx::Status on_mount_vfs(vx::io::VirtualFileSystem& vfs) override;
@@ -150,6 +153,7 @@ private:
     void draw_main_menu_bar(vx::ui::UiContext& ui_ctx);
     void draw_hierarchy_node(vx::ui::UiContext& ui_ctx, vx::ecs::Entity e);
     void draw_hierarchy_panel(vx::ui::UiContext& ui_ctx);
+    void draw_viewport_tools(vx::ui::UiContext& ui_ctx);
     void draw_viewport_panel(vx::ui::UiContext& ui_ctx);
     void draw_inspector_panel(vx::ui::UiContext& ui_ctx);
     void draw_environment_panel(vx::ui::UiContext& ui_ctx);
@@ -182,6 +186,12 @@ private:
     std::array<vx::f32, 60> fps_history_{};
     vx::usize fps_cursor_{0};
 
+    vx::rhi::TextureHandle ui_color_{vx::rhi::TextureHandle::invalid()};
+    vx::rhi::TextureHandle ui_depth_{vx::rhi::TextureHandle::invalid()};
+    bool captured_{false};
+    bool reset_layout_{false};
+    int workspace_{0};
+    std::string hierarchy_search_{};
     bool show_hierarchy_{true};
     bool show_viewport_{true};
     bool show_inspector_{true};

@@ -109,6 +109,8 @@ public:
     void show_demo_window(bool* open = nullptr);
 
     // Docking 布局与持久化
+    void apply_editor_theme();
+    bool tool_button(std::string_view label, bool selected = false);
     void set_ini_filename(std::string_view path);
     u32 dockspace_over_viewport();
     void setup_default_editor_docking(
@@ -117,7 +119,9 @@ public:
         std::string_view center_win,
         std::string_view right_win,
         std::string_view bottom_a,
-        std::string_view bottom_b);
+        std::string_view bottom_b,
+        std::string_view environment = {}, std::string_view profiler = {},
+        bool reset = false);
 
     // 视口图像与交互状态查询
     bool begin_window_no_padding(std::string_view title, bool* open = nullptr);

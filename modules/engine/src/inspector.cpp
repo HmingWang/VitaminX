@@ -383,6 +383,45 @@ io::JsonValue ReflectInspector::to_json(const EntityInspection& inspection) {
 
 namespace {
 
+// 仅替换显示名称，反射键和序列化字段始终保持原值。
+std::string_view inspector_label(std::string_view key) {
+    static constexpr std::pair<std::string_view, std::string_view> labels[] = {
+        {"MeshRendererComponent", "网格渲染"},
+        {"RigidBodyComponent", "刚体"},
+        {"CameraComponent", "相机"},
+        {"PointLightComponent", "点光源"},
+        {"AudioListenerComponent", "音频监听器"},
+        {"AudioSourceComponent", "音源"},
+        {"VelocityComponent", "速度"},
+        {"ParticleEmitterComponent", "粒子发射器"},
+        {"ScriptComponent", "脚本"},
+        {"NavAgentComponent", "导航代理"},
+        {"visible", "可见"},
+        {"tint", "基础色"},
+        {"metallic", "金属度"},
+        {"roughness", "粗糙度"},
+        {"ao", "环境遮蔽"},
+        {"emissive_strength", "自发光强度"},
+        {"normal_scale", "法线强度"},
+        {"mass", "质量"},
+        {"friction", "摩擦力"},
+        {"restitution", "恢复系数"},
+        {"volume", "音量"},
+        {"pitch", "音高"},
+        {"intensity", "强度"},
+        {"range", "范围"},
+        {"color", "颜色"},
+        {"fov_y_deg", "垂直视场角"},
+        {"near_plane", "近裁剪面"},
+        {"far_plane", "远裁剪面"},
+        {"primary", "主相机"},
+    };
+    for (const auto& [id, label] : labels) {
+        if (key == id) return label;
+    }
+    return key;
+}
+
 template <typename T>
 void draw_component_ui_if_present(
     ui::UiContext& ui,
@@ -400,7 +439,7 @@ void draw_component_ui_if_present(
 
     const std::string_view short_name = short_type_name(info->name);
     ui.push_id(info->name);
-    if (!ui.collapsing_header(std::format("{}", short_name), true)) {
+    if (!ui.collapsing_header(inspector_label(short_name), true)) {
         ui.pop_id();
         return;
     }
@@ -416,7 +455,7 @@ void draw_component_ui_if_present(
         case reflect::PropertyKind::Bool: {
             if (auto v = prop.get_as<bool>(comp)) {
                 bool b = *v;
-                if (ui.checkbox(prop.name, b)) {
+                if (ui.checkbox(inspector_label(prop.name), b)) {
                     (void)prop.set_as<bool>(comp, b);
                 }
             }
@@ -461,7 +500,7 @@ void draw_component_ui_if_present(
                     lo = 0.5f;
                     hi = 30.0f;
                 }
-                if (ui.slider_float(prop.name, fv, lo, hi)) {
+                if (ui.slider_float(inspector_label(prop.name), fv, lo, hi)) {
                     (void)prop.set_as<f32>(comp, fv);
                 }
             }
@@ -470,7 +509,7 @@ void draw_component_ui_if_present(
         case reflect::PropertyKind::String: {
             if (auto v = prop.get_as<std::string>(comp)) {
                 std::string s = *v;
-                if (ui.text_input(prop.name, s)) {
+                if (ui.text_input(inspector_label(prop.name), s)) {
                     (void)prop.set_as<std::string>(comp, s);
                 }
             }
@@ -483,14 +522,14 @@ void draw_component_ui_if_present(
                     const f32 speed = (prop.name == "scale") ? 0.02f : 0.05f;
                     const f32 lo = (prop.name == "scale") ? 0.05f : -50.0f;
                     const f32 hi = (prop.name == "scale") ? 10.0f : 50.0f;
-                    if (ui.drag_float3(prop.name, vec, speed, lo, hi)) {
+                    if (ui.drag_float3(inspector_label(prop.name), vec, speed, lo, hi)) {
                         (void)prop.set_as<math::Vec3>(comp, vec);
                     }
                 }
             } else if (prop.type == reflect::type_id<math::Color>()) {
                 if (auto v = prop.get_as<math::Color>(comp)) {
                     math::Color c = *v;
-                    if (ui.color_edit3(prop.name, c)) {
+                    if (ui.color_edit3(inspector_label(prop.name), c)) {
                         (void)prop.set_as<math::Color>(comp, c);
                     }
                 }
@@ -1408,7 +1447,7 @@ void ReflectInspector::draw_entity_inspector(
 
     // Transform（额外支持直观的欧拉角旋转编辑）
     if (auto* tf = world.try_get<TransformComponent>(selected_entity)) {
-        if (ui.collapsing_header("TransformComponent", true)) {
+        if (ui.collapsing_header("变换##TransformComponent", true)) {
             math::Vec3 pos = tf->local.position;
             if (ui.drag_float3("位置 (Position)", pos, 0.05f, -200.0f, 200.0f)) {
                 tf->set_position(pos);

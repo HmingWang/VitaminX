@@ -27,7 +27,11 @@ int main(int argc, char** argv) {
     }
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg{argv[i]};
-        if (arg == "--headless") {
+        if (arg.starts_with("--capture-ui=")) {
+            opts.capture_ui = arg.substr(13);
+            cfg.headless = opts.headless = true;
+            if (!cfg.max_frames) cfg.max_frames = 5;
+        } else if (arg == "--headless") {
             cfg.headless = true;
             opts.headless = true;
         } else if (arg == "--null") {
@@ -49,5 +53,6 @@ int main(int argc, char** argv) {
 
     vx::log::default_logger().set_level(vx::log::Level::Info);
     vx::editor_app::VitaminXEditorApp app{std::move(opts)};
-    return app.run(cfg);
+    const int code = app.run(cfg);
+    return code == 0 && !app.capture_ok() ? 2 : code;
 }

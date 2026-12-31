@@ -106,7 +106,30 @@ vx::Status VitaminXEditorApp::on_mount_vfs(vx::io::VirtualFileSystem& vfs) {
 
 vx::Status VitaminXEditorApp::on_init() {
     log_buffer_.attach_to_default_logger();
-    ui().set_ini_filename(options_.headless ? std::string_view{} : std::string_view{"vitaminx_editor.ini"});
+    ui().apply_editor_theme();
+    if (!options_.capture_ui.empty()) {
+        using enum vx::rhi::TextureUsage;
+        auto color = device().create_texture({
+            .width = config().window_width, .height = config().window_height,
+            .format = device().swapchain_format(),
+            .usage = vx::Flags<vx::rhi::TextureUsage>{ColorAttachment} | Sampled | TransferSrc,
+            .debug_name = "editor_capture_color"});
+        if (!color) return std::unexpected(color.error());
+        auto depth = device().create_texture({
+            .width = config().window_width, .height = config().window_height,
+            .format = device().swapchain_depth_format(),
+            .usage = vx::Flags<vx::rhi::TextureUsage>{DepthStencilAttachment},
+            .debug_name = "editor_capture_depth"});
+        if (!depth) {
+            device().destroy_texture(*color);
+            return std::unexpected(depth.error());
+        }
+        ui_color_ = *color;
+        ui_depth_ = *depth;
+        renderer().set_overlay_target(ui_color_, ui_depth_);
+    }
+    // 保留旧版布局文件，新工作区独立记忆停靠位置。
+    ui().set_ini_filename(options_.headless ? std::string_view{} : std::string_view{"vitaminx_studio.ini"});
 
     editor_state_ = EditorState::Edit;
     set_simulation_paused(true);
@@ -370,7 +393,8 @@ void VitaminXEditorApp::on_ui(vx::ui::UiContext& ui_ctx) {
 
     const vx::u32 dock_id = ui_ctx.dockspace_over_viewport();
     ui_ctx.setup_default_editor_docking(
-        dock_id, kWinHierarchy, kWinViewport, kWinInspector, kWinConsole, kWinAssets);
+        dock_id, kWinHierarchy, kWinViewport, kWinInspector, kWinAssets, kWinConsole,
+        kWinEnvironment, kWinProfiler, std::exchange(reset_layout_, false));
 
     if (show_hierarchy_) draw_hierarchy_panel(ui_ctx);
     if (show_viewport_) draw_viewport_panel(ui_ctx);
@@ -395,6 +419,21 @@ void VitaminXEditorApp::on_pre_render() {
 void VitaminXEditorApp::on_shutdown() {
     const auto& st = last_render_stats();
     vx::log::CategoryLogger log{"editor"};
+    if (ui_color_.is_valid()) {
+        if (auto pixels = device().read_rgba8(ui_color_)) {
+            auto png = vx::engine::encode_png({config().window_width, config().window_height, std::move(*pixels)});
+            if (png) {
+                std::ofstream file(options_.capture_ui, std::ios::binary);
+                file.write(reinterpret_cast<const char*>(png->data()), static_cast<std::streamsize>(png->size()));
+                file.close();
+                captured_ = file.good();
+            }
+        }
+        if (!captured_) log.error("编辑器截图失败：{}", options_.capture_ui);
+        renderer().set_overlay_target({}, {});
+        device().destroy_texture(ui_depth_);
+        device().destroy_texture(ui_color_);
+    }
     log.info("编辑器关闭 | 帧数={} | 音频={} | 离屏视口={}x{} | 蒙皮={} | 粒子={} | Pass数={} | UI顶点={}",
              frame_index(),
              vx::audio::to_string(audio().active_backend()),

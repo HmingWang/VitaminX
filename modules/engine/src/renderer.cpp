@@ -2073,7 +2073,8 @@ Result<RenderStats> SceneRenderer::render_scene(
         const bool has_debug = !use_offscreen && debug_draw_.has_pipeline() && debug_draw_.line_count() > 0;
         const bool has_sprites = renderer2d_.has_pipeline() && renderer2d_.stats().sprite_count > 0;
         const bool has_ui = ui_renderer_.has_pipeline() && ui_renderer_.stats().draw_cmd_count > 0;
-        if (!ctx.cmd || is_vulkan_headless || viewport_size.x == 0 || viewport_size.y == 0) {
+        const bool capture = is_vulkan_headless && overlay_color_.is_valid() && overlay_depth_.is_valid();
+        if (!ctx.cmd || (is_vulkan_headless && !capture) || viewport_size.x == 0 || viewport_size.y == 0) {
             return;
         }
         if (!use_offscreen && !has_debug && !has_sprites && !has_ui) {
@@ -2081,12 +2082,18 @@ Result<RenderStats> SceneRenderer::render_scene(
         }
         rhi::RenderingDesc pass{};
         pass.render_area = {0, 0, viewport_size.x, viewport_size.y};
+        if (capture) {
+            ctx.cmd->transition_texture(overlay_color_, rhi::TextureLayout::ColorAttachment);
+            ctx.cmd->transition_texture(overlay_depth_, rhi::TextureLayout::DepthStencilAttachment);
+        }
         pass.color_attachments.push_back({
+            .texture = capture ? overlay_color_ : rhi::TextureHandle::invalid(),
             .load_op = use_offscreen ? rhi::LoadOp::Clear : rhi::LoadOp::Load,
             .store_op = rhi::StoreOp::Store,
             .clear_color = {0.05f, 0.06f, 0.09f, 1.0f},
         });
         pass.depth_attachment = rhi::DepthAttachment{
+            .texture = capture ? overlay_depth_ : rhi::TextureHandle::invalid(),
             .load_op = use_offscreen ? rhi::LoadOp::Clear : rhi::LoadOp::Load,
             .store_op = rhi::StoreOp::DontCare,
         };
@@ -2097,6 +2104,7 @@ Result<RenderStats> SceneRenderer::render_scene(
         if (has_sprites) renderer2d_.flush(device, assets, ctx.cmd);
         if (has_ui) ui_renderer_.flush(device, ctx.cmd, viewport_size);
         ctx.cmd->end_rendering();
+        if (capture) ctx.cmd->transition_texture(overlay_color_, rhi::TextureLayout::ShaderReadOnly);
     });
     graph.mark_output(rg_backbuffer);
 

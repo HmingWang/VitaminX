@@ -14,6 +14,8 @@ namespace vx::editor_app {
 
 void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
     if (!ui_ctx.begin_main_menu_bar()) return;
+    ui_ctx.label("VitaminX", {1.0f, 0.56f, 0.20f, 1.0f});
+    ui_ctx.same_line(0, 12);
 
     if (ui_ctx.begin_menu("文件")) {
         if (ui_ctx.menu_item("新建默认场景")) {
@@ -170,12 +172,37 @@ void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
         if (ui_ctx.menu_item("控制台", {}, show_console_)) show_console_ = !show_console_;
         if (ui_ctx.menu_item("资产浏览器", {}, show_assets_)) show_assets_ = !show_assets_;
         ui_ctx.separator();
+        if (ui_ctx.menu_item("恢复默认工作区")) {
+            reset_layout_ = true;
+            workspace_ = 0;
+            show_viewport_ = show_hierarchy_ = show_inspector_ = show_console_ = show_assets_ = true;
+            show_environment_ = show_profiler_ = false;
+        }
         if (ui_ctx.menu_item("参考网格", {}, show_grid_)) show_grid_ = !show_grid_;
         if (ui_ctx.menu_item("ImGui Demo 窗口", {}, show_imgui_demo_)) show_imgui_demo_ = !show_imgui_demo_;
         ui_ctx.end_menu();
     }
 
-    ui_ctx.same_line(290.0f);
+    ui_ctx.same_line(0, 18);
+    const auto workspace = [&](const char* label, int index) {
+        if (ui_ctx.tool_button(label, workspace_ == index)) {
+            workspace_ = index;
+            show_viewport_ = show_hierarchy_ = true;
+            show_environment_ = index == 1;
+            show_inspector_ = index != 1;
+            show_profiler_ = index == 2;
+            show_assets_ = index != 2;
+            show_console_ = index == 0;
+        }
+        ui_ctx.same_line(0, 3);
+    };
+    if (ui_ctx.content_region_avail().x > 340.0f) {
+        workspace("布局", 0);
+        workspace("环境", 1);
+        workspace("性能", 2);
+    }
+    const float offset = std::max(4.0f, ui_ctx.content_region_avail().x - 297.0f);
+    ui_ctx.same_line(0, offset);
     const bool is_playing = (editor_state_ == EditorState::Play);
     const bool is_paused = (editor_state_ == EditorState::Pause);
     if (is_playing) ui_ctx.push_button_colors({0.16f, 0.56f, 0.30f, 1.0f}, {0.20f, 0.66f, 0.36f, 1.0f}, {0.14f, 0.48f, 0.26f, 1.0f});
@@ -188,28 +215,37 @@ void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
     ui_ctx.same_line(0.0f, 4.0f);
     if (ui_ctx.button("停止")) stop_play_mode();
 
-    ui_ctx.same_line(0.0f, 16.0f);
+    if (ui_ctx.content_region_avail().x > 152.0f) {
+        ui_ctx.same_line(0, 14);
+        ui_ctx.label(std::format("{}   {:.0f} fps", is_playing ? "运行中" : (is_paused ? "暂停" : "编辑模式"),
+                                 timer().fps()), {0.73f,0.75f,0.78f,1.0f});
+    }
+    ui_ctx.end_main_menu_bar();
+}
+
+void VitaminXEditorApp::draw_viewport_tools(vx::ui::UiContext& ui_ctx) {
     auto gizmo_btn = [&](const char* label, vx::engine::GizmoMode mode) {
         const bool active = (gizmo_.mode() == mode);
-        if (active) ui_ctx.push_button_colors({0.20f, 0.50f, 0.80f, 1.0f}, {0.26f, 0.60f, 0.90f, 1.0f}, {0.16f, 0.42f, 0.70f, 1.0f});
-        if (ui_ctx.button(label)) gizmo_.set_mode(mode);
-        if (active) ui_ctx.pop_button_colors();
+        if (ui_ctx.tool_button(label, active)) gizmo_.set_mode(mode);
         ui_ctx.same_line(0.0f, 4.0f);
     };
-    gizmo_btn("移动[W]", vx::engine::GizmoMode::Translate);
-    gizmo_btn("旋转[E]", vx::engine::GizmoMode::Rotate);
-    gizmo_btn("缩放[R]", vx::engine::GizmoMode::Scale);
-
-    ui_ctx.same_line(0.0f, 12.0f);
-    const char* mode_tag = is_playing ? "运行中" : (is_paused ? "已暂停" : "编辑态");
-    ui_ctx.label(std::format("{} | {:.0f} FPS | 音频:{} | HDR:{} | Undo:{}",
-                             mode_tag,
-                             timer().fps(),
-                             vx::audio::to_string(audio().active_backend()),
-                             renderer().has_hdr_pipelines() && renderer().post_process().enable_hdr ? "开" : "关",
-                             undo_stack_.undo_count()),
-                 {0.62f, 0.72f, 0.84f, 1.0f});
-    ui_ctx.end_main_menu_bar();
+    ui_ctx.label("  物体模式", {0.86f,0.86f,0.86f,1});
+    ui_ctx.same_line(0, 14);
+    gizmo_btn("移动  W", vx::engine::GizmoMode::Translate);
+    gizmo_btn("旋转  E", vx::engine::GizmoMode::Rotate);
+    gizmo_btn("缩放  R", vx::engine::GizmoMode::Scale);
+    auto& pp = renderer().post_process();
+    const auto remaining = ui_ctx.content_region_avail().x;
+    if (remaining > 168.0f) {
+        ui_ctx.same_line(0, remaining - 155.0f);
+        if (ui_ctx.tool_button("网格", show_grid_)) show_grid_ = !show_grid_;
+        ui_ctx.same_line();
+        if (ui_ctx.tool_button("天空", pp.enable_skybox)) pp.enable_skybox = !pp.enable_skybox;
+        ui_ctx.same_line();
+        if (ui_ctx.tool_button("HDR", pp.enable_hdr)) pp.enable_hdr = !pp.enable_hdr;
+    } else {
+        ui_ctx.label("");
+    }
 }
 
 void VitaminXEditorApp::draw_hierarchy_node(vx::ui::UiContext& ui_ctx, vx::ecs::Entity e) {
@@ -218,13 +254,37 @@ void VitaminXEditorApp::draw_hierarchy_node(vx::ui::UiContext& ui_ctx, vx::ecs::
     if (const auto* nc = scene().world().try_get<vx::engine::NameComponent>(e); nc && !nc->name.empty()) {
         display_name = nc->name;
     }
-    const std::string label = std::format("{}##{}", display_name, e.raw());
+    const auto& world = scene().world();
+    const auto row = ui_ctx.cursor_screen_pos();
+    const std::string label = std::format("     {}###entity_{}", display_name, e.raw());
 
     bool has_children = false;
     const auto* h = scene().world().try_get<vx::engine::HierarchyComponent>(e);
-    if (h && !h->children.empty()) has_children = true;
+    if (hierarchy_search_.empty() && h && !h->children.empty()) has_children = true;
 
     const bool opened = ui_ctx.tree_node_ex(label, !has_children, e == selected_, true);
+    // 标记与整行共享选择和拖放目标。
+    const float x = row.x + 23.0f;
+    const float y = row.y + 8.0f;
+    constexpr vx::math::Color orange{1.0f, 0.60f, 0.22f, 1};
+    constexpr vx::math::Color blue{0.46f, 0.78f, 1.0f, 1};
+    if (world.has<vx::engine::CameraComponent>(e)) {
+        ui_ctx.draw_rect({x-6,y-3}, {x+1,y+3}, blue);
+        ui_ctx.draw_triangle_filled({x+1,y}, {x+6,y-4}, {x+6,y+4}, blue);
+    } else if (world.has<vx::engine::PointLightComponent>(e)) {
+        ui_ctx.draw_circle({x,y}, 5, orange, 1.0f);
+        ui_ctx.draw_circle_filled({x,y}, 2, orange);
+    } else if (world.has<vx::engine::AnimatorComponent>(e)) {
+        ui_ctx.draw_line({x-3,y+3}, {x+3,y-3}, blue);
+        ui_ctx.draw_circle_filled({x-3,y+3}, 2.5f, blue);
+        ui_ctx.draw_circle_filled({x+3,y-3}, 2.5f, blue);
+    } else if (world.has<vx::engine::MeshRendererComponent>(e)) {
+        ui_ctx.draw_line({x-5,y-4}, {x+5,y-4}, orange, 1.5f);
+        ui_ctx.draw_line({x-5,y-4}, {x,y+5}, orange, 1.5f);
+        ui_ctx.draw_line({x+5,y-4}, {x,y+5}, orange, 1.5f);
+    } else {
+        ui_ctx.draw_rect({x-4,y-4}, {x+4,y+4}, blue, 1.5f);
+    }
     if (ui_ctx.is_item_clicked(0)) {
         selected_ = e;
         set_inspected_entity(selected_);
@@ -291,40 +351,50 @@ void VitaminXEditorApp::draw_hierarchy_node(vx::ui::UiContext& ui_ctx, vx::ecs::
 void VitaminXEditorApp::draw_hierarchy_panel(vx::ui::UiContext& ui_ctx) {
     if (!ui_ctx.begin_window(kWinHierarchy, {10.0f, 30.0f}, {260.0f, 480.0f}, &show_hierarchy_)) return;
 
-    if (ui_ctx.button("+ 立方体")) {
-        const auto before = scene().to_json();
-        selected_ = spawn_primitive("立方体", "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
-                                    {0.0f, 1.2f, 0.0f}, {1.0f, 1.0f, 1.0f},
-                                    {0.80f, 0.84f, 0.90f, 1.0f}, 0.1f, 0.5f, 0.0f,
-                                    false, vx::physics::BodyType::Dynamic);
-        push_scene_undo("新建立方体", before);
-    }
+    const float panel_width = ui_ctx.content_region_avail().x;
+    ui_ctx.set_next_item_width(std::max(70.0f, panel_width - 113.0f));
+    ui_ctx.text_input("搜索", hierarchy_search_);
     ui_ctx.same_line();
-    if (ui_ctx.button("+ 球体")) {
-        const auto before = scene().to_json();
-        selected_ = spawn_primitive("球体", "primitive:sphere", vx::engine::TextureAssetHandle::invalid(),
-                                    {0.0f, 1.5f, 0.0f}, {1.0f, 1.0f, 1.0f},
-                                    {0.35f, 0.82f, 0.96f, 1.0f}, 0.8f, 0.25f, 0.0f,
-                                    false, vx::physics::BodyType::Dynamic);
-        push_scene_undo("新建球体", before);
-    }
-    ui_ctx.same_line();
-    if (ui_ctx.button("+ 粒子")) {
-        const auto before = scene().to_json();
-        selected_ = scene().spawn("粒子发射器").with_position({0.0f, 0.6f, 0.0f}).entity();
-        scene().world().emplace<vx::engine::ParticleEmitterComponent>(selected_, vx::engine::ParticleEmitterComponent{});
-        push_scene_undo("新建粒子发射器", before);
+    ui_ctx.set_next_item_width(70.0f);
+    if (ui_ctx.begin_combo("##quick_add", "+ 新建")) {
+        if (ui_ctx.selectable("立方体")) {
+            const auto before = scene().to_json();
+            selected_ = spawn_primitive("立方体", "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
+                                        {0.0f, 1.2f, 0.0f}, {1.0f, 1.0f, 1.0f},
+                                        {0.80f, 0.84f, 0.90f, 1.0f}, 0.1f, 0.5f, 0.0f,
+                                        false, vx::physics::BodyType::Dynamic);
+            push_scene_undo("新建立方体", before);
+        }
+        if (ui_ctx.selectable("球体")) {
+            const auto before = scene().to_json();
+            selected_ = spawn_primitive("球体", "primitive:sphere", vx::engine::TextureAssetHandle::invalid(),
+                                        {0.0f, 1.5f, 0.0f}, {1.0f, 1.0f, 1.0f},
+                                        {0.35f, 0.82f, 0.96f, 1.0f}, 0.8f, 0.25f, 0.0f,
+                                        false, vx::physics::BodyType::Dynamic);
+            push_scene_undo("新建球体", before);
+        }
+        if (ui_ctx.selectable("粒子")) {
+            const auto before = scene().to_json();
+            selected_ = scene().spawn("粒子发射器").with_position({0.0f, 0.6f, 0.0f}).entity();
+            scene().world().emplace<vx::engine::ParticleEmitterComponent>(selected_, vx::engine::ParticleEmitterComponent{});
+            push_scene_undo("新建粒子发射器", before);
+        }
+        ui_ctx.end_combo();
     }
     ui_ctx.separator();
 
     if (ui_ctx.begin_child("hierarchy_tree_area", {0.0f, 0.0f}, false)) {
         std::vector<vx::ecs::Entity> roots;
+        const auto filter = to_lower_copy(hierarchy_search_);
         if (const auto* tf_pool = scene().world().find_pool<vx::engine::TransformComponent>()) {
             for (vx::u32 idx : tf_pool->dense_indices()) {
                 const vx::ecs::Entity e = scene().world().entity_from_index(idx);
                 if (!e.is_valid()) continue;
                 const auto* h = scene().world().try_get<vx::engine::HierarchyComponent>(e);
-                if (!h || !h->parent.is_valid() || !scene().world().alive(h->parent)) {
+                if (!filter.empty()) {
+                    const auto* name = scene().world().try_get<vx::engine::NameComponent>(e);
+                    if (name && to_lower_copy(name->name).find(filter) != std::string::npos) roots.push_back(e);
+                } else if (!h || !h->parent.is_valid() || !scene().world().alive(h->parent)) {
                     roots.push_back(e);
                 }
             }
@@ -371,6 +441,7 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
         viewport_hovered_ = false;
         return;
     }
+    if (editor_state_ == EditorState::Edit) draw_viewport_tools(ui_ctx);
     const vx::math::Vec2 avail = ui_ctx.content_region_avail();
     const vx::math::Vec2 origin = ui_ctx.cursor_screen_pos();
     const vx::f32 vw = std::max(64.0f, avail.x);
@@ -382,7 +453,7 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
     } else {
         ui_ctx.label("离屏视口未就绪");
     }
-    viewport_hovered_ = ui_ctx.is_window_hovered();
+    viewport_hovered_ = renderer().has_viewport_target() && ui_ctx.is_item_hovered();
 
     // 视口拖放目标：接收资产浏览器拖入的 Prefab / glTF / 贴图 / Lua / WAV
     if (ui_ctx.begin_drag_drop_target()) {
@@ -469,10 +540,12 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
             }
         }
 
-        ui_ctx.draw_text_at(
-            {origin.x + 10.0f, origin.y + 8.0f},
-            "右键+WASD/QE 漫游 | 滚轮缩放 | 左键拾取 | W/E/R Gizmo | 支持拖入预制体/贴图/脚本/音频",
-            {0.92f, 0.95f, 1.0f, 0.88f});
+        const auto* name = is_selected_valid() ? scene().world().try_get<vx::engine::NameComponent>(selected_) : nullptr;
+        const float badge_width = name ? std::max(50.0f, ui_ctx.calc_text_size(name->name).x) : 50.0f;
+        ui_ctx.draw_rect_filled({origin.x+5, origin.y+5}, {origin.x+17+badge_width, origin.y+(name ? 49 : 29)},
+                                {0.07f,0.08f,0.10f,0.70f}, 3.0f);
+        ui_ctx.draw_text_at({origin.x+11, origin.y+10}, "用户透视", {0.95f,0.95f,0.95f,1});
+        if (name) ui_ctx.draw_text_at({origin.x+11, origin.y+30}, name->name, {1.0f,0.66f,0.27f,1});
     } else {
         const bool paused = (editor_state_ == EditorState::Pause);
         const auto player_e = find_first_character_entity();

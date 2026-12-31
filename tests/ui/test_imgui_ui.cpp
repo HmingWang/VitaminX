@@ -9,6 +9,41 @@ namespace {
 
 using namespace vx;
 
+const test::TestRegistrar kEditorLayout{"ui", "editor_docking_and_reset", [] {
+    ui::UiContext ui;
+    test::expect_ok(ui.initialize(15.0f));
+    ui.set_ini_filename({});
+    ui.apply_editor_theme();
+    platform::InputState input;
+    math::Vec2 viewport{}, hierarchy{}, inspector{}, assets{};
+    math::Vec3 position{1.0f, 2.0f, 3.0f};
+    for (int frame = 0; frame < 6; ++frame) {
+        ui.begin_frame(input, {1280.0f, 720.0f}, 1.0f / 60.0f, 1.0f);
+        ui.setup_default_editor_docking(ui.dockspace_over_viewport(), "场景", "视口", "属性",
+                                        "资产", "控制台", "环境", "性能", frame == 3);
+        auto panel = [&](std::string_view name, math::Vec2& origin) {
+            if (ui.begin_window(name)) {
+                origin = ui.cursor_screen_pos();
+                if (name == "属性") ui.drag_float3("位置", position);
+                if (name == "视口") ui.tool_button("移动", true);
+                ui.end_window();
+            }
+        };
+        panel("场景", hierarchy);
+        panel("视口", viewport);
+        panel("属性", inspector);
+        panel("资产", assets);
+        ui.end_frame();
+        if (frame == 2 || frame == 5) {
+            test::expect_gt(hierarchy.x, viewport.x + 640.0f);
+            test::expect_gt(inspector.y, hierarchy.y);
+            test::expect_gt(assets.y, viewport.y);
+            test::expect_eq(inspector.x, hierarchy.x);
+            test::expect_eq(assets.x, viewport.x);
+        }
+    }
+}};
+
 const test::TestRegistrar kImGuiInitAndTextureOps{"ui", "imgui_init_and_dynamic_texture_ops", [] {
     ui::UiContext ui;
     test::expect_ok(ui.initialize(15.0f));

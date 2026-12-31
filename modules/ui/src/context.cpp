@@ -238,6 +238,7 @@ std::string to_null_terminated(std::string_view sv) {
 struct UiContext::Impl {
     ImGuiContext* ctx{nullptr};
     std::string ini_filename{};
+    bool editor_theme{false};
     u64 next_tex_id{1};
     u32 window_count_this_frame{0};
     f32 font_size{15.0f};
@@ -731,7 +732,28 @@ bool UiContext::drag_float3(std::string_view text, math::Vec3& value, f32 speed,
     const std::string t = to_null_terminated(text);
     const std::string f = to_null_terminated(fmt);
     float v[3] = {value.x, value.y, value.z};
-    const bool changed = ImGui::DragFloat3(t.c_str(), v, speed, min_val, max_val, f.c_str());
+    bool changed = false;
+    if (impl_->editor_theme && !text.starts_with("##")) {
+        ImGui::PushID(t.c_str());
+        const auto visible = t.substr(0,t.find_first_of(" (#"));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(visible.c_str());
+        const float width = (ImGui::GetContentRegionAvail().x - 62.0f) / 3.0f;
+        const ImU32 axis[] = {IM_COL32(230,86,99,255), IM_COL32(131,191,77,255), IM_COL32(77,149,239,255)};
+        for (int i = 0; i < 3; ++i) {
+            ImGui::SameLine(i == 0 ? 62.0f : 0.0f, 2.0f);
+            ImGui::PushID(i);
+            ImGui::SetNextItemWidth(std::max(36.0f,width));
+            changed |= ImGui::DragFloat("##axis", &v[i], speed, min_val, max_val, f.c_str());
+            const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            ImGui::GetWindowDrawList()->AddLine({a.x+2,a.y+3},{a.x+2,b.y-3},axis[i],2.5f);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s · %c", t.c_str(), 'X'+i);
+            ImGui::PopID();
+        }
+        ImGui::PopID();
+    } else {
+        changed = ImGui::DragFloat3(t.c_str(), v, speed, min_val, max_val, f.c_str());
+    }
     if (changed) {
         value = {v[0], v[1], v[2]};
     }
@@ -840,6 +862,71 @@ void UiContext::show_demo_window(bool* open) {
     ImGui::ShowDemoWindow(open);
 }
 
+// 编辑器单独启用石墨灰工作区，不覆盖游戏与示例应用的默认配色。
+void UiContext::apply_editor_theme() {
+    ImGui::SetCurrentContext(impl_->ctx);
+    impl_->editor_theme = true;
+    auto& s = ImGui::GetStyle();
+    ImGui::StyleColorsDark(&s);
+    s.WindowPadding = {8, 7};
+    s.FramePadding = {6, 3};
+    s.ItemSpacing = {5, 4};
+    s.ItemInnerSpacing = {5, 3};
+    s.WindowRounding = 4;
+    s.FrameRounding = 3;
+    s.TabRounding = 4;
+    s.ChildRounding = 3;
+    s.GrabRounding = 3;
+    s.PopupRounding = 5;
+    s.WindowBorderSize = 1;
+    s.FrameBorderSize = 0;
+    s.TabBarBorderSize = 0;
+    s.TabBarOverlineSize = 2;
+    s.ScrollbarSize = 10;
+    s.DockingSeparatorSize = 4;
+    s.IndentSpacing = 16;
+    s.TreeLinesFlags = ImGuiTreeNodeFlags_DrawLinesFull;
+    auto* c = s.Colors;
+    auto gray = [](float v) { return ImVec4{v, v, v, 1}; };
+    const ImVec4 blue{0.255f,0.475f,0.745f,1};
+    const ImVec4 selection{0.19f,0.33f,0.51f,1};
+    c[ImGuiCol_Text] = gray(0.91f);
+    c[ImGuiCol_TextDisabled] = gray(0.60f);
+    c[ImGuiCol_MenuBarBg] = gray(0.108f);
+    c[ImGuiCol_WindowBg] = gray(0.167f);
+    c[ImGuiCol_ChildBg] = gray(0.145f);
+    c[ImGuiCol_PopupBg] = gray(0.155f);
+    c[ImGuiCol_Border] = c[ImGuiCol_DockingEmptyBg] = gray(0.07f);
+    c[ImGuiCol_TitleBg] = c[ImGuiCol_TitleBgActive] = gray(0.118f);
+    c[ImGuiCol_Tab] = c[ImGuiCol_TabDimmed] = gray(0.13f);
+    c[ImGuiCol_TabSelected] = c[ImGuiCol_TabDimmedSelected] = gray(0.24f);
+    c[ImGuiCol_TabHovered] = gray(0.29f);
+    c[ImGuiCol_TabSelectedOverline] = blue;
+    c[ImGuiCol_TabDimmedSelectedOverline] = gray(0.34f);
+    c[ImGuiCol_FrameBg] = gray(0.245f);
+    c[ImGuiCol_Button] = gray(0.28f);
+    c[ImGuiCol_Header] = gray(0.225f);
+    c[ImGuiCol_FrameBgHovered] = c[ImGuiCol_ButtonHovered] = gray(0.36f);
+    c[ImGuiCol_HeaderHovered] = gray(0.31f);
+    c[ImGuiCol_HeaderActive] = c[ImGuiCol_FrameBgActive] = c[ImGuiCol_ButtonActive] = selection;
+    c[ImGuiCol_CheckMark] = c[ImGuiCol_SliderGrabActive] = {0.52f,0.76f,1,1};
+    c[ImGuiCol_SliderGrab] = c[ImGuiCol_SeparatorActive] = blue;
+    c[ImGuiCol_Separator] = gray(0.108f);
+    c[ImGuiCol_SeparatorHovered] = blue;
+    c[ImGuiCol_TreeLines] = gray(0.34f);
+    c[ImGuiCol_ScrollbarBg] = gray(0.15f);
+    c[ImGuiCol_ScrollbarGrab] = gray(0.35f);
+}
+
+bool UiContext::tool_button(std::string_view label, bool selected) {
+    ImGui::SetCurrentContext(impl_->ctx);
+    ImGui::PushStyleColor(ImGuiCol_Button, selected ? IM_COL32(65,119,181,255) : IM_COL32(0,0,0,0));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, selected ? IM_COL32(78,134,198,255) : IM_COL32(84,84,84,255));
+    const bool pressed = ImGui::Button(to_null_terminated(label).c_str());
+    ImGui::PopStyleColor(2);
+    return pressed;
+}
+
 void UiContext::set_ini_filename(std::string_view path) {
     if (!impl_->ctx) {
         return;
@@ -861,11 +948,12 @@ void UiContext::setup_default_editor_docking(
     std::string_view center_win,
     std::string_view right_win,
     std::string_view bottom_a,
-    std::string_view bottom_b) {
+    std::string_view bottom_b,
+    std::string_view environment, std::string_view profiler, bool reset) {
     ImGui::SetCurrentContext(impl_->ctx);
     const ImGuiID id = static_cast<ImGuiID>(dockspace_id);
     if (ImGuiDockNode* existing = ImGui::DockBuilderGetNode(id);
-        existing && existing->IsSplitNode()) {
+        !reset && existing && existing->IsSplitNode()) {
         return;
     }
 
@@ -879,9 +967,11 @@ void UiContext::setup_default_editor_docking(
     ImGuiID dock_right = 0;
     ImGuiID dock_bottom = 0;
 
-    ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Left, 0.20f, &dock_left, &dock_main);
-    ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Right, 0.28f, &dock_right, &dock_main);
-    ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Down, 0.24f, &dock_bottom, &dock_main);
+    // 右侧上方为场景集合，下方为属性；底部仅占视口所在列。
+    const float fraction = std::clamp(350.0f / std::max(vp->WorkSize.x, 1.0f), 0.23f, 0.36f);
+    ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Right, fraction, &dock_right, &dock_main);
+    ImGui::DockBuilderSplitNode(dock_right, ImGuiDir_Up, 0.34f, &dock_left, &dock_right);
+    ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Down, 0.25f, &dock_bottom, &dock_main);
 
     const std::string lw = to_null_terminated(left_win);
     const std::string cw = to_null_terminated(center_win);
@@ -894,6 +984,8 @@ void UiContext::setup_default_editor_docking(
     ImGui::DockBuilderDockWindow(rw.c_str(), dock_right);
     ImGui::DockBuilderDockWindow(ba.c_str(), dock_bottom);
     ImGui::DockBuilderDockWindow(bb.c_str(), dock_bottom);
+    if (!environment.empty()) ImGui::DockBuilderDockWindow(to_null_terminated(environment).c_str(), dock_right);
+    if (!profiler.empty()) ImGui::DockBuilderDockWindow(to_null_terminated(profiler).c_str(), dock_bottom);
     ImGui::DockBuilderFinish(id);
 }
 
@@ -1001,7 +1093,9 @@ bool UiContext::tree_node_ex(std::string_view label, bool is_leaf, bool is_selec
         flags |= ImGuiTreeNodeFlags_DefaultOpen;
     }
     const std::string l = to_null_terminated(label);
+    if (impl_->editor_theme && is_selected) ImGui::PushStyleColor(ImGuiCol_Header, IM_COL32(52,91,137,255));
     const bool opened = ImGui::TreeNodeEx(l.c_str(), flags);
+    if (impl_->editor_theme && is_selected) ImGui::PopStyleColor();
     return is_leaf ? false : opened;
 }
 

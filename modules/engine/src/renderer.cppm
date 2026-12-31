@@ -288,6 +288,11 @@ public:
         return offscreen_color_.is_valid() && offscreen_depth_.is_valid() &&
                offscreen_size_.x > 0 && offscreen_size_.y > 0;
     }
+    // 仅无头编辑器截图时提供与输出同尺寸的颜色和深度附件，所有权属于调用者。
+    void set_overlay_target(rhi::TextureHandle color, rhi::TextureHandle depth) noexcept {
+        overlay_color_ = color;
+        overlay_depth_ = depth;
+    }
     rhi::TextureHandle viewport_color() const noexcept { return offscreen_color_; }
     u64 viewport_texture_id() const noexcept { return kViewportTextureId; }
     math::Vec2u viewport_target_size() const noexcept { return offscreen_size_; }
@@ -388,6 +393,8 @@ private:
     SceneRendererConfig config_{};
     CameraOverride camera_override_{};
     AssetManager* cached_assets_{nullptr};
+    rhi::TextureHandle overlay_color_{rhi::TextureHandle::invalid()};
+    rhi::TextureHandle overlay_depth_{rhi::TextureHandle::invalid()};
     rhi::TextureHandle offscreen_color_{rhi::TextureHandle::invalid()};
     rhi::TextureHandle offscreen_depth_{rhi::TextureHandle::invalid()};
     math::Vec2u offscreen_size_{0, 0};
