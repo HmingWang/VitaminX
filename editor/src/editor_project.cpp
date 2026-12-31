@@ -23,6 +23,12 @@ std::string new_id() {
 }
 
 void VitaminXEditorApp::process_imports() {
+    if (converter_.valid()) {
+        if (converter_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+        import_status_ = converter_.get() ? "角色已导入，打开项目 / Content 查看" : "转换失败，请检查 Blender 路径和模型";
+        refresh_asset_entries();
+        return;
+    }
     const auto path = import_queue_.front();
     import_queue_.erase(import_queue_.begin());
     if (options_.project.empty()) {
@@ -36,7 +42,8 @@ void VitaminXEditorApp::process_imports() {
     auto entry = register_model(path);
     if (!entry) { import_status_ = entry.error().format(); return; }
     thumbnails_.erase(entry->guid);
-    import_status_ = std::format("已登记 {}，待处理 {} 项",entry->source,import_queue_.size());
+    converter_ = std::async(std::launch::async,convert_character,options_,*entry);
+    import_status_ = std::format("转换中 {}，待处理 {} 项",entry->source,import_queue_.size());
     refresh_asset_entries();
 }
 

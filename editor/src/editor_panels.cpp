@@ -918,7 +918,7 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
 
         int col = 0;
         for (const auto& name : asset_entries_) {
-            if (name.ends_with(".meta")) continue;
+            if (name.ends_with(".meta") || name.ends_with(".import.json")) continue;
             const auto asset = std::ranges::find_if(catalog_, [&](const auto& item) {
                 return item.path() == asset_dir_ + "/" + name;
             });

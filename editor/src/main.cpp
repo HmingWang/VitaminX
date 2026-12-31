@@ -18,6 +18,9 @@ int main(int argc, char** argv) {
     cfg.overlay.show_inspector_hud = false;
 
     vx::editor_app::EditorOptions opts{};
+#if defined(VX_BLENDER_PATH)
+    opts.blender = VX_BLENDER_PATH;
+#endif
     if (argc > 0 && argv[0]) {
         std::error_code ec;
         const auto abs_exe = std::filesystem::weakly_canonical(std::filesystem::path{argv[0]}, ec);
@@ -27,7 +30,9 @@ int main(int argc, char** argv) {
     }
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg{argv[i]};
-        if (arg.starts_with("--project=")) {
+        if (arg.starts_with("--blender=")) {
+            opts.blender = arg.substr(10);
+        } else if (arg.starts_with("--project=")) {
             opts.project = arg.substr(10);
         } else if (arg.starts_with("--import-fbx=")) {
             opts.source = arg.substr(13);

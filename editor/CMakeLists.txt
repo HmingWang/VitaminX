@@ -12,6 +12,7 @@ target_sources(vx_editor
         src/editor_scenes.cpp
         src/editor_assets.cpp
         src/editor_project.cpp
+        src/editor_convert.cpp
         src/editor_panels.cpp
         src/editor_battle.cpp
         src/main.cpp
@@ -31,6 +32,11 @@ target_compile_definitions(vx_editor
     PRIVATE
         VX_PROJECT_ROOT="${CMAKE_SOURCE_DIR}"
 )
+
+find_program(VX_BLENDER NAMES blender PATHS "/Applications/Blender.app/Contents/MacOS")
+if (VX_BLENDER)
+    target_compile_definitions(vx_editor PRIVATE VX_BLENDER_PATH="${VX_BLENDER}")
+endif ()
 
 if (TARGET vx_engine_shaders)
     add_dependencies(vx_editor vx_engine_shaders)

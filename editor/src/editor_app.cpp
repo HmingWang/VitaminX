@@ -111,6 +111,8 @@ vx::Status VitaminXEditorApp::on_init() {
         if (!options_.source.empty()) {
             auto model = register_model(options_.source);
             if (!model) return std::unexpected(model.error());
+            if (!convert_character(options_, *model))
+                return vx::err(vx::ErrorCode::InvalidArgument, "转换失败，请检查 Blender 路径与模型");
             active_character_ = model->path();
         }
     }
@@ -177,7 +179,7 @@ vx::Status VitaminXEditorApp::on_init() {
 }
 
 void VitaminXEditorApp::on_update(vx::f64 dt) {
-    if (editor_state_ == EditorState::Edit && !import_queue_.empty()) process_imports();
+    if (editor_state_ == EditorState::Edit && (converter_.valid() || !import_queue_.empty())) process_imports();
     const auto fdt = static_cast<vx::f32>(dt);
 
     // 编辑态下也持续预览骨骼摆动、状态机混合、骨骼挂点与粒子火花，所见即所得

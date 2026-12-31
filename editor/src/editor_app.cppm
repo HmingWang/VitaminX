@@ -65,6 +65,7 @@ struct ProjectAsset {
 };
 
 struct EditorOptions {
+    std::filesystem::path blender{"blender"};
     std::filesystem::path project{};
     std::string source{};
     bool headless{false};
@@ -74,6 +75,8 @@ struct EditorOptions {
     std::string capture_ui{};
     std::filesystem::path exe_dir{};
 };
+
+bool convert_character(const EditorOptions& opts, const ProjectAsset& asset);
 
 // 字符串与资产筛选辅助工具
 std::string to_lower_copy(std::string_view sv);
@@ -232,6 +235,7 @@ private:
 
     std::unordered_map<std::string,std::vector<vx::byte>> thumbnails_{};
     std::vector<std::string> import_queue_{};
+    std::future<bool> converter_{};
     std::string import_status_{};
     void process_imports();
     std::vector<ProjectAsset> catalog_{};
