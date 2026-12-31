@@ -197,6 +197,7 @@ struct BoneSocketComponent {
     math::Vec3 local_euler_deg{math::Vec3::zero()};
     bool enabled{true};
     bool follow_rotation{true};
+    i32 weapon_set{0}; // 0 常显，1 双刀，2 巨剑
 };
 
 // AI 寻路代理组件（依托 Scene::nav_grid() 自动执行 A* 路径规划与航点跟随）

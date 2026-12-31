@@ -6,6 +6,7 @@
 //       死亡复活 AI 敌怪闭环、命中粒子与临时 VFX 生命周期回收、飘字伤害队列及镜头震动。
 // 核心接口：
 //   CombatFaction, is_hostile(), SkillType, SkillDefinition
+//   BattleSettings、BattleInput、BattleRuntime、ActionProfile、HudWidget
 //   make_default_wow_skills(), make_default_enemy_skills()
 //   CombatantComponent, CombatProjectileComponent, CombatVfxLifetimeComponent
 //   EnemyAiState, CombatEnemyAiComponent, CombatDamageEvent, FloatingCombatText
@@ -70,6 +71,8 @@ struct SkillDefinition {
     std::string id{};
     std::string display_name{};
     std::string hotkey_label{};
+    std::string cooldown_group{};
+    std::string greatsword_skill{}; // 巨剑套装覆盖本槽位，按技能标识定位
     SkillType type{SkillType::MeleeArc};
     f32 damage_or_heal{20.0f};
     f32 resource_cost{15.0f};
@@ -91,6 +94,100 @@ std::vector<SkillDefinition> make_default_wow_skills();
 
 // 构造敌对怪物默认近战技能表
 std::vector<SkillDefinition> make_default_enemy_skills();
+
+// 时间以每秒 60 帧的动作时间线表示，输入由控制器或测试注入。
+enum class BattleMove : u8 { Light, Heavy, Swap, Guard, Dodge, Idle, Charging };
+struct BattleInput {
+    std::array<bool, 5> pressed{};
+    bool heavy_down{};
+    bool guard_down{};
+};
+
+struct ActionProfile {
+    f32 damage{16};
+    f32 reach{3.2f};
+    f32 arc{120};
+    f32 impact{7};
+    f32 chain{14};
+    f32 duration{26};
+    f32 evade{10};
+    f32 block{12};
+    f32 swap{14};
+    std::array<std::string, 4> clips{}; // 三段轻击与蓄力重击
+};
+
+// 布局坐标相对可用移动范围归一化，四边锚定时不会随窗口缩小而移出视口。
+struct HudWidget {
+    std::string text{"生命"};
+    i32 kind{1}; // 文本、生命、能量、蓄力、技能按钮
+    f32 x{0.5f}, y{0.5f}, width{180}, height{30};
+    math::Color tint{0.18f,0.72f,0.52f,1};
+    std::string skill_id{};
+    bool visible{true};
+};
+
+struct BattleSettings {
+    std::vector<HudWidget> widgets{};
+    bool show_builtin_frame{true};
+    bool show_builtin_bar{true};
+    bool enabled{true};
+    bool start_greatsword{};
+    f32 buffer_frames{10};
+    f32 parry_frames{8};
+    f32 charge_frames{54};
+    f32 bar_x{0.5f};
+    f32 bottom_margin{22};
+    f32 slot_size{56};
+    std::array<f32, 5> priority{40, 50, 60, 70, 80};
+    std::array<ActionProfile, 2> weapons{ActionProfile{}, ActionProfile{32, 4.1f, 150, 14, 24, 40, 18, 20, 22}};
+};
+
+// 存档和检查器共用范围与键，避免界面参数与发布场景不一致。
+template<class Settings, class Visitor>
+void visit_battle_settings(Settings& cfg, Visitor visit) {
+    visit("bar_x", "水平锚点", cfg.bar_x, 0, 1);
+    visit("bottom_margin", "距底部", cfg.bottom_margin, 0, 400);
+    visit("slot_size", "槽位尺寸", cfg.slot_size, 42, 96);
+    visit("buffer_frames", "输入缓存帧", cfg.buffer_frames, 0, 30);
+    visit("parry_frames", "弹反帧", cfg.parry_frames, 0, 30);
+    visit("charge_frames", "满蓄力帧", cfg.charge_frames, 6, 180);
+    constexpr const char* labels[]{"轻击优先级","重击优先级","换武优先级","格挡优先级","闪避优先级"};
+    for (usize i = 0; i < cfg.priority.size(); ++i)
+        visit(std::format("priority_{}", i), labels[i], cfg.priority[i], 0, 100);
+    for (usize i = 0; i < cfg.weapons.size(); ++i) {
+        auto& w = cfg.weapons[i];
+        const auto field = [&](const char* key, const char* label, auto& value, int lo, int hi) {
+            visit(std::format("weapon_{}_{}", i, key), std::format("{} {}", i ? "巨剑" : "双刀", label), value, lo, hi);
+        };
+        field("damage", "伤害", w.damage, 1, 500);
+        field("reach", "距离", w.reach, 1, 12);
+        field("arc", "角度", w.arc, 15, 360);
+        field("duration", "总帧", w.duration, 4, 120);
+        field("impact", "命中帧", w.impact, 1, 119);
+        field("chain", "连招帧", w.chain, 1, 120);
+        field("evade", "闪避帧", w.evade, 0, 120);
+        field("block", "格挡帧", w.block, 0, 120);
+        field("swap", "换武帧", w.swap, 0, 120);
+    }
+}
+
+struct BattleRuntime {
+    BattleMove move{BattleMove::Idle};
+    BattleInput input{};
+    std::array<f32, 5> pending{};
+    bool swapped{};
+    bool struck{};
+    i32 combo{};
+    f32 combo_left{};
+    f32 frame{};
+    f32 charge{};
+    f32 stagger{};
+    f32 flash{};
+    f32 dodge_left{};
+    f32 dodge_cooldown{};
+    f32 counter_left{};
+    f32 power{1};
+};
 
 // 战斗单位组件（挂载于玩家与所有可战斗/可选中目标实体）
 struct CombatantComponent {
@@ -135,6 +232,19 @@ struct CombatantComponent {
     f32 status_message_timer{0.0f};
     u32 kills{0};
     f32 total_damage_dealt{0.0f};
+    BattleSettings battle{};
+    BattleRuntime action{};
+    std::string cast_skill_id{};
+
+    bool greatsword() const noexcept { return battle.start_greatsword != action.swapped; }
+
+    usize resolve_slot(usize slot) const noexcept {
+        if (!greatsword() || slot >= skills.size() || skills[slot].greatsword_skill.empty()) return slot;
+        const auto& id = skills[slot].greatsword_skill;
+        for (usize i = 0; i < skills.size(); ++i)
+            if (skills[i].id == id) return i;
+        return slot;
+    }
 
     f32 hp_ratio() const noexcept {
         return max_hp > 1e-4f ? std::clamp(hp / max_hp, 0.0f, 1.0f) : 0.0f;

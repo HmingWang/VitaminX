@@ -290,6 +290,68 @@ const test::TestRegistrar kPhase29EnemyAiLoop{
         test::expect_near(scene.world().get<CombatantComponent>(enemy).hp, 80.0, 1e-2);
     }};
 
+const test::TestRegistrar kBattleWorkspace{
+    "editor", "battle_frames_buffer_guard_and_switch", [] {
+        Scene scene;
+        CombatSystemState state{};
+        auto& world = scene.world();
+        const auto hero = scene.spawn("玩家").entity();
+        world.emplace<CharacterControllerComponent>(hero);
+        world.emplace<CombatantComponent>(hero, CombatantComponent{.faction = CombatFaction::Player});
+        const auto enemy = [&](float x, float z) {
+            auto e = scene.spawn("靶子").with_position({x, 0, z}).entity();
+            world.emplace<CombatantComponent>(e, CombatantComponent{.faction = CombatFaction::Enemy, .armor = 0});
+            return e;
+        };
+        const auto left = enemy(-1, 2);
+        const auto right = enemy(1, 2);
+        const auto rear = enemy(0, -1);
+        scene.update_transforms();
+        auto& player = world.get<CombatantComponent>(hero);
+        auto& a = player.action;
+        auto step = [&](int frames) { step_combat_system(scene, state, static_cast<float>(frames) / 60.0f); };
+        auto press = [&](BattleMove move) { a.input.pressed[static_cast<usize>(move)] = true; };
+        auto hp = [&](ecs::Entity e) { return world.get<CombatantComponent>(e).hp; };
+        press(BattleMove::Light);
+        step(1);
+        step(6);
+        test::expect_eq(hp(left), 100.0f);
+        step(3);
+        test::expect_eq(hp(left), 84.0f);
+        test::expect_eq(hp(right), 84.0f);
+        test::expect_eq(hp(rear), 100.0f);
+        press(BattleMove::Swap);
+        step(1);
+        test::expect_false(player.greatsword());
+        step(5);
+        test::expect_true(player.greatsword());
+        test::expect_eq(hp(left), 84.0f);
+        press(BattleMove::Light);
+        press(BattleMove::Dodge);
+        step(1);
+        test::expect_true(a.move == BattleMove::Dodge);
+        test::expect_eq(apply_combat_damage(scene, left, hero, 30, "hit", false, false), 0.0f);
+        step(35);
+        test::expect_true(a.move == BattleMove::Idle);
+        press(BattleMove::Guard);
+        a.input.guard_down = true;
+        step(1);
+        test::expect_eq(apply_combat_damage(scene, left, hero, 30, "hit", false, false), 0.0f);
+        test::expect_gt(world.get<CombatantComponent>(left).action.stagger, 0.0f);
+        test::expect_gt(apply_combat_damage(scene, rear, hero, 30, "hit", false, false), 0.0f);
+        step(1);
+        press(BattleMove::Heavy);
+        a.input.heavy_down = true;
+        step(1);
+        a.input.heavy_down = true;
+        step(60);
+        test::expect_eq(a.charge, 1.0f);
+        step(1);
+        test::expect_true(a.move == BattleMove::Heavy);
+        step(15);
+        test::expect_true(world.get<CombatantComponent>(left).dead);
+    }};
+
 const test::TestRegistrar kPhase29HudJsonAndScriptApi{
     "phase29", "phase29_hud_projection_json_and_script_api", [] {
         auto dev = rhi::create_null_device("NullPhase29Test");
@@ -369,6 +431,25 @@ const test::TestRegistrar kPhase29HudJsonAndScriptApi{
         test::expect_eq(hud_stats.floating_texts_drawn, u32{1});
 
         // 2. JSON v2 全组件序列化往返
+        auto& settings = src.world().get<CombatantComponent>(hero).battle;
+        settings.bar_x = 0.25f;
+        settings.weapons[1].impact = 17;
+        settings.weapons[1].clips[3] = "重击动作";
+        settings.priority[2] = 91;
+        auto& kit = src.world().get<CombatantComponent>(hero).skills;
+        kit[0].greatsword_skill = kit[2].id;
+        settings.start_greatsword = true;
+        kit[2].cooldown_group = "共享";
+        kit[3].cooldown_group = "共享";
+        settings.widgets.push_back(HudWidget{.text = "旋风", .kind = 4, .skill_id = kit[2].id});
+        empty_input.on_mouse_move({640,360}, {});
+        empty_input.on_mouse_button(platform::MouseButton::Left, true);
+        ui_ctx.begin_frame(empty_input, {1280,720}, 1.0f / 60.0f, 1);
+        const auto click = render_wow_combat_hud(ui_ctx, src, hero, combat_state, {}, {1280,720});
+        ui_ctx.end_frame();
+        test::expect_eq(click.clicked_slot, 2);
+        test::expect_true(try_cast_skill(src, hero, 2, &combat_state));
+        test::expect_gt(kit[3].cooldown_remaining, 0.0f);
         const auto json = src.to_json();
         Scene dst;
         test::expect_ok(dst.from_json(json, &assets, &audio_eng, &vfs));
@@ -382,6 +463,14 @@ const test::TestRegistrar kPhase29HudJsonAndScriptApi{
         const auto& dst_anim = dst.world().get<AnimatorComponent>(dst_hero);
         test::expect_true(dst_anim.asset != nullptr && dst_anim.asset->clips.size() == usize{12});
         const auto& dst_cb = dst.world().get<CombatantComponent>(dst_hero);
+        test::expect_eq(dst_cb.battle.widgets.size(), usize{1});
+        if (!dst_cb.battle.widgets.empty())
+            test::expect_eq(dst_cb.battle.widgets[0].skill_id, kit[2].id);
+        test::expect_eq(dst_cb.battle.bar_x, 0.25f);
+        test::expect_eq(dst_cb.battle.weapons[1].impact, 17.0f);
+        test::expect_eq(dst_cb.battle.weapons[1].clips[3], std::string{"重击动作"});
+        test::expect_eq(dst_cb.resolve_slot(0), usize{2});
+        test::expect_eq(dst_cb.battle.priority[2], 91.0f);
         test::expect_eq(dst_cb.skills.size(), usize{4});
         test::expect_eq(dst_cb.target_name, std::string{"Orc"});
         const auto& dst_ai = dst.world().get<CombatEnemyAiComponent>(dst_orc);

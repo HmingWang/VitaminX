@@ -386,6 +386,7 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             bs_obj.set("local_euler_deg", vec3_to_json(bs->local_euler_deg));
             bs_obj.set("enabled", bs->enabled);
             bs_obj.set("follow_rotation", bs->follow_rotation);
+            bs_obj.set("weapon_set", static_cast<i64>(bs->weapon_set));
             item.set("bone_socket", std::move(bs_obj));
         }
 
@@ -500,6 +501,33 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             cb_obj.set("crit_chance", static_cast<f64>(cb->crit_chance));
             cb_obj.set("crit_multiplier", static_cast<f64>(cb->crit_multiplier));
             cb_obj.set("gcd_duration", static_cast<f64>(cb->gcd_duration));
+            cb_obj.set("battle_enabled", cb->battle.enabled);
+            cb_obj.set("show_builtin_frame", cb->battle.show_builtin_frame);
+            cb_obj.set("show_builtin_bar", cb->battle.show_builtin_bar);
+            for (usize i = 0; i < cb->battle.weapons.size(); ++i) {
+                const auto& clips = cb->battle.weapons[i].clips;
+                for (usize j = 0; j < clips.size(); ++j)
+                    cb_obj.set(std::format("attack_clip_{}_{}", i, j), clips[j]);
+            }
+            auto widgets = io::JsonValue::array();
+            for (const auto& w : cb->battle.widgets) {
+                auto widget = io::JsonValue::object();
+                widget.set("text", w.text);
+                widget.set("kind", static_cast<i64>(w.kind));
+                widget.set("x", static_cast<f64>(w.x));
+                widget.set("y", static_cast<f64>(w.y));
+                widget.set("width", static_cast<f64>(w.width));
+                widget.set("height", static_cast<f64>(w.height));
+                widget.set("tint", color_to_json(w.tint));
+                widget.set("skill_id", w.skill_id);
+                widget.set("visible", w.visible);
+                widgets.push(std::move(widget));
+            }
+            cb_obj.set("hud_widgets", std::move(widgets));
+            cb_obj.set("start_greatsword", cb->battle.start_greatsword);
+            visit_battle_settings(cb->battle, [&](std::string_view key, std::string_view, f32 value, int, int) {
+                cb_obj.set(std::string{key}, static_cast<f64>(value));
+            });
             cb_obj.set("nameplate_height", static_cast<f64>(cb->nameplate_height));
             cb_obj.set("target_name", cb->target_name);
             cb_obj.set("allow_respawn", cb->allow_respawn);
@@ -510,6 +538,8 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
                 so.set("id", sk.id);
                 so.set("display_name", sk.display_name);
                 so.set("hotkey_label", sk.hotkey_label);
+                so.set("cooldown_group", sk.cooldown_group);
+                so.set("greatsword_skill", sk.greatsword_skill);
                 so.set("type", static_cast<i64>(sk.type));
                 so.set("damage_or_heal", static_cast<f64>(sk.damage_or_heal));
                 so.set("resource_cost", static_cast<f64>(sk.resource_cost));
@@ -987,6 +1017,8 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             if (const auto* fr = bs_val->find("follow_rotation")) {
                 if (auto b = fr->as_bool()) bs.follow_rotation = *b;
             }
+            if (const auto* value = bs_val->find("weapon_set"))
+                bs.weapon_set = static_cast<i32>(std::clamp<i64>(value->as_i64().value_or(0), 0, 2));
             world.emplace<BoneSocketComponent>(e, std::move(bs));
         }
 
@@ -1171,6 +1203,42 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_f32("crit_chance", cb.crit_chance);
             load_f32("crit_multiplier", cb.crit_multiplier);
             load_f32("gcd_duration", cb.gcd_duration);
+            for (usize i = 0; i < cb.battle.weapons.size(); ++i) {
+                auto& clips = cb.battle.weapons[i].clips;
+                for (usize j = 0; j < clips.size(); ++j)
+                    if (const auto* clip = cb_val->find(std::format("attack_clip_{}_{}", i, j)))
+                        clips[j] = std::string{clip->as_string().value_or("")};
+            }
+            load_bool("battle_enabled", cb.battle.enabled);
+            load_bool("show_builtin_frame", cb.battle.show_builtin_frame);
+            load_bool("show_builtin_bar", cb.battle.show_builtin_bar);
+            if (const auto* list = cb_val->find("hud_widgets"); list && list->is_array()) {
+                for (const auto& node : *list->as_array()) {
+                    if (!node.is_object()) continue;
+                    HudWidget w{};
+                    if (const auto* v = node.find("text")) w.text = std::string{v->as_string().value_or("")};
+                    if (const auto* v = node.find("skill_id")) w.skill_id = std::string{v->as_string().value_or("")};
+                    if (const auto* v = node.find("visible")) w.visible = v->as_bool().value_or(true);
+                    if (const auto* v = node.find("kind")) w.kind = static_cast<i32>(std::clamp<i64>(v->as_i64().value_or(0),0,4));
+                    if (const auto* v = node.find("tint")) {
+                        if (auto color = json_to_color(*v)) w.tint = *color;
+                    }
+                    auto number = [&](std::string_view name, f32& val, f32 lo, f32 hi) {
+                        if (const auto* v = node.find(name))
+                            val = std::clamp(static_cast<f32>(v->as_f64().value_or(val)), lo, hi);
+                    };
+                    number("x", w.x, 0, 1);
+                    number("y", w.y, 0, 1);
+                    number("width", w.width, 32, 960);
+                    number("height", w.height, 20, 320);
+                    cb.battle.widgets.push_back(std::move(w));
+                }
+            }
+            load_bool("start_greatsword", cb.battle.start_greatsword);
+            visit_battle_settings(cb.battle, [&](std::string_view key, std::string_view, f32& value, int lo, int hi) {
+                load_f32(key, value);
+                value = std::clamp(value, static_cast<f32>(lo), static_cast<f32>(hi));
+            });
             load_f32("nameplate_height", cb.nameplate_height);
             if (const auto* tn = cb_val->find("target_name")) {
                 if (auto s = tn->as_string()) cb.target_name = std::string{*s};
@@ -1199,6 +1267,8 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     ss("id", sk.id);
                     ss("display_name", sk.display_name);
                     ss("hotkey_label", sk.hotkey_label);
+                    ss("cooldown_group", sk.cooldown_group);
+                    ss("greatsword_skill", sk.greatsword_skill);
                     if (const auto* tv = sv.find("type")) {
                         if (auto v = tv->as_i64()) sk.type = static_cast<SkillType>(*v);
                     }
@@ -1756,7 +1826,7 @@ void sync_bone_sockets(Scene& scene) {
     auto& world = scene.world();
     bool any_updated = false;
     world.view<TransformComponent, BoneSocketComponent>().each(
-        [&](TransformComponent& tf, BoneSocketComponent& bs) {
+        [&](ecs::Entity socket, TransformComponent& tf, BoneSocketComponent& bs) {
             if (!bs.enabled) return;
             if (bs.target_entity.is_valid() && world.alive(bs.target_entity)) {
                 if (!bs.target_name.empty()) {
@@ -1777,6 +1847,11 @@ void sync_bone_sockets(Scene& scene) {
             const auto* anim = world.try_get<AnimatorComponent>(bs.target_entity);
             if (!target_tf || !anim) return;
 
+            if (bs.weapon_set != 0) {
+                auto* mesh = world.try_get<MeshRendererComponent>(socket);
+                const auto* owner = world.try_get<CombatantComponent>(bs.target_entity);
+                if (mesh && owner) mesh->visible = bs.weapon_set == (owner->greatsword() ? 2 : 1);
+            }
             const auto bone_pose = anim->find_bone_pose(bs.bone_name);
             if (!bone_pose) return;
 

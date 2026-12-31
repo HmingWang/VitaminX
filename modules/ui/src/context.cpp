@@ -954,6 +954,19 @@ void UiContext::setup_default_editor_docking(
     const ImGuiID id = static_cast<ImGuiID>(dockspace_id);
     if (ImGuiDockNode* existing = ImGui::DockBuilderGetNode(id);
         !reset && existing && existing->IsSplitNode()) {
+        // 工作区切换引入固定窗口标识，首次加载旧布局时沿用原面板的停靠位置。
+        const auto migrate_panel = [](std::string_view name) {
+            const auto marker = name.find("###");
+            if (marker == std::string_view::npos) return;
+            const auto title = to_null_terminated(name);
+            if (ImGui::FindWindowByName(title.c_str()) ||
+                ImGui::FindWindowSettingsByID(ImHashStr(title.c_str()))) return;
+            const auto* previous = ImGui::FindWindowSettingsByID(ImHashStr(name.data(), marker));
+            if (previous && previous->DockId && ImGui::DockBuilderGetNode(previous->DockId))
+                ImGui::DockBuilderDockWindow(title.c_str(), previous->DockId);
+        };
+        migrate_panel(right_win);
+        migrate_panel(bottom_a);
         return;
     }
 

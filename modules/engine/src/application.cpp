@@ -239,6 +239,13 @@ void Application::register_builtin_systems() {
                                          const auto water_sample = seamless_world_.query_water_at(scene_, tf.local.position);
                                          const auto from = tf.local.position;
                                          const bool grounded = cc.grounded;
+                                         if (const auto* fighter = ctx.world.try_get<CombatantComponent>(e);
+                                             fighter && fighter->action.dodge_left > 0 && cc.movement_mode == MovementMode::Ground) {
+                                             // 通过原角色碰撞解算后撤，不能穿墙。
+                                             const f32 yaw = cc.facing_yaw_rad;
+                                             cc.velocity.x = -std::sin(yaw) * 11.0f;
+                                             cc.velocity.z = -std::cos(yaw) * 11.0f;
+                                         }
                                          step_character_controller(tf, cc, anim, *physics_, dt, e, &water_sample);
                                          cc.sample_height(from.y, tf.local.position.y, grounded && cc.grounded, dt);
                                          cc.sample_flight(from, tf.local.position);
@@ -741,6 +748,22 @@ Status Application::step_frame() {
         else if (input.is_key_pressed(platform::KeyCode::Num3)) skill_slot_pressed = 2;
         else if (input.is_key_pressed(platform::KeyCode::Num4)) skill_slot_pressed = 3;
 
+        else if (input.is_key_pressed(platform::KeyCode::Num5)) skill_slot_pressed = 4;
+        else if (input.is_key_pressed(platform::KeyCode::Num6)) skill_slot_pressed = 5;
+        else if (input.is_key_pressed(platform::KeyCode::Num7)) skill_slot_pressed = 6;
+        else if (input.is_key_pressed(platform::KeyCode::Num8)) skill_slot_pressed = 7;
+        else if (input.is_key_pressed(platform::KeyCode::Num9)) skill_slot_pressed = 8;
+
+        scene_.world().view<CharacterControllerComponent, CombatantComponent>().each(
+            [&](const CharacterControllerComponent& ctrl, CombatantComponent& fighter) {
+                if (!ctrl.enabled || !ctrl.accept_input || !fighter.battle.enabled) return;
+                auto& keys = fighter.action.input;
+                keys.pressed = {input.is_key_pressed(platform::KeyCode::J), input.is_key_pressed(platform::KeyCode::K),
+                                input.is_key_pressed(platform::KeyCode::I), input.is_key_pressed(platform::KeyCode::L),
+                                input.is_key_pressed(platform::KeyCode::U)};
+                keys.guard_down = input.is_key_down(platform::KeyCode::L);
+                keys.heavy_down = input.is_key_down(platform::KeyCode::K);
+            });
         if (jump_pressed || attack_pressed || walk_toggle_pressed || auto_run_pressed ||
             tab_pressed || esc_pressed || flight_toggle_pressed || skill_slot_pressed >= 0) {
             std::vector<ecs::Entity> pending_attack_cast_entities;
@@ -771,7 +794,8 @@ Status Application::step_frame() {
                     }
                 });
             for (const auto& [e, slot] : pending_skill_casts) {
-                (void)try_cast_skill(scene_, e, slot, &combat_state_, audio_.get());
+                if (const auto* fighter = scene_.world().try_get<CombatantComponent>(e))
+                    (void)try_cast_skill(scene_, e, fighter->resolve_slot(slot), &combat_state_, audio_.get());
             }
             for (const ecs::Entity e : pending_attack_cast_entities) {
                 if (!try_cast_skill(scene_, e, 0, &combat_state_, audio_.get())) {

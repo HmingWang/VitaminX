@@ -52,6 +52,8 @@ struct GameHudConfig {
     bool show_nameplates{true};
     bool show_floating_text{true};
     bool show_status_banner{true};
+    bool in_viewport{false};
+    i32 selected_widget{-1};
 };
 
 // 单帧 HUD 绘制统计快照
@@ -59,6 +61,10 @@ struct GameHudStats {
     u32 nameplates_drawn{0};
     u32 floating_texts_drawn{0};
     u32 skill_slots_drawn{0};
+    i32 hovered_widget{-1};
+    i32 hovered_slot{-1};
+    i32 clicked_slot{-1};
+    f32 bar_width{};
     bool target_frame_shown{false};
     bool cast_bar_shown{false};
 };

@@ -27,7 +27,11 @@ int main(int argc, char** argv) {
     }
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg{argv[i]};
-        if (arg == "--no-hdr") {
+        if (arg == "--play") {
+            opts.start_playing = true;
+        } else if (arg == "--battle") {
+            opts.battle_workspace = true;
+        } else if (arg == "--no-hdr") {
             opts.disable_hdr = true;
         } else if (arg.starts_with("--capture-ui=")) {
             opts.capture_ui = arg.substr(13);

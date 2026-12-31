@@ -200,6 +200,7 @@ void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
         workspace("布局", 0);
         workspace("环境", 1);
         workspace("性能", 2);
+        workspace("战斗 UI", 3);
     }
     const float offset = std::max(4.0f, ui_ctx.content_region_avail().x - 297.0f);
     ui_ctx.same_line(0, offset);
@@ -441,7 +442,14 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
         viewport_hovered_ = false;
         return;
     }
-    if (editor_state_ == EditorState::Edit) draw_viewport_tools(ui_ctx);
+    if (editor_state_ == EditorState::Edit) {
+        if (workspace_ != 3) draw_viewport_tools(ui_ctx);
+        else {
+            ui_ctx.label("  界面设计    拖动控件定位  /  点击技能格编辑  /  Ctrl+S 保存");
+            ui_ctx.same_line(0,18);
+            if (ui_ctx.button("新建战斗训练场")) build_third_person_scene();
+        }
+    }
     const vx::math::Vec2 avail = ui_ctx.content_region_avail();
     const vx::math::Vec2 origin = ui_ctx.cursor_screen_pos();
     const vx::f32 vw = std::max(64.0f, avail.x);
@@ -490,7 +498,34 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
         ui_ctx.end_drag_drop_target();
     }
 
-    if (editor_state_ == EditorState::Edit) {
+    if (editor_state_ == EditorState::Edit && workspace_ == 3) {
+        const auto hero = find_first_character_entity();
+        auto* unit = hero.is_valid() ? scene().world().try_get<vx::engine::CombatantComponent>(hero) : nullptr;
+        if (unit) {
+            const auto hud = vx::engine::render_wow_combat_hud(ui_ctx, scene(), hero, combat_state(), origin, {vw, vh},
+                {.show_nameplates = false, .in_viewport = true, .selected_widget = widget_selection_});
+            auto& widgets = unit->battle.widgets;
+            if (ui_ctx.is_mouse_clicked(0) && viewport_hovered_) {
+                widget_selection_ = hud.hovered_widget;
+                drag_widget_ = widget_selection_ >= 0;
+                drag_bar_ = !drag_widget_ && hud.clicked_slot >= 0;
+                if (hud.clicked_slot >= 0) skill_selection_ = hud.clicked_slot;
+            }
+            if (!ui_ctx.is_mouse_down(0)) drag_widget_ = drag_bar_ = false;
+            if (drag_widget_ && widget_selection_ >= 0 && static_cast<vx::usize>(widget_selection_) < widgets.size()) {
+                auto& w = widgets[static_cast<vx::usize>(widget_selection_)];
+                const auto d = ui_ctx.mouse_delta();
+                w.x = std::clamp(w.x + d.x / std::max(1.0f, vw - w.width), 0.0f, 1.0f);
+                w.y = std::clamp(w.y + d.y / std::max(1.0f, vh - w.height), 0.0f, 1.0f);
+            }
+            if (drag_bar_) {
+                const auto delta = ui_ctx.mouse_delta();
+                auto& cfg = unit->battle;
+                cfg.bar_x = std::clamp(cfg.bar_x + delta.x / std::max(1.0f, vw-hud.bar_width), 0.0f, 1.0f);
+                cfg.bottom_margin = std::clamp(cfg.bottom_margin - delta.y, 0.0f, std::min(400.0f, vh-42));
+            }
+        }
+    } else if (editor_state_ == EditorState::Edit) {
         const vx::f32 aspect = vw / vh;
         const auto view = editor_cam_.view_matrix();
         const auto proj_vk = editor_cam_.projection_matrix(aspect, true);
@@ -574,15 +609,20 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
                                                  : 1.0f;
                 }
             }
-            (void)vx::engine::render_wow_combat_hud(
-                ui_ctx, scene(), player_e, combat_state(), origin, {vw, vh}, {},
+            const auto hud = vx::engine::render_wow_combat_hud(
+                ui_ctx, scene(), player_e, combat_state(), origin, {vw, vh}, {.in_viewport = true},
                 world_hud.enabled ? &world_hud : nullptr);
 
             // PIE 左键单击射线选中战斗目标
             if (viewport_hovered_ && ui_ctx.is_mouse_clicked(0)) {
+                hud_capture_ = hud.hovered_widget >= 0 || hud.clicked_slot >= 0;
+                if (hud.clicked_slot >= 0 && !paused) {
+                    (void)vx::engine::try_cast_skill(scene(), player_e, static_cast<vx::usize>(hud.clicked_slot),
+                                                     &combat_state(), &audio());
+                }
                 pie_lmb_down_pos_ = ui_ctx.mouse_pos();
             }
-            if (viewport_hovered_ && !ui_ctx.is_mouse_down(0) &&
+            if (!hud_capture_ && hud.hovered_widget < 0 && hud.hovered_slot < 0 && viewport_hovered_ && !ui_ctx.is_mouse_down(0) &&
                 window() && window()->input().is_mouse_released(vx::platform::MouseButton::Left)) {
                 const vx::math::Vec2 diff = ui_ctx.mouse_pos() - pie_lmb_down_pos_;
                 if (vx::math::length(diff) < 5.0f && vw > 1.0f && vh > 1.0f) {
@@ -614,8 +654,10 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
         const char* hint = paused
                                ? "● 已暂停 (PIE) — 点击停止自动回滚编辑态快照"
                                : (has_character
-                                      ? "● 运行中 (PIE) — Tab 切目标 | 1-4 技能 | Space 跳跃 | 右键转向 | 滚轮缩放"
+                                      ? "● 运行中 (PIE) — Tab 切目标 | 1-9 技能 | Space 跳跃 | 右键转向 | 滚轮缩放"
                                       : "● 运行中 (PIE) — 点击停止自动回滚编辑态快照");
+        ui_ctx.draw_rect_filled({origin.x+6,origin.y+2},
+            {origin.x+18+ui_ctx.calc_text_size(hint).x,origin.y+23}, {0.04f,0.06f,0.08f,0.78f},3);
         ui_ctx.draw_text_at(
             {origin.x + 12.0f, origin.y + 6.0f},
             hint,
@@ -626,8 +668,9 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
 }
 
 void VitaminXEditorApp::draw_inspector_panel(vx::ui::UiContext& ui_ctx) {
-    if (!ui_ctx.begin_window(kWinInspector, {960.0f, 30.0f}, {310.0f, 480.0f}, &show_inspector_)) return;
-    vx::engine::ReflectInspector::draw_entity_inspector(ui_ctx, scene(), selected_, &assets(), &audio(), &vfs());
+    if (!ui_ctx.begin_window(workspace_ == 3 ? "战斗属性###Inspector" : kWinInspector, {960.0f, 30.0f}, {310.0f, 480.0f}, &show_inspector_)) return;
+    if (workspace_ == 3) draw_battle_inspector(ui_ctx);
+    else vx::engine::ReflectInspector::draw_entity_inspector(ui_ctx, scene(), selected_, &assets(), &audio(), &vfs());
     ui_ctx.end_window();
 }
 
@@ -766,7 +809,12 @@ void VitaminXEditorApp::draw_console_panel(vx::ui::UiContext& ui_ctx) {
 }
 
 void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
-    if (!ui_ctx.begin_window(kWinAssets, {10.0f, 520.0f}, {1260.0f, 180.0f}, &show_assets_)) return;
+    if (!ui_ctx.begin_window(workspace_ == 3 ? "动作时间线###Assets" : kWinAssets, {10.0f, 520.0f}, {1260.0f, 180.0f}, &show_assets_)) return;
+    if (workspace_ == 3) {
+        draw_action_tracks(ui_ctx);
+        ui_ctx.end_window();
+        return;
+    }
 
     // 顶部导航工具栏
     if (ui_ctx.button("刷新")) refresh_asset_entries();

@@ -148,8 +148,15 @@ vx::Status VitaminXEditorApp::on_init() {
         asset_dir_ = "/workspace";
     }
 
-    build_default_scene();
+    if (options_.battle_workspace) {
+        workspace_ = 3;
+        show_console_ = false;
+        build_third_person_scene();
+    } else {
+        build_default_scene();
+    }
     refresh_asset_entries();
+    if (options_.start_playing) enter_play_mode();
 
     vx::log::CategoryLogger log{"editor"};
     log.info("VitaminX 编辑器启动完成 | 后端={} | 音频={} | HDR管线={} | 实体数={}",
@@ -168,6 +175,27 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
         scene().world().view<vx::engine::AnimatorComponent>().each([fdt](vx::engine::AnimatorComponent& anim) {
             vx::engine::advance_animator(anim, fdt);
         });
+        // 拖动时间线时仅覆盖当前帧蒙皮姿态，不修改动画播放状态和存档。
+        if (workspace_ == 3 && preview_pose_) {
+            const auto hero = find_first_character_entity();
+            auto* actor = hero.is_valid() ? scene().world().try_get<vx::engine::CombatantComponent>(hero) : nullptr;
+            auto* anim = actor ? scene().world().try_get<vx::engine::AnimatorComponent>(hero) : nullptr;
+            if (anim && anim->asset) {
+                const auto& w = actor->battle.weapons[edit_greatsword_ ? 1 : 0];
+                const auto& name = w.clips[static_cast<vx::usize>(preview_hit_)];
+                const auto& clips = anim->asset->clips;
+                auto clip = std::ranges::find(clips, name, &vx::engine::AnimationClip::name);
+                if (name.empty() || clip == clips.end()) {
+                    const auto* state = anim->state_machine.find_state("Attack");
+                    if (state && state->clip_index < clips.size()) clip = clips.begin() + state->clip_index;
+                }
+                if (clip != clips.end()) {
+                    const float t = std::clamp(preview_frame_ / w.duration, 0.0f, 0.99999f);
+                    vx::engine::evaluate_animation_ex(anim->asset->skeleton, *clip, t * clip->duration,
+                                                       anim->bone_palette, &anim->global_bone_poses);
+                }
+            }
+        }
         vx::engine::sync_bone_sockets(scene());
         scene().world().view<vx::engine::TransformComponent, vx::engine::ParticleEmitterComponent>().each(
             [fdt](const vx::engine::TransformComponent& tf, vx::engine::ParticleEmitterComponent& em) {
@@ -206,7 +234,7 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
         if (!lmb_down && !rmb_down) {
             pie_mouse_dragging_ = false;
         }
-        set_gameplay_mouse_allowed(viewport_hovered_ || pie_mouse_dragging_);
+        set_gameplay_mouse_allowed(!(hud_capture_ && lmb_down) && (viewport_hovered_ || pie_mouse_dragging_));
     } else {
         pie_mouse_dragging_ = false;
         set_gameplay_mouse_allowed(false);
@@ -378,7 +406,7 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
             vx::engine::draw_combat_debug_gizmos(dbg, scene().world(), player_e);
         }
     }
-    if (is_selected_valid() && editor_state_ == EditorState::Edit) {
+    if (workspace_ != 3 && is_selected_valid() && editor_state_ == EditorState::Edit) {
         const auto& tf = scene().world().get<vx::engine::TransformComponent>(selected_);
         vx::math::Aabb local_b = vx::math::Aabb::from_center_extents(vx::math::Vec3::zero(), {0.5f, 0.5f, 0.5f});
         if (const auto* bc = scene().world().try_get<vx::engine::BoundsComponent>(selected_);

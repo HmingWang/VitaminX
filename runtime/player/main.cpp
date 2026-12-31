@@ -204,10 +204,23 @@ protected:
     }
 
     void on_ui(vx::ui::UiContext& ui_ctx) override {
-        if (!is_simulation_paused() || !window()) {
+        if (!window()) return;
+        const auto sz = window()->size();
+        if (!is_simulation_paused()) {
+            auto hero = vx::ecs::Entity::invalid();
+            scene().world().view<vx::engine::CombatantComponent>().each(
+                [&](vx::ecs::Entity e, const vx::engine::CombatantComponent& cb) {
+                    if (!hero.is_valid() && cb.faction == vx::engine::CombatFaction::Player) hero = e;
+                });
+            if (hero.is_valid()) {
+                const auto hud = vx::engine::render_wow_combat_hud(ui_ctx, scene(), hero, combat_state(), {},
+                    {static_cast<float>(sz.x), static_cast<float>(sz.y)});
+                if (hud.clicked_slot >= 0)
+                    (void)vx::engine::try_cast_skill(scene(), hero, static_cast<vx::usize>(hud.clicked_slot),
+                                                     &combat_state(), &audio());
+            }
             return;
         }
-        const auto sz = window()->size();
         const vx::f32 w = 260.0f;
         const vx::f32 h = 160.0f;
         const vx::math::Vec2 pos{

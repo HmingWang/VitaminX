@@ -789,6 +789,18 @@ void draw_bone_socket_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selecte
     ui.checkbox("启用挂点 (enabled)", bs->enabled);
     ui.same_line();
     ui.checkbox("跟随旋转 (follow_rotation)", bs->follow_rotation);
+    constexpr const char* sets[]{"常显", "双刀", "巨剑"};
+    if (ui.begin_combo("武器挂点", sets[std::clamp(bs->weapon_set, 0, 2)])) {
+        for (int i = 0; i < 3; ++i) {
+            if (ui.selectable(sets[i], bs->weapon_set == i)) {
+                bs->weapon_set = i;
+                if (!i) {
+                    if (auto* mesh = world.try_get<MeshRendererComponent>(selected_entity)) mesh->visible = true;
+                }
+            }
+        }
+        ui.end_combo();
+    }
 
     // 同步解析当前目标实体
     ecs::Entity target_e = ecs::Entity::invalid();

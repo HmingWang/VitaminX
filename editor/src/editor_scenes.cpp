@@ -275,6 +275,11 @@ void VitaminXEditorApp::build_third_person_scene() {
         .respawn_delay_sec = 4.0f,
     });
 
+    // 训练场示例：巨剑把旋风斩放到首格，两套快捷栏共用原技能冷却。
+    auto& skills = scene().world().get<vx::engine::CombatantComponent>(hero_e).skills;
+    skills[0].greatsword_skill = skills[2].id;
+    skills[2].greatsword_skill = skills[0].id;
+
     // 2.1 添加 2 个巡逻敌对怪物（Phase 29 战斗与 AI 闭环）
     auto add_demo_enemy = [&](std::string ename, vx::math::Vec3 epos, vx::math::Color ecol, std::vector<vx::math::Vec3> patrol) {
         auto e_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_combat_humanoid(ecol));
@@ -324,7 +329,27 @@ void VitaminXEditorApp::build_third_person_scene() {
         .local_euler_deg = {-65.0f, 0.0f, 0.0f},
         .enabled = true,
         .follow_rotation = true,
+        .weapon_set = 1,
     });
+    // 同一角色的两套挂点跟随战斗状态切换，存档后由播放器还原。
+    const auto add_blade = [&](std::string name, const std::string& bone, bool great) {
+        const auto blade = spawn_primitive(std::move(name), "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
+            {0,1,0}, great ? vx::math::Vec3{0.20f,1.55f,0.10f} : vx::math::Vec3{0.06f,0.95f,0.08f},
+            great ? vx::math::Color{1.0f,0.52f,0.14f,1} : vx::math::Color{0.32f,0.92f,1,1},
+            0.72f,0.18f,1.6f,false,vx::physics::BodyType::Static);
+        scene().world().remove<vx::engine::RigidBodyComponent>(blade);
+        auto socket = scene().world().get<vx::engine::BoneSocketComponent>(weapon_e);
+        socket.bone_name = bone;
+        if (great) {
+            socket.weapon_set = 2;
+            socket.local_offset = {0,-0.57f,0.38f};
+        }
+        scene().world().emplace<vx::engine::BoneSocketComponent>(blade, std::move(socket));
+    };
+    constexpr std::array<std::string_view,6> left_names{"LeftHand","Hand_L","HandL","L_Hand","WristL","LeftWrist"};
+    const auto left_hand = vx::engine::resolve_socket_bone_name(*hero_asset, left_names, "leftarm");
+    if (!left_hand.empty() && left_hand != socket_bone) add_blade("左手能量剑", left_hand, false);
+    add_blade("双手巨剑", socket_bone, true);
     const auto tip_e = scene().spawn("剑尖粒子 (BladeTipVfx)")
                            .with_parent(weapon_e)
                            .with_position({0.0f, 0.55f, 0.0f})

@@ -32,9 +32,9 @@ export namespace vx::editor_app {
 
 inline constexpr std::string_view kWinHierarchy = "场景层级树";
 inline constexpr std::string_view kWinViewport = "3D 视口";
-inline constexpr std::string_view kWinInspector = "属性检查器";
+inline constexpr std::string_view kWinInspector = "属性检查器###Inspector";
 inline constexpr std::string_view kWinConsole = "控制台";
-inline constexpr std::string_view kWinAssets = "资产浏览器";
+inline constexpr std::string_view kWinAssets = "资产浏览器###Assets";
 inline constexpr std::string_view kWinEnvironment = "环境与后处理";
 inline constexpr std::string_view kWinProfiler = "性能剖析";
 inline constexpr std::string_view kDefaultScenePath = "/workspace/editor_scene.json";
@@ -61,6 +61,8 @@ enum class AssetFilter : vx::u8 {
 struct EditorOptions {
     bool headless{false};
     bool disable_hdr{false};
+    bool battle_workspace{false};
+    bool start_playing{false};
     std::string capture_ui{};
     std::filesystem::path exe_dir{};
 };
@@ -192,6 +194,18 @@ private:
     bool captured_{false};
     bool reset_layout_{false};
     int workspace_{0};
+    int skill_selection_{0};
+    bool drag_bar_{false};
+    int widget_selection_{-1};
+    bool drag_widget_{false};
+    bool edit_greatsword_{false};
+    bool hud_capture_{false};
+    int dragging_marker_{-1};
+    int preview_hit_{0};
+    float preview_frame_{0};
+    bool preview_pose_{false};
+    void draw_battle_inspector(vx::ui::UiContext& ui);
+    void draw_action_tracks(vx::ui::UiContext& ui);
     std::string hierarchy_search_{};
     bool show_hierarchy_{true};
     bool show_viewport_{true};

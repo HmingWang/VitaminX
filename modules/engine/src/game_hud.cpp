@@ -162,7 +162,7 @@ GameHudStats render_wow_combat_hud(
                                 ? world.try_get<CombatantComponent>(player_entity)
                                 : nullptr;
 
-    if (!ui.begin_hud_overlay("__vx_wow_combat_hud", vp_origin, vp_size)) {
+    if (!cfg.in_viewport && !ui.begin_hud_overlay("__vx_wow_combat_hud", vp_origin, vp_size)) {
         return stats;
     }
 
@@ -243,7 +243,7 @@ GameHudStats render_wow_combat_hud(
     }
 
     // 3. 左上角主角状态框
-    if (cfg.show_player_frame && player_cc != nullptr) {
+    if (cfg.show_player_frame && player_cc != nullptr && player_cc->battle.show_builtin_frame) {
         draw_unit_frame(
             ui,
             {vp_origin.x + 18.0f, vp_origin.y + 26.0f},
@@ -273,13 +273,34 @@ GameHudStats render_wow_combat_hud(
     }
 
     // 5. 底部居中技能动作栏
-    const f32 bar_y = vp_origin.y + vp_size.y - 78.0f;
-    if (cfg.show_action_bar && player_cc != nullptr && !player_cc->skills.empty()) {
-        const f32 slot_size = 56.0f;
-        const f32 slot_gap = 8.0f;
+    f32 bar_y = vp_origin.y + vp_size.y - 78.0f;
+    if (cfg.show_action_bar && player_cc != nullptr && player_cc->battle.show_builtin_bar && !player_cc->skills.empty()) {
+        const auto& layout = player_cc->battle;
         const usize n = std::min<usize>(player_cc->skills.size(), 9u);
+        const f32 slot_gap = std::min(8.0f, vp_size.x * 0.012f);
+        const f32 slot_size = std::min(layout.slot_size, std::max(1.0f,
+            (vp_size.x - 16.0f + slot_gap) / static_cast<f32>(n) - slot_gap));
+        bar_y = vp_origin.y + std::max(0.0f, vp_size.y - slot_size - layout.bottom_margin);
         const f32 total_w = static_cast<f32>(n) * slot_size + static_cast<f32>(n > 0 ? n - 1u : 0u) * slot_gap;
-        const f32 start_x = vp_origin.x + (vp_size.x - total_w) * 0.5f;
+        stats.bar_width = total_w;
+        const f32 start_x = vp_origin.x + (vp_size.x - total_w) * layout.bar_x;
+        const auto mouse = ui.mouse_pos();
+        if (layout.enabled && !player_cc->is_casting && vp_size.x >= 410 && bar_y > vp_origin.y + 40) {
+            const auto& a = player_cc->action;
+            const f32 cx = vp_origin.x + vp_size.x * 0.5f;
+            const f32 y = bar_y - 35;
+            const auto label = std::format("{}   J 连击   K 蓄力   L 格挡   U 闪避   I 换武",
+                                          player_cc->greatsword() ? "巨剑" : "双刀");
+            const f32 half = ui.calc_text_size(label).x * 0.5f + 10;
+            ui.draw_rect_filled({cx-half,y}, {cx+half,y+24}, {0.035f,0.048f,0.078f,0.91f}, 5);
+            const bool blocking = a.move == BattleMove::Guard;
+            const math::Color accent = blocking ? math::Color{0.32f,0.85f,1,1} : math::Color{1,0.77f,0.38f,1};
+            ui.draw_text_at({cx-half+10,y+4}, label, accent);
+            if (a.move == BattleMove::Charging || blocking || a.flash > 0) {
+                const f32 fraction = a.move == BattleMove::Charging ? a.charge : 1.0f;
+                ui.draw_rect_filled({cx-half,y+21}, {cx-half+2*half*fraction,y+24}, accent);
+            }
+        }
 
         ui.draw_rect_filled(
             {start_x - 8.0f, bar_y - 6.0f},
@@ -288,7 +309,8 @@ GameHudStats render_wow_combat_hud(
             6.0f);
 
         for (usize i = 0; i < n; ++i) {
-            const auto& sk = player_cc->skills[i];
+            const auto resolved = player_cc->resolve_slot(i);
+            const auto& sk = player_cc->skills[resolved];
             const f32 sx = start_x + static_cast<f32>(i) * (slot_size + slot_gap);
             const math::Vec2 smin{sx, bar_y};
             const math::Vec2 smax{sx + slot_size, bar_y + slot_size};
@@ -305,15 +327,20 @@ GameHudStats render_wow_combat_hud(
                 (on_cd || on_gcd) ? math::Color{0.42f, 0.46f, 0.54f, 0.90f} : sk.vfx_color,
                 5.0f, 1.8f);
 
-            ui.draw_text_at({smin.x + 5.0f, smin.y + 3.0f}, sk.hotkey_label, {1.0f, 0.92f, 0.62f, 1.0f});
+            if (mouse.x >= smin.x && mouse.y >= smin.y && mouse.x < smax.x && mouse.y < smax.y) {
+                stats.hovered_slot = static_cast<i32>(resolved);
+                if (ui.is_mouse_clicked(0)) stats.clicked_slot = stats.hovered_slot;
+                ui.draw_rect(smin, smax, {1,0.88f,0.55f,1}, 5, 2);
+            }
+            ui.draw_text_at({smin.x + 5.0f, smin.y + 3.0f}, std::to_string(i + 1), {1.0f, 0.92f, 0.62f, 1.0f});
             const math::Vec2 nsz = ui.calc_text_size(sk.display_name);
             ui.draw_text_at(
                 {smin.x + (slot_size - nsz.x) * 0.5f, smin.y + slot_size - nsz.y - 5.0f},
                 sk.display_name,
                 {0.96f, 0.97f, 1.0f, 0.94f});
 
-            if (on_cd && sk.cooldown_sec > 1e-4f) {
-                const f32 frac = std::clamp(sk.cooldown_remaining / sk.cooldown_sec, 0.0f, 1.0f);
+            if (on_cd) {
+                const f32 frac = std::clamp(sk.cooldown_remaining / std::max(sk.cooldown_sec, 0.001f), 0.0f, 1.0f);
                 ui.draw_rect_filled(
                     {smin.x, smax.y - slot_size * frac},
                     smax,
@@ -433,7 +460,52 @@ GameHudStats render_wow_combat_hud(
         }
     }
 
-    ui.end_hud_overlay();
+    // 后绘制的控件优先接收鼠标，按技能标识绑定，调整槽位顺序时不会串招。
+    if (player_cc) {
+        const auto mouse = ui.mouse_pos();
+        const auto& widgets = player_cc->battle.widgets;
+        for (usize i = 0; i < widgets.size(); ++i) {
+            const auto& w = widgets[i];
+            if (!w.visible) continue;
+            const f32 width = std::min(w.width, vp_size.x);
+            const f32 height = std::min(w.height, vp_size.y);
+            const math::Vec2 start{vp_origin.x + w.x * (vp_size.x-width), vp_origin.y + w.y * (vp_size.y-height)};
+            const math::Vec2 end{start.x+width,start.y+height};
+            const bool over = mouse.x >= start.x && mouse.y >= start.y && mouse.x < end.x && mouse.y < end.y;
+            std::string title = w.text;
+            i32 slot = -1;
+            f32 ratio = 0;
+            if (w.kind == 1) ratio = player_cc->hp_ratio();
+            if (w.kind == 2) ratio = player_cc->resource_ratio();
+            if (w.kind == 3) ratio = player_cc->action.move == BattleMove::Charging ? player_cc->action.charge : 0;
+            if (w.kind > 0 && w.kind < 4) title += std::format("  {:.0f}%", ratio*100);
+            if (w.kind == 4) {
+                const auto& skills = player_cc->skills;
+                auto it = std::ranges::find(skills, w.skill_id, &SkillDefinition::id);
+                if (it == skills.end()) title = "未绑定技能";
+                else {
+                    slot = static_cast<i32>(it - skills.begin());
+                    title = it->display_name;
+                    const f32 remaining = std::max(it->cooldown_remaining, it->triggers_gcd ? player_cc->gcd_remaining : 0.0f);
+                    if (remaining > 0) title += std::format("  {:.1f}s", remaining);
+                    else ratio = 1;
+                }
+            }
+            if (over) {
+                stats.hovered_widget = static_cast<i32>(i);
+                stats.hovered_slot = slot;
+                stats.clicked_slot = ui.is_mouse_clicked(0) ? slot : -1;
+            }
+            ui.draw_rect_filled(start,end,{0.035f,0.048f,0.078f,0.92f},5);
+            if (ratio > 0) ui.draw_rect_filled(start,{start.x+width*ratio,end.y},w.tint,5);
+            const bool selected = cfg.selected_widget == static_cast<i32>(i);
+            ui.draw_rect(start,end,selected || over ? math::Color{1,0.76f,0.38f,1} : w.tint,5,selected ? 2.0f : 1.0f);
+            const auto size = ui.calc_text_size(title);
+            ui.draw_text_at({start.x + std::max(2.0f,(width-size.x)*0.5f),start.y+(height-size.y)*0.5f},
+                            title,w.kind == 0 ? w.tint : math::Color{1,1,1,1});
+        }
+    }
+    if (!cfg.in_viewport) ui.end_hud_overlay();
     return stats;
 }
 

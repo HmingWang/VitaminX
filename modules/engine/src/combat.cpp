@@ -494,6 +494,33 @@ f32 apply_combat_damage(
         spawn_combat_vfx_burst(scene, hit_pos, {0.32f, 1.0f, 0.56f, 1.0f}, true, 0.85f);
         play_hit_sfx(audio, hit_pos, true, is_crit);
     } else {
+        auto& guard = target_cc->action;
+        if (guard.dodge_left > 0) {
+            set_status_msg(*target_cc, "闪避", 0.4f);
+            return 0;
+        }
+        if (guard.move == BattleMove::Guard && world.alive(attacker) &&
+            math::dot(entity_forward_xz(world, target), entity_world_pos(world, attacker) -
+                      entity_world_pos(world, target)) > 0) {
+            if (guard.frame < target_cc->battle.parry_frames) {
+                if (auto* source = world.try_get<CombatantComponent>(attacker)) source->action.stagger = 0.65f;
+                guard.counter_left = 1.0f;
+                guard.flash = 0.16f;
+                set_status_msg(*target_cc, "完美格挡 · 反击", 1.0f);
+                return 0;
+            }
+            const f32 cost = std::max(1.0f, raw_damage * 0.5f);
+            if (target_cc->resource >= cost) {
+                target_cc->resource -= cost;
+                raw_damage *= 0.2f;
+                set_status_msg(*target_cc, "格挡", 0.45f);
+            } else {
+                target_cc->resource = 0;
+                guard = {};
+                guard.stagger = 0.55f;
+                set_status_msg(*target_cc, "破防", 0.55f);
+            }
+        }
         const f32 mitigation = 100.0f / (100.0f + std::max(0.0f, target_cc->armor));
         final_amount = std::max(1.0f, std::round(raw_damage * mitigation));
         target_cc->hp = std::max(0.0f, target_cc->hp - final_amount);
@@ -518,6 +545,7 @@ f32 apply_combat_damage(
 
         if (target_cc->hp <= 0.0f) {
             target_cc->dead = true;
+            target_cc->action = {};
             target_cc->death_timer = 0.0f;
             target_cc->is_casting = false;
             target_cc->in_combat = false;
@@ -602,6 +630,15 @@ f32 apply_combat_damage(
     return final_amount;
 }
 
+static void start_skill_cooldown(CombatantComponent& unit, SkillDefinition& skill) {
+    skill.cooldown_remaining = skill.cooldown_sec;
+    if (skill.cooldown_group.empty()) return;
+    for (auto& other : unit.skills) {
+        if (other.cooldown_group == skill.cooldown_group)
+            other.cooldown_remaining = std::max(other.cooldown_remaining, skill.cooldown_sec);
+    }
+}
+
 bool try_cast_skill(
     Scene& scene,
     ecs::Entity actor,
@@ -612,6 +649,7 @@ bool try_cast_skill(
     if (!actor.is_valid() || !world.alive(actor)) return false;
     auto* cc = world.try_get<CombatantComponent>(actor);
     if (!cc || skill_index >= cc->skills.size()) return false;
+    if (cc->action.stagger > 0 || cc->action.move != BattleMove::Idle) return false;
 
     if (cc->dead) {
         set_status_msg(*cc, "你已阵亡，无法施法");
@@ -670,6 +708,7 @@ bool try_cast_skill(
     if (skill.cast_time_sec > 1e-4f) {
         cc->is_casting = true;
         cc->casting_skill_index = skill_index;
+        cc->cast_skill_id = skill.id;
         cc->cast_elapsed = 0.0f;
         cc->cast_duration = skill.cast_time_sec;
         cc->cast_target_entity = target;
@@ -681,12 +720,142 @@ bool try_cast_skill(
 
     // 瞬发技能：先扣资源与进入冷却，再结算效果
     cc->resource = std::max(0.0f, cc->resource - skill.resource_cost);
-    skill.cooldown_remaining = skill.cooldown_sec;
+    start_skill_cooldown(*cc, skill);
     if (skill.triggers_gcd) {
         cc->gcd_remaining = cc->gcd_duration;
     }
     execute_skill_effect(scene, actor, skill_index, target, state, audio);
     return true;
+}
+
+// 同帧先结算旧动作的命中，再开放取消窗口，低帧率跨过命中帧也只结算一次。
+static void advance_battle(Scene& scene, ecs::Entity actor, f32 dt, CombatSystemState& state,
+                           audio::AudioEngine* audio) {
+    auto& world = scene.world();
+    auto& cc = world.get<CombatantComponent>(actor);
+    auto& a = cc.action;
+    const auto& cfg = cc.battle;
+    const BattleInput input = std::exchange(a.input, BattleInput{});
+    if (cc.dead || !cfg.enabled || cc.faction != CombatFaction::Player) return;
+    const auto& profile = cfg.weapons[cc.greatsword() ? 1 : 0];
+    const auto animate = [&](bool casting) {
+        if (auto* anim = world.try_get<AnimatorComponent>(actor))
+            anim->state_machine.set_bool("casting", casting);
+    };
+    const auto strike = [&](bool heavy) {
+        a.move = heavy ? BattleMove::Heavy : BattleMove::Light;
+        a.frame = 0;
+        a.struck = false;
+        a.combo = heavy ? 0 : (a.combo_left > 0 ? a.combo % 3 + 1 : 1);
+        a.combo_left = profile.duration / 60.0f + 0.32f;
+        a.power = heavy ? 1.35f + 1.65f * a.charge : 1.0f + 0.25f * static_cast<f32>(a.combo - 1);
+        if (a.counter_left > 0) { a.power *= 1.65f; a.counter_left = 0; }
+        animate(false);
+        if (auto* anim = world.try_get<AnimatorComponent>(actor); anim && anim->asset) {
+            auto& sm = anim->state_machine;
+            const auto* attack = sm.find_state("Attack");
+            if (!attack) { sm.fire_trigger("attack"); return; }
+            const auto& clips = anim->asset->clips;
+            const auto& name = profile.clips[heavy ? 3u : static_cast<usize>(a.combo - 1)];
+            const auto it = std::ranges::find(clips, name, &AnimationClip::name);
+            const usize index = name.empty() || it == clips.end() ? attack->clip_index :
+                                static_cast<usize>(it - clips.begin());
+            if (index >= clips.size()) return;
+            // 连续轻击即使复用同一剪辑也必须从第零帧重新采样。
+            sm.current_state = static_cast<usize>(attack - sm.states.data());
+            sm.triggers.erase("attack");
+            anim->crossfade_to(index, 0.06f);
+            anim->time_sec = 0;
+            anim->speed = std::max(0.01f, clips[index].duration * 60.0f / std::max(1.0f, profile.duration));
+            anim->looping = false;
+            anim->playing = true;
+        }
+    };
+    a.combo_left = std::max(0.0f, a.combo_left - dt);
+    a.counter_left = std::max(0.0f, a.counter_left - dt);
+    a.dodge_cooldown = std::max(0.0f, a.dodge_cooldown - dt);
+    a.dodge_left = std::max(0.0f, a.dodge_left - dt);
+    if (cc.is_casting || a.stagger > 0) { a.pending = {}; return; }
+    if (a.move == BattleMove::Idle) {
+        a.frame = 0;
+        if (a.combo_left <= 0) a.combo = 0;
+    } else a.frame += dt * 60.0f;
+    if (a.move == BattleMove::Guard && !input.guard_down) a.move = BattleMove::Idle;
+    if (a.move == BattleMove::Dodge && a.frame >= 20) a.move = BattleMove::Idle;
+    if (a.move == BattleMove::Charging) {
+        a.charge = std::min(1.0f, a.frame / std::max(1.0f, cfg.charge_frames));
+        if (!input.heavy_down) strike(true);
+    }
+    const bool attacking = a.move == BattleMove::Light || a.move == BattleMove::Heavy;
+    if (attacking && !a.struck && a.frame >= std::min(profile.impact, profile.duration)) {
+        a.struck = true;
+        const auto origin = entity_world_pos(world, actor);
+        const auto forward = entity_forward_xz(world, actor);
+        const f32 threshold = std::cos(math::to_radians(profile.arc * 0.5f));
+        std::vector<ecs::Entity> hits;
+        world.view<TransformComponent, CombatantComponent>().each(
+            [&](ecs::Entity other, const TransformComponent&, const CombatantComponent& target) {
+                if (target.dead || !is_hostile(cc.faction, target.faction)) return;
+                auto delta = entity_world_pos(world, other) - origin;
+                if (math::length_sq(delta) > profile.reach * profile.reach || std::abs(delta.y) > 2.1f) return;
+                delta.y = 0;
+                if (math::dot(math::normalize_safe(delta, forward), forward) >= threshold) hits.push_back(other);
+            });
+        const bool heavy = a.move == BattleMove::Heavy;
+        const f32 damage = profile.damage * a.power;
+        if (!hits.empty()) {
+            a.flash = 0.14f;
+            set_status_msg(cc, heavy ? "蓄力重击" : std::format("{} 连击", a.combo));
+        }
+        for (auto other : hits) {
+            if (apply_combat_damage(scene, actor, other, damage, heavy ? "heavy" : "light", false, false, &state, audio) > 0) {
+                if (auto* victim = world.try_get<CombatantComponent>(other); victim && !victim->dead)
+                    victim->action.stagger = std::max(victim->action.stagger, heavy ? 0.42f : 0.11f);
+            }
+        }
+    }
+    if (attacking && a.frame >= profile.duration) a.move = BattleMove::Idle;
+    if (a.move == BattleMove::Idle) a.charge = 0;
+    const f32 opens[]{profile.chain, profile.chain, profile.swap, profile.block, profile.evade};
+    int chosen = -1;
+    for (usize i = 0; i < a.pending.size(); ++i) {
+        a.pending[i] = std::max(0.0f, a.pending[i] - dt * 60.0f);
+        if (input.pressed[i]) a.pending[i] = cfg.buffer_frames;
+        const auto move = static_cast<BattleMove>(i);
+        if (move == BattleMove::Guard && !input.guard_down) { a.pending[i] = 0; continue; }
+        if (!input.pressed[i] && a.pending[i] <= 0) continue;
+        if (a.move == BattleMove::Dodge || (attacking && a.frame < std::min(opens[i], profile.duration))) continue;
+        if (move == BattleMove::Dodge && (a.dodge_cooldown > 0 || cc.resource < 15)) continue;
+        if (move == BattleMove::Guard && (cc.resource <= 0 || a.move == BattleMove::Guard)) continue;
+        if (chosen < 0 || cfg.priority[i] >= cfg.priority[static_cast<usize>(chosen)]) chosen = static_cast<int>(i);
+    }
+    if (chosen < 0) return;
+    a.pending = {};
+    a.frame = 0;
+    a.charge = 0;
+    animate(false);
+    switch (static_cast<BattleMove>(chosen)) {
+    case BattleMove::Light: strike(false); break;
+    case BattleMove::Heavy:
+        a.move = BattleMove::Charging;
+        animate(true);
+        if (!input.heavy_down) strike(true);
+        break;
+    case BattleMove::Guard: a.move = BattleMove::Guard; break;
+    case BattleMove::Dodge:
+        a.move = BattleMove::Dodge;
+        a.combo_left = 0;
+        a.dodge_left = 0.20f;
+        a.dodge_cooldown = 0.55f;
+        cc.resource -= 15;
+        break;
+    case BattleMove::Swap:
+        a.move = BattleMove::Idle;
+        a.swapped = !a.swapped;
+        set_status_msg(cc, cc.greatsword() ? "巨剑" : "双刀");
+        break;
+    default: break;
+    }
 }
 
 void step_combat_system(
@@ -720,6 +889,15 @@ void step_combat_system(
     std::vector<PendingProjectileHit> proj_hits;
     std::vector<PendingAiAttack> ai_attacks;
     std::vector<ecs::Entity> to_destroy;
+
+    // 先收集实体，避免结算命中时创建特效导致遍历失效。
+    std::vector<ecs::Entity> fighters;
+    world.view<CombatantComponent>().each([&](ecs::Entity e, CombatantComponent& unit) {
+        unit.action.stagger = std::max(0.0f, unit.action.stagger - dt);
+        unit.action.flash = std::max(0.0f, unit.action.flash - dt);
+        if (unit.faction == CombatFaction::Player) fighters.push_back(e);
+    });
+    for (const auto e : fighters) advance_battle(scene, e, dt, state, audio);
 
     // 1. 推进全部战斗单位冷却、资源回复、施法读条、移动打断与复活
     world.view<CombatantComponent>().each([&](ecs::Entity e, CombatantComponent& cc) {
@@ -796,11 +974,11 @@ void step_combat_system(
                 if (auto* anim = world.try_get<AnimatorComponent>(e)) {
                     anim->state_machine.set_bool("casting", false);
                 }
-                if (idx < cc.skills.size()) {
+                if (idx < cc.skills.size() && cc.skills[idx].id == cc.cast_skill_id) {
                     auto& sk = cc.skills[idx];
                     if (cc.resource >= sk.resource_cost) {
                         cc.resource = std::max(0.0f, cc.resource - sk.resource_cost);
-                        sk.cooldown_remaining = sk.cooldown_sec;
+                        start_skill_cooldown(cc, sk);
                         if (sk.triggers_gcd) {
                             cc.gcd_remaining = cc.gcd_duration;
                         }
@@ -851,7 +1029,7 @@ void step_combat_system(
     // 3. 推进敌对怪物 AI 状态机（巡逻 -> 警戒 -> 追击 -> 攻击 -> 脱战回巢 -> 死亡）
     world.view<TransformComponent, CombatantComponent, CombatEnemyAiComponent>().each(
         [&](ecs::Entity e, TransformComponent& tf, CombatantComponent& cc, CombatEnemyAiComponent& ai) {
-            if (!ai.enabled) return;
+            if (!ai.enabled || cc.action.stagger > 0) return;
             if (!ai.has_home) {
                 ai.home_position = tf.local.position;
                 ai.has_home = true;
