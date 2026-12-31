@@ -112,6 +112,19 @@ bash scripts/build.sh --test --run-demo
 bash scripts/build.sh --preset linux-gcc-release --test --run-demo
 ```
 
+### Windows 独立游戏分发
+
+在编辑器中选择「文件 → 一键导出独立游戏」，再从仓库根目录运行以下命令。
+
+```powershell
+pwsh -NoProfile -File scripts/build.ps1 -Preset msvc-release -Test
+pwsh -NoProfile -File scripts/package-game.ps1
+```
+
+脚本会校验已有的 `build/dist/VitaminXGame/game.vxpak`，检查 Release 播放器的 DLL 依赖，生成 `build/dist/VitaminXGame-win64.zip`。也可用 `-Pak` 指定其他独立游戏资源包。修改场景后请先重新导出资源。
+
+将 ZIP 发给玩家，解压后保持 `VitaminXGame.exe` 与 `game.vxpak` 同目录。MSVC 发布版使用静态运行库（`/MT`），无需另装 VC++ 运行库。图形模式仍需支持 Vulkan 的显卡和驱动。调试版使用 `/MTd`，仅用于本地开发。
+
 ### 运行可玩 Demo 游戏与基准测试
 
 ```powershell

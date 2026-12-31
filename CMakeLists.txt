@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.30)
 
+# 在启用编译器前统一标准库模块、引擎和第三方静态库的 MSVC 运行库。
+# 发布版使用 /MT，调试版使用 /MTd，编辑器导出同目录播放器时无需附带 VC 运行库。
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # 必须在 project() 启用 CXX 编译器之前开启实验性 C++23 `import std;` 支持。
 include(cmake/ImportStd.cmake)
 
@@ -47,6 +51,7 @@ if (VX_ENABLE_GLFW)
         set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
         set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
         set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+        set(USE_MSVC_RUNTIME_LIBRARY_DLL OFF CACHE BOOL "" FORCE)
 
         set(_vx_glfw_can_build ON)
         if (APPLE)
