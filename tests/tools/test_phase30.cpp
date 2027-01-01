@@ -869,6 +869,40 @@ const test::TestRegistrar kSwimPostureAndEnemyAttack{
         // 确认怪物贴合地形高度（未悬空或穿地）
         const f32 wolf_gh = evaluate_terrain_height(mgr.config().terrain, wolf_tf->local.position.x, wolf_tf->local.position.z);
         test::expect_near(wolf_tf->local.position.y, wolf_gh, 0.25);
+
+        // 3. 验证无缝大地图主角游泳世界朝向（头部严格朝向游动前进方向 char_fwd，不倒着游）
+        auto* hero_anim = scene.world().try_get<AnimatorComponent>(h.hero);
+        auto* hero_ctrl = scene.world().try_get<CharacterControllerComponent>(h.hero);
+        test::require_true(hero_anim != nullptr && hero_ctrl != nullptr);
+        const f32 sy = std::sin(hero_ctrl->facing_yaw_rad);
+        const f32 cy = std::cos(hero_ctrl->facing_yaw_rad);
+        const math::Vec3 char_fwd{sy, 0.0f, cy};
+        std::array<math::Mat4, kMaxSkinJoints> hpal{}, hposes{};
+        evaluate_animation_ex(hero_anim->asset->skeleton, *swim_clip, 0.25f, hpal, &hposes);
+        const math::Vec3 w_hips = hero_tf->world_matrix.transform_point(hposes[j_hips].cols[3].xyz());
+        const math::Vec3 w_head = hero_tf->world_matrix.transform_point(hposes[j_head].cols[3].xyz());
+        test::expect_true(math::dot(w_head - w_hips, char_fwd) > 0.30f);
+
+        // 4. 验证水晶矿洞内无海面三角形穿入，且从洞口斜坡到溶洞大厅全程干爽无水
+        const auto ocean_cpu = build_seamless_ocean_mesh(
+            mgr.config().terrain, WowLandmarkLayout::kOceanCenter, WowLandmarkLayout::kOceanHalfExtents,
+            mgr.config().terrain.sea_level, 160);
+        for (usize i = 0; i + 2 < ocean_cpu.indices.size(); i += 3) {
+            const auto& v0 = ocean_cpu.vertices[ocean_cpu.indices[i]];
+            const auto& v1 = ocean_cpu.vertices[ocean_cpu.indices[i + 1]];
+            const auto& v2 = ocean_cpu.vertices[ocean_cpu.indices[i + 2]];
+            const f32 cx = WowLandmarkLayout::kOceanCenter.x + (v0.position.x + v1.position.x + v2.position.x) / 3.0f;
+            const f32 cz = WowLandmarkLayout::kOceanCenter.z + (v0.position.z + v1.position.z + v2.position.z) / 3.0f;
+            const bool in_ramp = (cx >= 17.5f && cx <= 24.5f && cz >= -42.0f && cz <= -16.0f);
+            const bool in_hall = (cx >= 10.0f && cx <= 32.0f && cz >= -64.0f && cz <= -42.0f);
+            test::expect_false(in_ramp || in_hall);
+        }
+        const auto slope_ws = mgr.query_water_at(
+            scene, WowLandmarkLayout::kCaveMouthCenter + math::Vec3{0.0f, -4.5f, -18.0f});
+        const auto hall_ws = mgr.query_water_at(
+            scene, WowLandmarkLayout::kCaveMouthCenter + math::Vec3{0.0f, -11.0f, -36.0f});
+        test::expect_false(slope_ws.in_water);
+        test::expect_false(hall_ws.in_water);
     }};
 
 } // namespace

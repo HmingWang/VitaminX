@@ -303,6 +303,14 @@ f32 signed_distance_to_box(const math::Vec3& p, const math::Vec3& center, const 
     return math::length(outside) + std::min(std::max({q.x, q.y, q.z}), 0.0f);
 }
 
+bool is_in_seamless_cave_dry_footprint(const TerrainWorldSpec& spec, f32 wx, f32 wz) noexcept {
+    if (!spec.enable_wow_landmarks) return false;
+    // 精确覆盖矿洞坡道与地下水晶溶洞大厅，避免海面网格横切矿洞内部或误挖周边海域
+    const bool in_ramp = (wx >= 16.5f && wx <= 25.5f && wz >= -42.5f && wz <= -15.0f);
+    const bool in_hall = (wx >= 9.0f && wx <= 33.0f && wz >= -65.0f && wz <= -41.5f);
+    return in_ramp || in_hall;
+}
+
 } // namespace
 
 f32 evaluate_terrain_height(const TerrainWorldSpec& spec, f32 world_x, f32 world_z) noexcept {
@@ -346,6 +354,12 @@ f32 evaluate_terrain_height(const TerrainWorldSpec& spec, f32 world_x, f32 world
         WowLandmarkLayout::kInnOrigin.y - 0.22f,
         inn_basin);
     h = math::lerp(h, inn_target_y, inn_flat);
+
+    // 5a. 地下矿洞通道与溶洞大厅覆土丘陵（确保溶洞正上方地表始终高于海平面与顶棚）
+    const f32 hall_dx = std::max(0.0f, std::abs(world_x - 21.0f) - 13.0f);
+    const f32 hall_dz = std::max(0.0f, std::abs(world_z - (-45.0f)) - 21.0f);
+    const f32 hall_hill = 1.0f - smoothstep_range(0.0f, 10.0f, std::hypot(hall_dx, hall_dz));
+    h = math::lerp(h, std::max(h, 4.5f), hall_hill);
 
     // 5. 地下水晶矿洞入口四周整平区（严格锚定 y = 4.0f）
     const f32 cave_dx = std::max(0.0f, std::abs(world_x - 21.0f) - 7.5f);
@@ -810,6 +824,33 @@ MeshData build_seamless_ocean_mesh(
         };
         v.uv = {wx * 0.02f, wz * 0.02f};
     }
+    // 剔除位于水晶矿洞地下通道/溶洞大厅以及深埋干陆地内部的海面三角形
+    std::vector<u32> filtered_indices;
+    filtered_indices.reserve(mesh.indices.size());
+    for (usize i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        const u32 i0 = mesh.indices[i];
+        const u32 i1 = mesh.indices[i + 1];
+        const u32 i2 = mesh.indices[i + 2];
+        const auto in_cave = [&](u32 idx) {
+            const auto& p = mesh.vertices[idx].position;
+            return is_in_seamless_cave_dry_footprint(spec, center_xz.x + p.x, center_xz.z + p.z);
+        };
+        if (in_cave(i0) || in_cave(i1) || in_cave(i2)) continue;
+
+        const auto h_at = [&](u32 idx) {
+            const auto& p = mesh.vertices[idx].position;
+            return evaluate_terrain_height(spec, center_xz.x + p.x, center_xz.z + p.z);
+        };
+        if (h_at(i0) > surface_y + 0.85f &&
+            h_at(i1) > surface_y + 0.85f &&
+            h_at(i2) > surface_y + 0.85f) {
+            continue;
+        }
+        filtered_indices.push_back(i0);
+        filtered_indices.push_back(i1);
+        filtered_indices.push_back(i2);
+    }
+    mesh.indices = std::move(filtered_indices);
     mesh.recompute_bounds();
     // 扩展 Y 轴视锥安全包络，防止水下平视时整片海面被视锥剔除导致闪烁
     mesh.bounds.min.y = -1.5f;
@@ -1093,6 +1134,9 @@ CharacterWaterSample SeamlessWorldManager::query_water_at(
             if (world_pos.y > w.surface_y + 2.0f || world_pos.y < w.floor_y - 2.0f) return;
             if (w.is_ocean) {
                 if (in_dry_interior) return;
+                if (config_.enabled && is_in_seamless_cave_dry_footprint(config_.terrain, world_pos.x, world_pos.z)) {
+                    return;
+                }
                 if (config_.enabled &&
                     evaluate_terrain_height(config_.terrain, world_pos.x, world_pos.z) >= w.surface_y + 0.65f) {
                     return;
@@ -1394,7 +1438,9 @@ SeamlessWowWorldHandles setup_wow_seamless_world(
     apply_wow_character_preset(cc);
     cc.can_fly = true;
     cc.step_height = 0.42f;
+    cc.model_yaw_offset_deg = estimate_model_yaw_offset_deg(*hero_asset);
     cc.facing_yaw_rad = math::kPi; // 初始朝 -Z 看向旅店与矿洞方向
+    apply_character_rotation(scene.world().get<TransformComponent>(out.hero), cc);
     apply_character_locomotion(hero_anim, cc);
     advance_animator(hero_anim, 0.0f);
     scene.world().emplace<AnimatorComponent>(out.hero, std::move(hero_anim));

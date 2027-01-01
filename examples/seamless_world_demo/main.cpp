@@ -111,6 +111,8 @@ protected:
                             }
                             if (auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(handles_.hero)) {
                                 cc->model_yaw_offset_deg = vx::engine::estimate_model_yaw_offset_deg(*asset);
+                                vx::engine::apply_character_rotation(
+                                    scene().world().get<vx::engine::TransformComponent>(handles_.hero), *cc);
                                 vx::engine::apply_character_locomotion(*anim, *cc);
                             }
                             vx::engine::advance_animator(*anim, 0.0f);
