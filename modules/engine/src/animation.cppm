@@ -226,12 +226,31 @@ struct AnimatorComponent {
     f32 metallic{0.45f};
     f32 roughness{0.30f};
     f32 emissive_strength{0.35f};
-    // 辅助骨骼的阻尼弹簧只在运行时保存，不进入场景文件。
+    // 辅助骨骼阻尼弹簧与人体胶囊碰撞器只在运行时保存，不进入场景文件。
+    struct SpringCollider {
+        usize joint_a{0};
+        usize joint_b{0};   // == joint_a 表示球体或沿局部偏移的胶囊
+        math::Vec3 offset_a{math::Vec3::zero()};
+        math::Vec3 offset_b{math::Vec3::zero()};
+        f32 radius{0.08f};
+        u8 group{0};        // 1 = 下肢/骨盆（碰撞裙子/布料），2 = 头/躯干（碰撞头发）
+    };
     struct Spring {
         usize index{};
-        math::Vec3 position{}, velocity{};
+        i32 parent_index{-1};
+        math::Vec3 position{};        // 孤立节点存根位置；链节存尾部世界位置
+        math::Vec3 velocity{};
+        math::Vec3 rest_tail_local{}; // 链节在自身静息局部空间的尾部偏移
+        f32 bone_length{0.0f};        // 链节长度（> 0 为链式柔体模式，== 0 为孤立质点模式）
+        f32 stiffness{140.0f};
+        f32 damping{14.0f};
+        f32 gravity{1.6f};
+        f32 max_angle_rad{1.1f};
+        u8 collider_mask{0};          // 位掩码匹配 SpringCollider::group
+        f32 collider_scale{1.0f};     // 静息贴合自适应缩放，防止站立时鼓包
     };
     std::vector<Spring> springs{};
+    std::vector<SpringCollider> spring_colliders{};
     const SkeletonAsset* spring_source{nullptr};
     std::array<math::Mat4, kMaxSkinJoints> bone_palette{};
     std::array<math::Mat4, kMaxSkinJoints> global_bone_poses{};

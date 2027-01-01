@@ -1040,6 +1040,136 @@ const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regr
     test::expect_true(min_out_l > 0.04f);
     test::expect_true(min_out_r > 0.04f);
     test::expect_true(max_knee_bend_l > 0.4f);
+
+    // 验证 Tifa_Test.glb 链式物理骨骼与人体胶囊碰撞器在 Walk 步进中保持稳定、保长且无 NaN
+    auto anim = std::make_unique<AnimatorComponent>();
+    anim->asset = std::make_shared<SkeletonAsset>(sk);
+    for (usize i = 0; i < sk.clips.size(); ++i) {
+        if (sk.clips[i].name == "Walk") {
+            anim->clip_index = i;
+            break;
+        }
+    }
+    anim->playing = true;
+    anim->looping = true;
+    advance_animator(*anim, 0.016f);
+    test::expect_true(anim->springs.size() >= 100u);
+    test::expect_true(anim->spring_colliders.size() >= 4u);
+
+    usize j_skirt_la = sk.skeleton.joints.size();
+    usize j_skirt_lc = sk.skeleton.joints.size();
+    for (usize i = 0; i < sk.skeleton.joints.size(); ++i) {
+        if (sk.skeleton.joints[i].name == "L_SkirtA_a_Phy") j_skirt_la = i;
+        if (sk.skeleton.joints[i].name == "L_SkirtA_c_Phy") j_skirt_lc = i;
+    }
+    test::require_true(j_skirt_la < sk.skeleton.joints.size() && j_skirt_lc < sk.skeleton.joints.size());
+
+    // 记录纯动画帧下的裙摆末梢位置，再步进 30 帧检查动态响应与有限性
+    f32 max_dyn_delta = 0.0f;
+    for (int f = 0; f < 30; ++f) {
+        advance_animator(*anim, 1.0f / 60.0f);
+        std::array<math::Mat4, kMaxSkinJoints> raw_pal{}, raw_poses{};
+        evaluate_animation_ex(sk.skeleton, sk.clips[anim->clip_index], anim->time_sec, raw_pal, &raw_poses);
+        const auto dyn_p = anim->global_bone_poses[j_skirt_lc].cols[3].xyz();
+        const auto raw_p = raw_poses[j_skirt_lc].cols[3].xyz();
+        test::expect_true(std::isfinite(dyn_p.x) && std::isfinite(dyn_p.y) && std::isfinite(dyn_p.z));
+        max_dyn_delta = std::max(max_dyn_delta, math::length(dyn_p - raw_p));
+    }
+    test::expect_true(max_dyn_delta > 0.005f && max_dyn_delta < 0.35f);
+}};
+
+const test::TestRegistrar kSpringChainCollision{"tools", "spring_chain_cloth_capsule_collision", [] {
+    auto rig = std::make_shared<SkeletonAsset>();
+    auto add = [&](std::string name, i32 parent, math::Vec3 pos) {
+        Joint j{};
+        j.name = std::move(name);
+        j.parent_index = parent;
+        j.rest_local.position = pos;
+        const i32 id = static_cast<i32>(rig->skeleton.joints.size());
+        rig->skeleton.joints.push_back(std::move(j));
+        return id;
+    };
+    const i32 hips = add("hip", -1, {0.0f, 1.0f, 0.0f});
+    const i32 thigh = add("thigh.L", hips, {0.0f, 0.0f, 0.0f});
+    const i32 shin = add("shin.L", thigh, {0.0f, -0.45f, 0.0f});
+    add("foot.L", shin, {0.0f, -0.45f, 0.0f});
+    const i32 spo = add("L_SkirtA_Spo", hips, {0.0f, 0.0f, -0.14f});
+    const i32 sa = add("L_SkirtA_a_Phy", spo, {0.0f, 0.0f, 0.0f});
+    const i32 sb = add("L_SkirtA_b_Phy", sa, {0.0f, -0.10f, 0.0f});
+    const i32 sc = add("L_SkirtA_c_Phy", sb, {0.0f, -0.10f, 0.0f});
+
+    // 计算逆绑定矩阵
+    std::vector<math::Mat4> g(rig->skeleton.joints.size(), math::Mat4::identity());
+    for (usize i = 0; i < rig->skeleton.joints.size(); ++i) {
+        const math::Mat4 local = rig->skeleton.joints[i].pre_transform * rig->skeleton.joints[i].rest_local.to_mat4();
+        const i32 p = rig->skeleton.joints[i].parent_index;
+        g[i] = (p >= 0) ? (g[static_cast<usize>(p)] * local) : local;
+        rig->skeleton.joints[i].inverse_bind_matrix = g[i].inverse().value_or(math::Mat4::identity());
+    }
+
+    // 构造前迈再收回的大腿动画（0.4s 前迈 +55° 撞向前裙摆，0.8s 后收回至 0°）
+    AnimationClip clip{.name = "Kick", .duration = 1.2f};
+    AnimationChannel ch{};
+    ch.joint_index = static_cast<u32>(thigh);
+    ch.rot_times = {0.0f, 0.35f, 0.70f, 1.2f};
+    ch.rotations = {
+        math::Quat::identity(),
+        math::Quat::from_euler_xyz({math::to_radians(55.0f), 0.0f, 0.0f}),
+        math::Quat::from_euler_xyz({math::to_radians(55.0f), 0.0f, 0.0f}),
+        math::Quat::identity(),
+    };
+    clip.channels.push_back(std::move(ch));
+    rig->clips.push_back(std::move(clip));
+
+    auto anim = std::make_unique<AnimatorComponent>();
+    anim->asset = rig;
+    anim->playing = true;
+    anim->looping = false;
+
+    auto closest_dist_to_leg = [&](math::Vec3 pt) {
+        const math::Vec3 a = anim->global_bone_poses[static_cast<usize>(thigh)].cols[3].xyz();
+        const math::Vec3 b = anim->global_bone_poses[static_cast<usize>(shin)].cols[3].xyz();
+        const math::Vec3 ab = b - a;
+        const f32 t = std::clamp(math::dot(pt - a, ab) / std::max(1e-6f, math::length_sq(ab)), 0.0f, 1.0f);
+        return math::length(pt - (a + ab * t));
+    };
+
+    // 步进到大腿前迈峰值（t ≈ 0.45s）
+    for (int f = 0; f < 27; ++f) {
+        advance_animator(*anim, 1.0f / 60.0f);
+    }
+    const auto find_sp = [&](i32 jid) -> const AnimatorComponent::Spring* {
+        for (const auto& s : anim->springs) {
+            if (s.index == static_cast<usize>(jid)) return &s;
+        }
+        return nullptr;
+    };
+    const auto* sp_a = find_sp(sa);
+    const auto* sp_b = find_sp(sb);
+    const auto* sp_c = find_sp(sc);
+    test::require_true(sp_a != nullptr && sp_b != nullptr && sp_c != nullptr);
+    test::expect_true(sp_a->bone_length > 0.09f && sp_b->bone_length > 0.09f);
+
+    // 1. 链节定长约束保持严格准确
+    const math::Vec3 head_a = anim->global_bone_poses[static_cast<usize>(sa)].cols[3].xyz();
+    const math::Vec3 head_b = anim->global_bone_poses[static_cast<usize>(sb)].cols[3].xyz();
+    test::expect_near(math::length(sp_a->position - head_a), sp_a->bone_length, 1e-3f);
+    test::expect_near(math::length(sp_b->position - head_b), sp_b->bone_length, 1e-3f);
+
+    // 2. 裙摆被大腿胶囊推离到前方（Z < -0.16），未穿入大腿轴线
+    test::expect_true(sp_b->position.z < -0.16f);
+    const f32 dist_b = closest_dist_to_leg(sp_b->position);
+    test::expect_true(dist_b > 0.09f);
+
+    // 3. 大腿收回后（推进至结尾并持续播放待机），裙摆平滑回落到静息附近
+    rig->clips[0].channels[0].rot_times = {0.0f, 1.0f};
+    rig->clips[0].channels[0].rotations = {math::Quat::identity(), math::Quat::identity()};
+    anim->time_sec = 0.0f;
+    for (int f = 0; f < 60; ++f) {
+        advance_animator(*anim, 1.0f / 60.0f);
+    }
+    test::expect_true(sp_b->position.z > -0.165f);
+    test::expect_true(sp_b->position.y < 0.85f);
 }};
 
 } // namespace

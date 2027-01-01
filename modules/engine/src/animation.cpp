@@ -442,39 +442,504 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             &anim.global_bone_poses);
     }
 
-    // 只对美术标记为物理的末梢骨骼施加惯性，限制偏移，防止大步长拉长蒙皮。
+    // 物理骨骼（_Phy）：孤立节点保留轻量质点惯性；链式节点启用定长阻尼摆 + 自动人体胶囊防穿模碰撞。
     const auto& joints = anim.asset->skeleton.joints;
-    const auto location = [&](usize i) {
-        const auto& p = anim.global_bone_poses[i][3];
-        return math::Vec3{p.x,p.y,p.z};
+    const usize joint_count = std::min(joints.size(), kMaxSkinJoints);
+    auto sp_lower_ascii = [](std::string_view sv) {
+        std::string out;
+        out.reserve(sv.size());
+        for (char c : sv) {
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+        return out;
     };
+    auto sp_norm_name = [&](std::string_view raw) {
+        std::string name = sp_lower_ascii(raw);
+        if (const auto pos = name.find_last_of(':'); pos != std::string::npos) {
+            name.erase(0, pos + 1u);
+        }
+        std::erase_if(name, [](char c) { return c == '_' || c == '.' || c == '-' || c == ' '; });
+        for (std::string_view prefix : {"mixamorig", "bip001", "bip01", "jbip", "def"}) {
+            if (name.starts_with(prefix)) name.erase(0, prefix.size());
+        }
+        return name;
+    };
+    auto sp_closest_on_segment = [](math::Vec3 p, math::Vec3 a, math::Vec3 b) noexcept {
+        const math::Vec3 ab = b - a;
+        const f32 ab_len_sq = math::length_sq(ab);
+        if (ab_len_sq <= 1e-8f) {
+            return a;
+        }
+        const f32 t = std::clamp(math::dot(p - a, ab) / ab_len_sq, 0.0f, 1.0f);
+        return a + ab * t;
+    };
+    auto sp_shortest_arc = [](math::Vec3 from, math::Vec3 to) noexcept {
+        const math::Vec3 f = math::normalize_safe(from, math::Vec3::down());
+        const math::Vec3 t = math::normalize_safe(to, math::Vec3::down());
+        const f32 d = std::clamp(math::dot(f, t), -1.0f, 1.0f);
+        const math::Vec3 axis = math::cross(f, t);
+        if (math::length_sq(axis) < 1e-8f) {
+            if (d < 0.0f) {
+                const math::Vec3 ortho = (std::abs(f.x) < 0.9f) ? math::Vec3{1.0f, 0.0f, 0.0f} : math::Vec3{0.0f, 0.0f, 1.0f};
+                return math::Quat::from_axis_angle(math::normalize_safe(math::cross(f, ortho), math::Vec3::right()), math::kPi);
+            }
+            return math::Quat::identity();
+        }
+        return math::Quat{axis.x, axis.y, axis.z, 1.0f + d}.normalize();
+    };
+    auto sp_location = [&](usize i) noexcept {
+        const auto& p = anim.global_bone_poses[i][3];
+        return math::Vec3{p.x, p.y, p.z};
+    };
+
     if (anim.spring_source != anim.asset.get()) {
         anim.spring_source = anim.asset.get();
         anim.springs.clear();
-        for (usize i=0; i<std::min(joints.size(),kMaxSkinJoints); ++i) {
-            if (joints[i].name.ends_with("_Phy"))
-                anim.springs.push_back({i,location(i),{}});
+        anim.spring_colliders.clear();
+
+        // 收集 _Phy 骨骼及其父子关系
+        std::vector<u8> is_phy(joint_count, 0u);
+        std::vector<std::vector<usize>> phy_children(joint_count);
+        bool any_phy = false;
+        for (usize i = 0; i < joint_count; ++i) {
+            if (joints[i].name.ends_with("_Phy")) {
+                is_phy[i] = 1u;
+                any_phy = true;
+            }
+        }
+        if (any_phy) {
+            for (usize i = 0; i < joint_count; ++i) {
+                if (!is_phy[i]) continue;
+                const i32 p = joints[i].parent_index;
+                if (p >= 0 && static_cast<usize>(p) < joint_count) {
+                    phy_children[static_cast<usize>(p)].push_back(i);
+                }
+            }
+
+            // 静息全局矩阵用于构建精确碰撞体偏移、骨长与静息贴合缩放
+            std::vector<math::Transform> rest_locals(joint_count);
+            for (usize i = 0; i < joint_count; ++i) {
+                rest_locals[i] = joints[i].rest_local;
+            }
+            std::vector<math::Mat4> rest_globals(joint_count, math::Mat4::identity());
+            std::vector<u8> visited(joint_count, 0u);
+            auto eval_rest = [&](auto&& self, usize idx) -> const math::Mat4& {
+                if (visited[idx] == 2u) return rest_globals[idx];
+                if (visited[idx] == 1u) {
+                    rest_globals[idx] = math::Mat4::identity();
+                    return rest_globals[idx];
+                }
+                visited[idx] = 1u;
+                const math::Mat4 local = joints[idx].pre_transform * rest_locals[idx].to_mat4();
+                const i32 p = joints[idx].parent_index;
+                if (p >= 0 && static_cast<usize>(p) < joint_count) {
+                    rest_globals[idx] = self(self, static_cast<usize>(p)) * local;
+                } else {
+                    rest_globals[idx] = local;
+                }
+                visited[idx] = 2u;
+                return rest_globals[idx];
+            };
+            for (usize i = 0; i < joint_count; ++i) {
+                (void)eval_rest(eval_rest, i);
+            }
+
+            // 构建自动人体胶囊碰撞体（group 1: 下肢碰撞布料，group 2: 头/躯干碰撞头发）
+            std::unordered_map<std::string, usize> name_map;
+            for (usize i = 0; i < joint_count; ++i) {
+                const std::string nm = sp_norm_name(joints[i].name);
+                if (!name_map.emplace(nm, i).second) {
+                    name_map[nm] = joint_count;
+                }
+            }
+            auto find_bone = [&](std::initializer_list<const char*> aliases) -> usize {
+                for (const char* a : aliases) {
+                    if (auto it = name_map.find(a); it != name_map.end() && it->second < joint_count) {
+                        return it->second;
+                    }
+                }
+                return joint_count;
+            };
+            auto find_bone_excl = [&](std::initializer_list<const char*> aliases, usize excl) -> usize {
+                for (const char* a : aliases) {
+                    if (auto it = name_map.find(a); it != name_map.end() && it->second < joint_count && it->second != excl) {
+                        return it->second;
+                    }
+                }
+                return joint_count;
+            };
+            auto rest_pos = [&](usize i) { return rest_globals[i].cols[3].xyz(); };
+            auto to_joint_local = [&](usize j, math::Vec3 world_pt) {
+                if (auto inv = rest_globals[j].inverse()) {
+                    return inv->transform_point(world_pt);
+                }
+                return math::Vec3::zero();
+            };
+
+            const usize j_spine = find_bone({"spine", "spine01", "cspine"});
+            usize j_hips = joint_count;
+            for (const char* a : {"hips", "hip", "pelvis", "cpelvis"}) {
+                const usize cand = find_bone({a});
+                if (cand == joint_count) continue;
+                if (j_hips == joint_count) j_hips = cand;
+                if (j_spine < joint_count) {
+                    i32 cur = joints[j_spine].parent_index;
+                    u32 guard = 0;
+                    while (cur >= 0 && static_cast<usize>(cur) < joint_count && guard++ < joint_count) {
+                        if (static_cast<usize>(cur) == cand) {
+                            j_hips = cand;
+                            cur = -2;
+                            break;
+                        }
+                        cur = joints[static_cast<usize>(cur)].parent_index;
+                    }
+                    if (cur == -2) break;
+                }
+            }
+            const usize j_chest = find_bone({"chest", "upperchest", "spine2", "spine02", "cchest"});
+            const usize j_head = find_bone({"head", "chead"});
+            const usize j_thigh_l = find_bone({"leftupleg", "leftupperleg", "thighl", "lthigh", "lupperleg", "leftleg"});
+            const usize j_thigh_r = find_bone({"rightupleg", "rightupperleg", "thighr", "rthigh", "rupperleg", "rightleg"});
+            const usize j_shin_l = find_bone_excl(
+                {"leftlowerleg", "leftshin", "leftcalf", "shinl", "lowerlegl", "calfl", "lshin", "llowerleg", "lcalf", "leftleg", "lleg", "legl"},
+                j_thigh_l);
+            const usize j_shin_r = find_bone_excl(
+                {"rightlowerleg", "rightshin", "rightcalf", "shinr", "lowerlegr", "calfr", "rshin", "rlowerleg", "rcalf", "rightleg", "rleg", "legr"},
+                j_thigh_r);
+            const usize j_foot_l = find_bone({"leftfoot", "footl", "lfoot", "leftankle", "anklel"});
+            const usize j_foot_r = find_bone({"rightfoot", "footr", "rfoot", "rightankle", "ankler"});
+
+            auto add_leg_colliders = [&](usize j_thigh, usize j_shin, usize j_foot) {
+                if (j_thigh < joint_count && j_shin < joint_count) {
+                    const math::Vec3 p_th = rest_pos(j_thigh);
+                    const math::Vec3 p_sh = rest_pos(j_shin);
+                    const f32 thigh_len = math::length(p_sh - p_th);
+                    if (thigh_len > 0.05f) {
+                        const math::Vec3 p_mid_hi = math::lerp(p_th, p_sh, 0.45f);
+                        const math::Vec3 p_mid_lo = math::lerp(p_th, p_sh, 0.35f);
+                        anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                            .joint_a = j_thigh,
+                            .joint_b = j_thigh,
+                            .offset_a = math::Vec3::zero(),
+                            .offset_b = to_joint_local(j_thigh, p_mid_hi),
+                            .radius = 0.26f * thigh_len,
+                            .group = 1u,
+                        });
+                        anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                            .joint_a = j_thigh,
+                            .joint_b = j_shin,
+                            .offset_a = to_joint_local(j_thigh, p_mid_lo),
+                            .offset_b = math::Vec3::zero(),
+                            .radius = 0.22f * thigh_len,
+                            .group = 1u,
+                        });
+                    }
+                }
+                if (j_shin < joint_count && j_foot < joint_count) {
+                    const f32 shin_len = math::length(rest_pos(j_foot) - rest_pos(j_shin));
+                    if (shin_len > 0.05f) {
+                        anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                            .joint_a = j_shin,
+                            .joint_b = j_foot,
+                            .offset_a = math::Vec3::zero(),
+                            .offset_b = math::Vec3::zero(),
+                            .radius = 0.15f * shin_len,
+                            .group = 1u,
+                        });
+                    }
+                }
+            };
+            add_leg_colliders(j_thigh_l, j_shin_l, j_foot_l);
+            add_leg_colliders(j_thigh_r, j_shin_r, j_foot_r);
+
+            const usize torso_top = (j_chest < joint_count) ? j_chest : j_spine;
+            if (j_hips < joint_count && torso_top < joint_count) {
+                const f32 torso_len = math::length(rest_pos(torso_top) - rest_pos(j_hips));
+                if (torso_len > 0.05f) {
+                    anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                        .joint_a = j_hips,
+                        .joint_b = torso_top,
+                        .offset_a = math::Vec3::zero(),
+                        .offset_b = math::Vec3::zero(),
+                        .radius = 0.22f * torso_len,
+                        .group = 2u,
+                    });
+                }
+            }
+            if (j_head < joint_count) {
+                const math::Vec3 off = to_joint_local(j_head, rest_pos(j_head) + math::Vec3{0.0f, 0.08f, 0.0f});
+                anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                    .joint_a = j_head,
+                    .joint_b = j_head,
+                    .offset_a = off,
+                    .offset_b = off,
+                    .radius = 0.105f,
+                    .group = 2u,
+                });
+            }
+
+            // 识别孤立 _Phy 节点与链式 _Phy 节点
+            std::vector<u8> is_chain(joint_count, 0u);
+            std::vector<u32> chain_depth(joint_count, 0u);
+            for (usize i = 0; i < joint_count; ++i) {
+                if (!is_phy[i]) continue;
+                const i32 p = joints[i].parent_index;
+                const bool has_phy_child = !phy_children[i].empty();
+                bool parent_is_phy_or_spo = false;
+                if (p >= 0 && static_cast<usize>(p) < joint_count) {
+                    const auto& pname = joints[static_cast<usize>(p)].name;
+                    parent_is_phy_or_spo = is_phy[static_cast<usize>(p)] != 0u || pname.ends_with("_Spo");
+                }
+                if (has_phy_child || parent_is_phy_or_spo) {
+                    is_chain[i] = 1u;
+                }
+            }
+            for (usize i = 0; i < joint_count; ++i) {
+                if (!is_chain[i]) continue;
+                u32 depth = 0;
+                i32 cur = joints[i].parent_index;
+                u32 guard = 0;
+                while (cur >= 0 && static_cast<usize>(cur) < joint_count && is_chain[static_cast<usize>(cur)] && guard++ < joint_count) {
+                    ++depth;
+                    cur = joints[static_cast<usize>(cur)].parent_index;
+                }
+                chain_depth[i] = depth;
+            }
+
+            std::vector<usize> ordered;
+            ordered.reserve(joint_count);
+            for (usize i = 0; i < joint_count; ++i) {
+                if (is_phy[i]) ordered.push_back(i);
+            }
+            std::sort(ordered.begin(), ordered.end(), [&](usize a, usize b) {
+                if (is_chain[a] != is_chain[b]) return is_chain[a] < is_chain[b];
+                if (chain_depth[a] != chain_depth[b]) return chain_depth[a] < chain_depth[b];
+                return a < b;
+            });
+
+            for (const usize i : ordered) {
+                AnimatorComponent::Spring sp{};
+                sp.index = i;
+                sp.parent_index = joints[i].parent_index;
+                if (!is_chain[i]) {
+                    sp.position = sp_location(i);
+                    sp.bone_length = 0.0f;
+                    anim.springs.push_back(sp);
+                    continue;
+                }
+
+                const math::Vec3 head_rest = rest_pos(i);
+                math::Vec3 tail_rest = head_rest + math::Vec3{0.0f, -0.05f, 0.0f};
+                if (!phy_children[i].empty()) {
+                    math::Vec3 sum = math::Vec3::zero();
+                    for (const usize ch : phy_children[i]) {
+                        sum += rest_pos(ch);
+                    }
+                    tail_rest = sum / static_cast<f32>(phy_children[i].size());
+                } else if (sp.parent_index >= 0 && static_cast<usize>(sp.parent_index) < joint_count) {
+                    const math::Vec3 p_rest = rest_pos(static_cast<usize>(sp.parent_index));
+                    const math::Vec3 diff = head_rest - p_rest;
+                    const f32 parent_len = math::length(diff);
+                    if (parent_len > 1e-4f) {
+                        const f32 ext_len = std::clamp(0.75f * parent_len, 0.04f, 0.12f);
+                        tail_rest = head_rest + (diff / parent_len) * ext_len;
+                    }
+                }
+                const f32 bone_len = math::length(tail_rest - head_rest);
+                if (bone_len <= 1e-4f) {
+                    sp.position = sp_location(i);
+                    sp.bone_length = 0.0f;
+                    anim.springs.push_back(sp);
+                    continue;
+                }
+
+                sp.bone_length = bone_len;
+                sp.rest_tail_local = to_joint_local(i, tail_rest);
+
+                const std::string lower = sp_lower_ascii(joints[i].name);
+                auto has_tok = [&](std::initializer_list<std::string_view> toks) {
+                    for (const auto tok : toks) {
+                        if (lower.find(tok) != std::string::npos) return true;
+                    }
+                    return false;
+                };
+                if (has_tok({"skirt", "belt", "cloth", "cape", "coat", "dress", "ribbon", "sash"})) {
+                    sp.stiffness = 135.0f;
+                    sp.damping = 13.5f;
+                    sp.gravity = 1.6f;
+                    sp.max_angle_rad = math::to_radians(65.0f);
+                    sp.collider_mask = 1u;
+                } else if (has_tok({"hair", "ponytail", "bang"})) {
+                    sp.stiffness = 105.0f;
+                    sp.damping = 11.0f;
+                    sp.gravity = 2.0f;
+                    sp.max_angle_rad = math::to_radians(55.0f);
+                    sp.collider_mask = 2u;
+                } else {
+                    sp.stiffness = 175.0f;
+                    sp.damping = 15.0f;
+                    sp.gravity = 1.8f;
+                    sp.max_angle_rad = math::to_radians(40.0f);
+                    sp.collider_mask = 0u;
+                }
+
+                // 静息贴合自适应缩放，防止站立时被过大的胶囊体直接顶起鼓包
+                sp.collider_scale = 1.0f;
+                for (const auto& c : anim.spring_colliders) {
+                    if ((c.group & sp.collider_mask) == 0u) continue;
+                    const math::Vec3 ca = rest_globals[c.joint_a].transform_point(c.offset_a);
+                    const math::Vec3 cb = rest_globals[c.joint_b].transform_point(c.offset_b);
+                    const math::Vec3 closest = sp_closest_on_segment(tail_rest, ca, cb);
+                    const f32 d_rest = math::length(tail_rest - closest);
+                    if (d_rest < c.radius && d_rest > 0.02f) {
+                        sp.collider_scale = std::min(sp.collider_scale, std::max(0.65f, (d_rest - 0.002f) / c.radius));
+                    }
+                }
+
+                sp.position = anim.global_bone_poses[i].transform_point(sp.rest_tail_local);
+                anim.springs.push_back(sp);
+            }
         }
     }
+
+    if (anim.springs.empty()) {
+        return;
+    }
+
+    // 备份纯动画求值姿态，供链节继承父级弹簧旋转
+    bool has_chain_spring = false;
+    for (const auto& sp : anim.springs) {
+        if (sp.bone_length > 0.0f) {
+            has_chain_spring = true;
+            break;
+        }
+    }
+    std::vector<math::Mat4> base_globals;
+    std::vector<std::pair<math::Vec3, math::Vec3>> world_colliders;
+    if (has_chain_spring) {
+        base_globals.assign(anim.global_bone_poses.begin(),
+                            anim.global_bone_poses.begin() + static_cast<std::ptrdiff_t>(joint_count));
+        world_colliders.reserve(anim.spring_colliders.size());
+        for (const auto& c : anim.spring_colliders) {
+            if (c.joint_a >= joint_count || c.joint_b >= joint_count) {
+                world_colliders.emplace_back(math::Vec3::zero(), math::Vec3::zero());
+                continue;
+            }
+            world_colliders.emplace_back(
+                anim.global_bone_poses[c.joint_a].transform_point(c.offset_a),
+                anim.global_bone_poses[c.joint_b].transform_point(c.offset_b));
+        }
+    }
+
+    auto resolve_colliders = [&](const AnimatorComponent::Spring& sp,
+                                 math::Vec3& pos,
+                                 math::Vec3& vel,
+                                 math::Vec3 fallback_dir) {
+        if (sp.collider_mask == 0u) return;
+        for (usize ci = 0; ci < anim.spring_colliders.size(); ++ci) {
+            const auto& c = anim.spring_colliders[ci];
+            if ((c.group & sp.collider_mask) == 0u) continue;
+            const auto& [ca, cb] = world_colliders[ci];
+            const math::Vec3 closest = sp_closest_on_segment(pos, ca, cb);
+            const f32 r_eff = c.radius * sp.collider_scale + 0.008f;
+            const math::Vec3 diff = pos - closest;
+            const f32 dist_sq = math::length_sq(diff);
+            if (dist_sq < r_eff * r_eff) {
+                const math::Vec3 normal = (dist_sq > 1e-8f) ? (diff / std::sqrt(dist_sq)) : fallback_dir;
+                pos = closest + normal * r_eff;
+                const f32 vn = math::dot(vel, normal);
+                if (vn < 0.0f) {
+                    vel -= normal * vn;
+                }
+            }
+        }
+    };
+
     for (auto& spring : anim.springs) {
         const auto i = spring.index;
-        const auto goal = location(i);
-        if (!anim.playing || dt<=0 || dt>0.15f || math::length_sq(goal-spring.position)>0.16f) {
-            spring.position = goal;
-            spring.velocity = {};
+        if (i >= joint_count) continue;
+
+        if (spring.bone_length <= 0.0f) {
+            // 孤立质点惯性模式（兼容既有行为与测试）
+            const auto goal = sp_location(i);
+            if (!anim.playing || dt <= 0.0f || dt > 0.15f || math::length_sq(goal - spring.position) > 0.16f) {
+                spring.position = goal;
+                spring.velocity = {};
+                continue;
+            }
+            const int steps = std::clamp(static_cast<int>(std::ceil(dt * 120.0f)), 1, 18);
+            const auto h = dt / static_cast<f32>(steps);
+            for (int n = 0; n < steps; ++n) {
+                spring.velocity += ((goal - spring.position) * 320.0f - spring.velocity * 24.0f) * h;
+                spring.position += spring.velocity * h;
+            }
+            const auto delta = spring.position - goal;
+            if (math::length_sq(delta) > 0.0016f) {
+                spring.position = goal + math::normalize_safe(delta, math::Vec3::up()) * 0.04f;
+            }
+            auto& pose = anim.global_bone_poses[i];
+            pose[3] = {spring.position.x, spring.position.y, spring.position.z, 1.0f};
+            anim.bone_palette[i] = pose * joints[i].inverse_bind_matrix;
             continue;
         }
-        const int steps = std::clamp(static_cast<int>(std::ceil(dt*120.0f)),1,18);
-        const auto h = dt/static_cast<f32>(steps);
-        for (int n=0; n<steps; ++n) {
-            spring.velocity += ((goal-spring.position)*320.0f - spring.velocity*24.0f)*h;
-            spring.position += spring.velocity*h;
+
+        // 链式柔体模式：先继承父级弹簧摆动
+        math::Mat4 anim_pose = base_globals[i];
+        if (spring.parent_index >= 0 && static_cast<usize>(spring.parent_index) < joint_count) {
+            const usize p = static_cast<usize>(spring.parent_index);
+            if (auto inv_base_p = base_globals[p].inverse()) {
+                anim_pose = anim.global_bone_poses[p] * ((*inv_base_p) * base_globals[i]);
+            }
         }
-        const auto delta = spring.position-goal;
-        if (math::length_sq(delta)>0.0016f) spring.position = goal+math::normalize_safe(delta,math::Vec3::up())*0.04f;
-        auto& pose = anim.global_bone_poses[i];
-        pose[3] = {spring.position.x,spring.position.y,spring.position.z,1};
-        anim.bone_palette[i] = pose * joints[i].inverse_bind_matrix;
+        const math::Vec3 head = anim_pose.cols[3].xyz();
+        const math::Vec3 target_tail = anim_pose.transform_point(spring.rest_tail_local);
+        const math::Vec3 target_vec = target_tail - head;
+        const f32 len = std::max(1e-4f, math::length(target_vec));
+        const math::Vec3 target_dir = target_vec / len;
+
+        if (!anim.playing || dt <= 0.0f || dt > 0.15f || math::length_sq(target_tail - spring.position) > 0.64f) {
+            spring.position = target_tail;
+            spring.velocity = math::Vec3::zero();
+            resolve_colliders(spring, spring.position, spring.velocity, target_dir);
+            spring.position = head + math::normalize_safe(spring.position - head, target_dir) * len;
+        } else {
+            const int steps = std::clamp(static_cast<int>(std::ceil(dt * 120.0f)), 1, 12);
+            const f32 h = dt / static_cast<f32>(steps);
+            for (int n = 0; n < steps; ++n) {
+                const math::Vec3 acc =
+                    (target_tail - spring.position) * spring.stiffness -
+                    spring.velocity * spring.damping +
+                    math::Vec3{0.0f, -spring.gravity, 0.0f};
+                spring.velocity += acc * h;
+                spring.position += spring.velocity * h;
+                spring.position = head + math::normalize_safe(spring.position - head, target_dir) * len;
+                resolve_colliders(spring, spring.position, spring.velocity, target_dir);
+                spring.position = head + math::normalize_safe(spring.position - head, target_dir) * len;
+            }
+        }
+
+        // 最大偏转角限制
+        math::Vec3 dir = math::normalize_safe(spring.position - head, target_dir);
+        const f32 cos_ang = std::clamp(math::dot(target_dir, dir), -1.0f, 1.0f);
+        const f32 ang = std::acos(cos_ang);
+        if (ang > spring.max_angle_rad && ang > 1e-4f) {
+            math::Vec3 ortho = dir - target_dir * cos_ang;
+            const f32 ortho_len = math::length(ortho);
+            if (ortho_len > 1e-5f) {
+                ortho = ortho / ortho_len;
+                dir = math::normalize_safe(
+                    target_dir * std::cos(spring.max_angle_rad) + ortho * std::sin(spring.max_angle_rad),
+                    target_dir);
+            }
+        }
+        spring.position = head + dir * len;
+
+        // 绕根位置 head 旋转对齐至新骨骼方向 dir
+        const math::Quat dq = sp_shortest_arc(target_dir, dir);
+        math::Mat4 new_pose = dq.to_mat4() * anim_pose;
+        new_pose.cols[3] = {head.x, head.y, head.z, 1.0f};
+        anim.global_bone_poses[i] = new_pose;
+        anim.bone_palette[i] = new_pose * joints[i].inverse_bind_matrix;
     }
 }
 
