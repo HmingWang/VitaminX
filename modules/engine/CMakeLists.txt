@@ -1,3 +1,8 @@
+# 单独编译 ufbx，避免 C 依赖进入引擎模块接口。
+add_library(vx_ufbx STATIC "${PROJECT_SOURCE_DIR}/third_party/ufbx/ufbx.c")
+target_include_directories(vx_ufbx SYSTEM PUBLIC "${PROJECT_SOURCE_DIR}/third_party/ufbx")
+set_target_properties(vx_ufbx PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+
 add_library(vx_engine STATIC)
 add_library(VitaminX::Engine ALIAS vx_engine)
 target_include_directories(vx_engine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/stb")
@@ -21,6 +26,7 @@ target_link_libraries(vx_engine
         VitaminX::Script
         VitaminX::Rhi
     PRIVATE
+        vx_ufbx
         VitaminX::ProjectOptions
 )
 
@@ -73,6 +79,7 @@ target_sources(vx_engine
         src/renderer2d.cpp
         src/ui_renderer.cpp
         src/animation.cpp
+        src/fbx_animation.cpp
         src/character.cpp
         src/particles.cpp
         src/async_loader.cpp

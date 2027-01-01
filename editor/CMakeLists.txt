@@ -16,6 +16,7 @@ target_sources(vx_editor
         src/editor_convert.cpp
         src/editor_panels.cpp
         src/editor_battle.cpp
+        src/editor_animation.cpp
         src/main.cpp
 )
 
@@ -56,5 +57,6 @@ endif ()
 
 if (VX_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME vx_editor_smoke COMMAND vx_editor --null --frames=10)
+    add_test(NAME vx_editor_anim_smoke COMMAND vx_editor --null --anim --frames=10)
     add_test(NAME vx_editor_jump_smoke COMMAND vx_editor --null --verify-jump)
 endif ()

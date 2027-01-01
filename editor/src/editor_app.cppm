@@ -30,7 +30,7 @@ import vx.engine;
 
 export namespace vx::editor_app {
 
-inline constexpr std::string_view kWinHierarchy = "场景层级树";
+inline constexpr std::string_view kWinHierarchy = "场景层级树###Hierarchy";
 inline constexpr std::string_view kWinViewport = "3D 视口";
 inline constexpr std::string_view kWinInspector = "属性检查器###Inspector";
 inline constexpr std::string_view kWinConsole = "控制台";
@@ -75,6 +75,7 @@ struct EditorOptions {
     bool headless{false};
     bool disable_hdr{false};
     bool battle_workspace{false};
+    bool anim_workspace{false};
     bool start_playing{false};
     std::string capture_ui{};
     std::filesystem::path exe_dir{};
@@ -158,7 +159,7 @@ private:
         std::string_view vfs_path,
         vx::ecs::Entity parent = vx::ecs::Entity::invalid(),
         std::optional<vx::math::Vec3> pos_override = std::nullopt);
-    void spawn_gltf_from_vfs(
+    void spawn_model_from_vfs(
         std::string_view vfs_path,
         vx::ecs::Entity parent = vx::ecs::Entity::invalid(),
         vx::math::Vec3 pos = {0.0f, 0.0f, 0.0f});
@@ -231,6 +232,68 @@ private:
     bool preview_pose_{false};
     void draw_battle_inspector(vx::ui::UiContext& ui);
     void draw_action_tracks(vx::ui::UiContext& ui);
+
+    // 独立动画编辑器工作区（editor_animation.cpp）
+    struct AnimThumbCacheEntry {
+        const vx::engine::SkeletonAsset* asset_ptr{nullptr};
+        vx::usize clip_count{0};
+        std::vector<std::vector<std::pair<vx::math::Vec2, vx::math::Vec2>>> clip_segments{};
+        std::vector<std::vector<bool>> clip_highlight{};
+    };
+    vx::ecs::Entity resolve_anim_target_entity();
+    void on_enter_anim_workspace();
+    void focus_anim_camera(vx::ecs::Entity target, vx::f32 yaw_deg = 180.0f, vx::f32 pitch_deg = -6.0f);
+    void refresh_anim_library_files();
+    void batch_import_anim_files(vx::ecs::Entity target, const std::vector<std::string>& paths);
+    void draw_anim_viewport_bar(vx::ui::UiContext& ui_ctx);
+    void draw_anim_viewport_hud(vx::ui::UiContext& ui_ctx, vx::math::Vec2 origin, vx::math::Vec2 size);
+    void draw_anim_library_panel(vx::ui::UiContext& ui_ctx);
+    void draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx);
+    void draw_anim_timeline_panel(vx::ui::UiContext& ui_ctx);
+    void update_anim_workspace(vx::f32 fdt);
+    void draw_anim_skeleton_debug(vx::engine::DebugDraw& dbg);
+
+    vx::engine::EditorCamera anim_cam_{};
+    bool anim_cam_initialized_{false};
+    bool anim_turntable_{false};
+    vx::f32 anim_turntable_speed_deg_{28.0f};
+    bool anim_show_grid_{true};
+    bool anim_show_skeleton_{true};
+    bool anim_show_joint_dots_{true};
+    bool anim_highlight_humanoid_only_{false};
+    bool anim_show_springs_{false};
+    bool anim_hover_preview_{true};
+    int anim_inspector_tab_{0}; // 0=骨骼树, 1=骨骼映射, 2=剪辑与事件
+    vx::i32 anim_selected_joint_{-1};
+    vx::i32 anim_selected_event_{-1};
+    vx::i32 anim_dragging_event_{-1};
+    bool anim_scrubbing_{false};
+    vx::io::JsonValue anim_drag_before_json_{};
+    vx::f32 anim_timeline_fps_{60.0f};
+    vx::f32 anim_timeline_zoom_{1.0f};
+    vx::f32 anim_timeline_scroll_{0.0f};
+    bool anim_timeline_only_selected_joint_{false};
+    std::string anim_bone_search_{};
+    std::string anim_clip_search_{};
+    std::string anim_library_dir_{"/workspace/editor/assets/animations"};
+    std::vector<std::string> anim_library_files_{};
+    std::vector<bool> anim_batch_selected_{};
+    bool anim_batch_in_place_{true};
+    std::string anim_batch_status_{};
+    std::string anim_new_event_name_{"footstep"};
+    vx::f32 anim_new_event_time_{0.0f};
+    std::string anim_clip_rename_buf_{};
+    vx::usize anim_clip_rename_source_idx_{std::numeric_limits<vx::usize>::max()};
+    std::optional<vx::usize> anim_hover_clip_{};
+    vx::f32 anim_hover_elapsed_{0.0f};
+    std::optional<vx::usize> anim_prev_hover_clip_{};
+    std::string anim_event_flash_name_{};
+    vx::f32 anim_event_flash_timer_{0.0f};
+    vx::ecs::Entity anim_target_entity_{vx::ecs::Entity::invalid()};
+    AnimThumbCacheEntry anim_thumb_cache_{};
+    int anim_bind_slot_{1}; // 默认绑定槽位：步行
+    vx::i32 anim_selected_keyframe_channel_{-1};
+    vx::f32 anim_selected_keyframe_time_{-1.0f};
     std::string hierarchy_search_{};
     bool hierarchy_default_open_{true};
     bool hierarchy_reset_pending_{false};
@@ -252,6 +315,10 @@ private:
     std::unordered_map<std::string,std::vector<vx::byte>> thumbnails_{};
     std::vector<std::string> import_queue_{};
     std::future<bool> converter_{};
+    std::string motion_path_{"/workspace/editor/assets/animations/Walking.fbx"};
+    std::string motion_status_{};
+    bool motion_in_place_{true};
+    void draw_motion_panel(vx::ui::UiContext& ui, vx::engine::AnimatorComponent& anim);
     std::string import_status_{};
     void process_imports();
     void draw_character_import(vx::ui::UiContext& ui);

@@ -8,6 +8,8 @@ import vx.io;
 import vx.rhi;
 
 namespace vx::engine {
+Result<SkeletonAsset> decode_fbx_character(const io::VirtualFileSystem&, std::string_view,
+                                           std::span<const byte>, bool&);
 namespace {
 // 本机派生缓存，只包含当前渲染路径使用的材质字段与贴图。布局或滤波算法变化时升级版本。
 constexpr u32 cache_version = 3;
@@ -533,7 +535,11 @@ Result<SkinnedLoadResult> load_skinned_cached_impl(
         return std::unexpected(source.error());
     }
 
-    const bool enabled = !cache_dir.empty() && std::endian::native == std::endian::little && is_glb_bytes(*source);
+    std::string suffix{virtual_path.substr(virtual_path.size() > 4 ? virtual_path.size() - 4 : 0)};
+    for (char& c : suffix) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const bool fbx = suffix == ".fbx";
+    const bool enabled = !cache_dir.empty() && std::endian::native == std::endian::little &&
+                         (fbx || is_glb_bytes(*source));
     const std::string cache_path = enabled
         ? std::format("{}/{:016x}.vxskin", cache_dir, fnv1a_64(virtual_path))
         : std::string{};
@@ -552,7 +558,9 @@ Result<SkinnedLoadResult> load_skinned_cached_impl(
         }
     }
 
-    auto loaded = load_gltf_skinned_asset(vfs, virtual_path);
+    bool external = false;
+    auto loaded = fbx ? decode_fbx_character(vfs, virtual_path, *source, external)
+                      : load_gltf_skinned_asset(vfs, virtual_path);
     if (!loaded) {
         return std::unexpected(loaded.error());
     }
@@ -564,12 +572,12 @@ Result<SkinnedLoadResult> load_skinned_cached_impl(
         .disk_hit = false,
     };
 
-    if (enabled && writable_vfs != nullptr) {
+    if (enabled && !external && writable_vfs != nullptr) {
         auto encoded = encode_skinned_asset(result.asset, source_hash);
         if (writable_vfs->write_bytes(cache_path, encoded)) {
             result.cache_bytes = encoded.size();
         } else {
-            log::warn("[glTF] 蒙皮缓存写入失败，仍可使用当前模型 {}", cache_path);
+            log::warn("[角色] 蒙皮缓存写入失败，仍可使用当前模型 {}", cache_path);
         }
     }
     result.load_ms = elapsed();

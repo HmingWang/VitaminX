@@ -97,7 +97,7 @@ void VitaminXEditorApp::instantiate_prefab_from_vfs(
     vx::log::info("[Editor] 已实例化预制体: {}", vfs_path);
 }
 
-void VitaminXEditorApp::spawn_gltf_from_vfs(
+void VitaminXEditorApp::spawn_model_from_vfs(
     std::string_view vfs_path,
     vx::ecs::Entity parent,
     vx::math::Vec3 pos) {
@@ -106,8 +106,8 @@ void VitaminXEditorApp::spawn_gltf_from_vfs(
         base_name = base_name.substr(slash + 1);
     }
 
-    // 若模型包含 skins 骨骼定义，则以完整骨骼蒙皮动画角色实体导入（默认播放 Stand/Idle）
-    if (vx::engine::has_gltf_skin(vfs(), vfs_path)) {
+    // 若源文件为 FBX 或包含 glTF 骨骼定义，则以完整骨骼蒙皮动画角色实体导入（默认播放 Stand/Idle）
+    if (to_lower_copy(vfs_path).ends_with(".fbx") || vx::engine::has_gltf_skin(vfs(), vfs_path)) {
         std::shared_ptr<vx::engine::SkeletonAsset> skel_asset;
         const std::string sk_key{vfs_path};
         if (auto it = skinned_asset_cache_.find(sk_key); it != skinned_asset_cache_.end()) {
@@ -115,7 +115,8 @@ void VitaminXEditorApp::spawn_gltf_from_vfs(
         } else {
             auto loaded_sk = vx::engine::load_gltf_skinned_asset_cached(vfs(), vfs_path, assets().model_cache_dir());
             if (!loaded_sk) {
-                vx::log::error("[Editor] 加载 glTF 骨骼动画失败 ({}): {}", vfs_path, loaded_sk.error().format());
+                import_status_ = std::format("加载角色失败 {}：{}", base_name, loaded_sk.error().format());
+                vx::log::error("[Editor] {}", import_status_);
                 return;
             }
             vx::log::info("[蒙皮模型] {} | {} {:.2f} 毫秒 | 磁盘缓存 {:.2f} MiB",
@@ -157,7 +158,9 @@ void VitaminXEditorApp::spawn_gltf_from_vfs(
         scene().update_transforms();
         selected_ = e;
         set_inspected_entity(selected_);
-        push_scene_undo("导入 glTF 骨骼动画角色", before);
+        push_scene_undo("导入骨骼动画角色", before);
+        import_status_ = std::format("已载入 {}，{} 个三角形，{} 个动作", base_name,
+                                     skel_asset->indices.size() / 3, skel_asset->clips.size());
         vx::log::info("[Editor] 已导入骨骼动画角色: {} | 骨骼={} | 动作={} | 子网格={} | 顶点={} | 默认动作={} | 自动朝向修正={:.0f}°",
                       base_name,
                       skel_asset->skeleton.joints.size(),
@@ -360,7 +363,8 @@ vx::engine::ProjectPackageConfig VitaminXEditorApp::build_editor_package_config(
     // 归档仅收录场景引用。GLB 已内嵌贴图，外链 glTF 要补齐缓冲区和图像。
     std::set<std::string> referenced;
     const auto add = [&](std::string_view uri) {
-        if (!uri.starts_with("/project/Content/") && !uri.starts_with("/workspace/editor/assets/")) return;
+        if (!uri.starts_with("/project/Content/") && !uri.starts_with("/project/SourceAssets/") &&
+            !uri.starts_with("/workspace/editor/assets/")) return;
         const auto file = uri.substr(0,uri.find('#'));
         if (file.contains("..") || file.ends_with(".meta") || file.ends_with(".import.json")) return;
         referenced.emplace(file);
@@ -371,6 +375,9 @@ vx::engine::ProjectPackageConfig VitaminXEditorApp::build_editor_package_config(
         if (const auto* o=json.as_object()) for (const auto& entry:*o) self(self,entry.second);
     };
     collect(collect,scene().to_json());
+    scene().world().view<vx::engine::AnimatorComponent>().each([&](const vx::engine::AnimatorComponent& anim) {
+        if (anim.asset) for (const auto& image : anim.asset->external_images) add(image);
+    });
     add(active_hdr);
     const auto roots = referenced;
     for (const auto& file:roots) {
@@ -392,7 +399,8 @@ vx::engine::ProjectPackageConfig VitaminXEditorApp::build_editor_package_config(
         }
     }
     for (const auto& file:referenced) {
-        const auto target = file.starts_with("/project/") ? "assets/project/"+file.substr(17)
+        const auto target = file.starts_with("/project/SourceAssets/") ? "assets/source/"+file.substr(22)
+                          : file.starts_with("/project/Content/") ? "assets/project/"+file.substr(17)
                                                          : "assets"+file.substr(kEditorAssetsDir.size());
         cfg.file_mappings.push_back({file,target});
     }
@@ -404,7 +412,8 @@ vx::engine::ProjectPackageConfig VitaminXEditorApp::build_editor_package_config(
 
 std::string VitaminXEditorApp::build_rewritten_scene_json() {
     vx::io::JsonValue scene_json = scene().to_json();
-    const std::array<vx::engine::PathRewriteRule, 3> rules = {{
+    const std::array<vx::engine::PathRewriteRule, 4> rules = {{
+        {"/project/SourceAssets/", "/assets/source/"},
         {"/project/Content/", "/assets/project/"},
         {std::string{kEditorAssetsDir} + "/", "/assets/"},
         {std::string{kEditorRootDir} + "/", "/scripts/"},

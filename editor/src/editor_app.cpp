@@ -183,6 +183,16 @@ vx::Status VitaminXEditorApp::on_init() {
                 save_selected_as_prefab(hero);
             }
         }
+    } else if (options_.anim_workspace) {
+        if (!options_.project.empty() && vfs().exists(scene_path())) {
+            load_scene(scene_path());
+        } else {
+            create_scene(SceneTemplate::ThirdPerson);
+        }
+        workspace_ = 4;
+        show_viewport_ = show_hierarchy_ = show_inspector_ = show_assets_ = true;
+        show_environment_ = show_profiler_ = show_console_ = false;
+        on_enter_anim_workspace();
     } else if (!options_.project.empty() && vfs().exists(scene_path())) {
         load_scene(scene_path());
         const auto hero = find_first_character_entity();
@@ -272,6 +282,9 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
                 }
             }
         }
+        if (workspace_ == 4) {
+            update_anim_workspace(fdt);
+        }
         vx::engine::sync_bone_sockets(scene());
         scene().world().view<vx::engine::TransformComponent, vx::engine::ParticleEmitterComponent>().each(
             [fdt](const vx::engine::TransformComponent& tf, vx::engine::ParticleEmitterComponent& em) {
@@ -332,7 +345,8 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
 
         if (rmb_navigating_) {
             const auto md = input.mouse_delta();
-            editor_cam_.rotate(md.x, md.y);
+            auto& active_cam = (workspace_ == 4) ? anim_cam_ : editor_cam_;
+            active_cam.rotate(md.x, md.y);
             if (!typing_text) {
                 vx::f32 fwd = 0.0f, rgt = 0.0f, up = 0.0f;
                 if (input.is_key_down(vx::platform::KeyCode::W) || input.is_key_down(vx::platform::KeyCode::Up)) fwd += 1.0f;
@@ -343,39 +357,47 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
                 if (input.is_key_down(vx::platform::KeyCode::Q)) up -= 1.0f;
                 const bool boost = input.is_key_down(vx::platform::KeyCode::LeftShift) ||
                                    input.is_key_down(vx::platform::KeyCode::RightShift);
-                editor_cam_.move_local(fwd, rgt, up, fdt, boost);
+                active_cam.move_local(fwd, rgt, up, fdt, boost);
             }
         } else if (!typing_text && !ctrl_down) {
-            if (input.is_key_pressed(vx::platform::KeyCode::W)) gizmo_.set_mode(vx::engine::GizmoMode::Translate);
-            if (input.is_key_pressed(vx::platform::KeyCode::E)) gizmo_.set_mode(vx::engine::GizmoMode::Rotate);
-            if (input.is_key_pressed(vx::platform::KeyCode::R)) gizmo_.set_mode(vx::engine::GizmoMode::Scale);
-            if (input.is_key_pressed(vx::platform::KeyCode::F) && is_selected_valid()) {
-                const auto& tf = scene().world().get<vx::engine::TransformComponent>(selected_);
-                editor_cam_.focus_on(tf.world_matrix.cols[3].xyz(), 5.2f);
-            }
-            if (input.is_key_pressed(vx::platform::KeyCode::Delete) && is_selected_valid()) {
-                delete_entity_with_undo(selected_);
-            }
-            vx::f32 af = 0.0f, ar = 0.0f;
-            if (input.is_key_down(vx::platform::KeyCode::Up)) af += 1.0f;
-            if (input.is_key_down(vx::platform::KeyCode::Down)) af -= 1.0f;
-            if (input.is_key_down(vx::platform::KeyCode::Right)) ar += 1.0f;
-            if (input.is_key_down(vx::platform::KeyCode::Left)) ar -= 1.0f;
-            if (af != 0.0f || ar != 0.0f) {
-                const bool boost = input.is_key_down(vx::platform::KeyCode::LeftShift) ||
-                                   input.is_key_down(vx::platform::KeyCode::RightShift);
-                editor_cam_.move_local(af, ar, 0.0f, fdt, boost);
+            if (workspace_ == 4) {
+                if (input.is_key_pressed(vx::platform::KeyCode::F)) {
+                    focus_anim_camera(resolve_anim_target_entity(), anim_cam_.yaw_deg, anim_cam_.pitch_deg);
+                }
+            } else {
+                if (input.is_key_pressed(vx::platform::KeyCode::W)) gizmo_.set_mode(vx::engine::GizmoMode::Translate);
+                if (input.is_key_pressed(vx::platform::KeyCode::E)) gizmo_.set_mode(vx::engine::GizmoMode::Rotate);
+                if (input.is_key_pressed(vx::platform::KeyCode::R)) gizmo_.set_mode(vx::engine::GizmoMode::Scale);
+                if (input.is_key_pressed(vx::platform::KeyCode::F) && is_selected_valid()) {
+                    const auto& tf = scene().world().get<vx::engine::TransformComponent>(selected_);
+                    editor_cam_.focus_on(tf.world_matrix.cols[3].xyz(), 5.2f);
+                }
+                if (input.is_key_pressed(vx::platform::KeyCode::Delete) && is_selected_valid()) {
+                    delete_entity_with_undo(selected_);
+                }
+                vx::f32 af = 0.0f, ar = 0.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Up)) af += 1.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Down)) af -= 1.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Right)) ar += 1.0f;
+                if (input.is_key_down(vx::platform::KeyCode::Left)) ar -= 1.0f;
+                if (af != 0.0f || ar != 0.0f) {
+                    const bool boost = input.is_key_down(vx::platform::KeyCode::LeftShift) ||
+                                       input.is_key_down(vx::platform::KeyCode::RightShift);
+                    editor_cam_.move_local(af, ar, 0.0f, fdt, boost);
+                }
             }
         }
 
         if (mmb_panning_) {
             const auto md = input.mouse_delta();
-            editor_cam_.pan(md.x, md.y);
+            if (workspace_ == 4) anim_cam_.pan(md.x, md.y);
+            else editor_cam_.pan(md.x, md.y);
         }
         if (viewport_hovered_) {
             const auto scroll = input.scroll_delta();
             if (std::abs(scroll.y) > 0.001f) {
-                editor_cam_.zoom(scroll.y);
+                if (workspace_ == 4) anim_cam_.zoom(scroll.y);
+                else editor_cam_.zoom(scroll.y);
             }
         }
     } else {
@@ -389,7 +411,9 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
 
     // 视口调试线框
     auto& dbg = renderer().debug_draw();
-    if (show_skeleton_ && editor_state_ == EditorState::Edit) {
+    if (workspace_ == 4 && editor_state_ == EditorState::Edit) {
+        draw_anim_skeleton_debug(dbg);
+    } else if (show_skeleton_ && editor_state_ == EditorState::Edit) {
         const auto hero = find_first_character_entity();
         const auto* anim = hero.is_valid() ? scene().world().try_get<vx::engine::AnimatorComponent>(hero) : nullptr;
         if (anim && anim->asset) {
@@ -406,11 +430,12 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
         }
     }
     scene().world().view<vx::engine::TransformComponent, vx::engine::AnimatorComponent>().each(
-        [&](vx::ecs::Entity, const vx::engine::TransformComponent& tf, const vx::engine::AnimatorComponent& anim) {
+        [&](vx::ecs::Entity e, const vx::engine::TransformComponent& tf, const vx::engine::AnimatorComponent& anim) {
+            const bool force_anim_phys = (workspace_ == 4 && editor_state_ == EditorState::Edit && anim_show_springs_ && e == resolve_anim_target_entity());
             vx::engine::draw_animator_spring_debug(
-                anim, tf.world_matrix, dbg, show_spring_physics_, show_spring_physics_);
+                anim, tf.world_matrix, dbg, show_spring_physics_ || force_anim_phys, show_spring_physics_ || force_anim_phys);
         });
-    if (show_grid_ && workspace_!=3 && editor_state_ == EditorState::Edit) {
+    if (show_grid_ && workspace_ != 3 && workspace_ != 4 && editor_state_ == EditorState::Edit) {
         dbg.grid(16.0f, 16, {0.26f, 0.30f, 0.36f, 0.55f});
         dbg.axes(vx::math::Transform::identity(), 1.2f);
     }
@@ -431,7 +456,7 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
             dbg.aabb(vx::math::Aabb::from_center_extents(pos, {0.20f, 0.20f, 0.20f}), col);
         });
     // 试玩时隐藏角色胶囊，避免遮住蒙皮。
-    if (editor_state_ == EditorState::Edit && workspace_!=3) scene().world().view<vx::engine::TransformComponent, vx::engine::CharacterControllerComponent>().each(
+    if (editor_state_ == EditorState::Edit && workspace_ != 3 && workspace_ != 4) scene().world().view<vx::engine::TransformComponent, vx::engine::CharacterControllerComponent>().each(
         [&](vx::ecs::Entity, const vx::engine::TransformComponent& tf, const vx::engine::CharacterControllerComponent& cc) {
             const vx::math::Vec3 center =
                 tf.world_matrix.cols[3].xyz() + vx::math::Vec3{0.0f, cc.capsule_center_offset_y(), 0.0f};
@@ -458,7 +483,7 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
                 if (!target_tf) return;
                 const vx::math::Vec3 pivot = target_tf->world_matrix.cols[3].xyz() + arm.target_offset;
                 const vx::math::Vec3 cam_pos = cam_tf.world_matrix.cols[3].xyz();
-                if (workspace_==3) return;
+                if (workspace_ == 3 || workspace_ == 4) return;
                 dbg.line(pivot, cam_pos, {0.22f, 0.88f, 1.0f, 0.92f});
                 dbg.aabb(vx::math::Aabb::from_center_extents(pivot, {0.10f, 0.10f, 0.10f}),
                          {0.22f, 0.88f, 1.0f, 0.92f});
@@ -488,7 +513,7 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
             vx::engine::draw_combat_debug_gizmos(dbg, scene().world(), player_e);
         }
     }
-    if (workspace_ != 3 && is_selected_valid() && editor_state_ == EditorState::Edit) {
+    if (workspace_ != 3 && workspace_ != 4 && is_selected_valid() && editor_state_ == EditorState::Edit) {
         const auto& tf = scene().world().get<vx::engine::TransformComponent>(selected_);
         vx::math::Aabb local_b = vx::math::Aabb::from_center_extents(vx::math::Vec3::zero(), {0.5f, 0.5f, 0.5f});
         if (const auto* bc = scene().world().try_get<vx::engine::BoundsComponent>(selected_);
@@ -535,14 +560,19 @@ void VitaminXEditorApp::on_pre_render() {
         const vx::f32 aspect = vp_sz.y > 0
                                    ? static_cast<vx::f32>(vp_sz.x) / static_cast<vx::f32>(vp_sz.y)
                                    : 16.0f / 9.0f;
+        if (workspace_ == 4 && !anim_cam_initialized_) {
+            focus_anim_camera(resolve_anim_target_entity());
+            anim_cam_initialized_ = true;
+        }
+        const auto& active_cam = (workspace_ == 4) ? anim_cam_ : editor_cam_;
         renderer().set_camera_override({
             .active = true,
-            .view = editor_cam_.view_matrix(),
-            .proj_cull = editor_cam_.projection_matrix(aspect, false),
-            .proj_draw = editor_cam_.projection_matrix(aspect, true),
-            .position = editor_cam_.position,
-            .fov_y_deg = editor_cam_.fov_y_deg,
-            .near_plane = editor_cam_.near_plane,
+            .view = active_cam.view_matrix(),
+            .proj_cull = active_cam.projection_matrix(aspect, false),
+            .proj_draw = active_cam.projection_matrix(aspect, true),
+            .position = active_cam.position,
+            .fov_y_deg = active_cam.fov_y_deg,
+            .near_plane = active_cam.near_plane,
         });
     } else {
         renderer().clear_camera_override();
@@ -687,6 +717,13 @@ void VitaminXEditorApp::enter_play_mode() {
             preview_voice_ = vx::audio::VoiceHandle::invalid();
         }
         (void)play_snapshot_.capture(scene(), selected_, &renderer().post_process());
+        // 编辑时可以任意预览剪辑，试玩时恢复控制器的待机和移动状态。
+        scene().world().view<vx::engine::AnimatorComponent>().each(
+            [this](vx::ecs::Entity e, vx::engine::AnimatorComponent& anim) {
+                if (anim.motion_libraries.empty()) return;
+                const auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(e);
+                if (cc && cc->drive_animator) vx::engine::apply_character_locomotion(anim, *cc);
+            });
         script_events().clear();
         physics().clear();
         scene().world().view<vx::engine::RigidBodyComponent>().each(

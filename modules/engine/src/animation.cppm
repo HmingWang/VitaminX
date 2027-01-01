@@ -12,8 +12,9 @@
 //   LookAtIkConfig, FootIkConfig, FacialExpressionState, SpringPhysicsConfig
 //   SkinnedLoadResult, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation()
+//   sort_animation_events(), sync_animator_clip_events(), sample_channel_local_transform()
 //   update_facial_morphs(), advance_animator(), draw_animator_spring_debug()
-//   has_gltf_skin(), load_gltf_skinned_asset(), load_gltf_animation_library()
+//   has_gltf_skin(), load_gltf_skinned_asset(), load_gltf_animation_library(), load_fbx_animation_library(), load_fbx_skinned_asset()
 //   load_gltf_skinned_asset_cached(), load_gltf_skinned_asset_cached_readonly()
 //   make_demo_skinned_beacon()
 //   create_gpu_skinned_mesh(), destroy_gpu_skinned_mesh()
@@ -164,6 +165,7 @@ struct SkeletonAsset {
     std::vector<AnimationClip> clips{};
     std::vector<SkinnedSubMesh> submeshes{};
     std::vector<ImageData> images{};
+    std::vector<std::string> external_images{}; // 供项目打包收集 FBX 的外链贴图
     std::vector<MorphTargetChannel> morph_targets{};
     usize default_clip_index{0};
 };
@@ -299,8 +301,19 @@ struct SpringPhysicsConfig {
     bool debug_draw_colliders{false};// 绘制人体防穿模胶囊碰撞器
 };
 
+// 外部动作库的虚拟路径与重定向设置。
+struct MotionLibraryRef {
+    std::string path{};
+    bool in_place{true};
+};
+
 // 骨骼动画播放器 ECS 组件（支持交叉淡入淡出、状态机、事件与骨骼挂点姿态）
 struct AnimatorComponent {
+    std::vector<MotionLibraryRef> motion_libraries{};
+    // 人形骨骼映射手动校正表（规范槽位键如 "Hips" -> 目标骨架骨骼名；空串表示自动识别）
+    std::unordered_map<std::string, std::string> humanoid_bone_overrides{};
+    // 剪辑动画事件覆写表（剪辑名 -> 编辑后的事件列表，确保随场景与 PIE 快照持久化）
+    std::unordered_map<std::string, std::vector<AnimationEvent>> clip_event_overrides{};
     std::shared_ptr<SkeletonAsset> asset{};
     std::string asset_path{};           // 可选资产标识（如 "procedural:demo_beacon" 或 glTF VFS 路径）
     GpuSkinnedMesh gpu_mesh{};
@@ -400,6 +413,18 @@ void evaluate_blended_animation(
 // 推进单个 AnimatorComponent 的动态面部 Morph Targets 与自动眨眼
 void update_facial_morphs(AnimatorComponent& anim, f32 dt);
 
+// 按时间升序排列动画事件列表（保持同时间相对顺序）
+void sort_animation_events(std::vector<AnimationEvent>& events);
+
+// 将 clip_event_overrides 同步到 asset->clips（必要时对共享 SkeletonAsset 执行写时拷贝）
+void sync_animator_clip_events(AnimatorComponent& anim);
+
+// 采样单条骨骼通道在指定时间的局部 TRS（未包含的通道退回骨骼静息值）
+math::Transform sample_channel_local_transform(
+    const Joint& joint,
+    const AnimationChannel& channel,
+    f32 time_sec) noexcept;
+
 // 推进单个 AnimatorComponent（处理状态机转移、混合计时、事件触发与骨骼求解）
 void advance_animator(AnimatorComponent& anim, f32 dt);
 
@@ -438,7 +463,7 @@ void draw_animator_spring_debug(
     bool force_springs = false,
     bool force_colliders = false);
 
-// 带二进制磁盘缓存（.vxskin）的 glTF 蒙皮资产加载器（命中则跳过解析，未命中自动写入）
+// 带二进制磁盘缓存（.vxskin）的 glTF / FBX 蒙皮资产加载器（命中则跳过解析，未命中自动写入）
 Result<SkinnedLoadResult> load_gltf_skinned_asset_cached(
     io::VirtualFileSystem& vfs,
     std::string_view virtual_path,
@@ -449,6 +474,13 @@ Result<SkinnedLoadResult> load_gltf_skinned_asset_cached_readonly(
     const io::VirtualFileSystem& vfs,
     std::string_view virtual_path,
     std::string_view cache_dir);
+
+// 从 FBX 加载角色网格、材质、骨骼、形态键及内置动作。
+Result<SkeletonAsset> load_fbx_skinned_asset(const io::VirtualFileSystem& vfs, std::string_view path);
+
+// 原生读取 FBX 动作库，忽略网格、材质和贴图。
+Result<SkeletonAsset> load_fbx_animation_library(
+    const io::VirtualFileSystem& vfs, std::string_view virtual_path);
 
 // 轻量 glTF/GLB 动画库加载器（仅解析骨架与动画片段，跳过网格与贴图）
 Result<SkeletonAsset> load_gltf_animation_library(

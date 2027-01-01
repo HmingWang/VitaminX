@@ -60,6 +60,8 @@ int main(int argc, char** argv) {
             opts.start_playing = true;
         } else if (arg == "--battle") {
             opts.battle_workspace = true;
+        } else if (arg == "--anim") {
+            opts.anim_workspace = true;
         } else if (arg == "--no-hdr") {
             opts.disable_hdr = true;
         } else if (arg.starts_with("--capture-ui=")) {
@@ -82,7 +84,7 @@ int main(int argc, char** argv) {
 
     if (verify_jump) {
         if (!opts.project.empty() || !opts.source.empty() || !opts.character.empty() ||
-            opts.battle_workspace || opts.start_playing || opts.package_scene || !opts.capture_ui.empty() ||
+            opts.battle_workspace || opts.anim_workspace || opts.start_playing || opts.package_scene || !opts.capture_ui.empty() ||
             (!jump_output.empty() && cfg.backend == vx::engine::RendererBackend::Null)) {
             std::println(std::cerr, "跳跃验证使用独立场景，连续截图需要 Vulkan 后端");
             return 2;

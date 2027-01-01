@@ -363,6 +363,37 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
         if (const auto* anim = world.try_get<AnimatorComponent>(e)) {
             io::JsonValue an_obj = io::JsonValue::object();
             an_obj.set("asset_path", anim->asset_path);
+            auto motions = io::JsonValue::array();
+            for (const auto& ref : anim->motion_libraries) {
+                auto entry = io::JsonValue::object();
+                entry.set("path", ref.path);
+                entry.set("in_place", ref.in_place);
+                motions.push(std::move(entry));
+            }
+            an_obj.set("motions", std::move(motions));
+            if (!anim->humanoid_bone_overrides.empty()) {
+                auto bone_ov = io::JsonValue::object();
+                for (const auto& [slot_key, joint_name] : anim->humanoid_bone_overrides) {
+                    if (!joint_name.empty()) {
+                        bone_ov.set(slot_key, joint_name);
+                    }
+                }
+                an_obj.set("bone_overrides", std::move(bone_ov));
+            }
+            if (!anim->clip_event_overrides.empty()) {
+                auto clip_ev = io::JsonValue::object();
+                for (const auto& [clip_name, events] : anim->clip_event_overrides) {
+                    auto arr = io::JsonValue::array();
+                    for (const auto& ev : events) {
+                        auto ev_obj = io::JsonValue::object();
+                        ev_obj.set("time", static_cast<f64>(ev.time_sec));
+                        ev_obj.set("name", ev.name);
+                        arr.push(std::move(ev_obj));
+                    }
+                    clip_ev.set(clip_name, std::move(arr));
+                }
+                an_obj.set("clip_events", std::move(clip_ev));
+            }
             an_obj.set("clip_index", static_cast<i64>(anim->clip_index));
             an_obj.set("speed", static_cast<f64>(anim->speed));
             an_obj.set("playing", anim->playing);
@@ -986,7 +1017,48 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     anim.asset = std::make_shared<SkeletonAsset>(std::move(loaded->asset));
                 }
             }
+            if (const auto* bone_ov = an_val->find("bone_overrides"); bone_ov && bone_ov->as_object()) {
+                for (const auto& [slot_key, jv] : *bone_ov->as_object()) {
+                    if (auto name = jv.as_string(); name && !name->empty()) {
+                        anim.humanoid_bone_overrides[slot_key] = std::string{*name};
+                    }
+                }
+            }
+            if (anim.asset && vfs) {
+                if (const auto* motions = an_val->find("motions"); motions && motions->as_array()) {
+                    for (const auto& entry : *motions->as_array()) {
+                        const auto* path = entry.find("path");
+                        if (!path || !path->as_string()) continue;
+                        const auto* mode = entry.find("in_place");
+                        MotionLibraryRef ref{std::string{*path->as_string()}, !mode || mode->as_bool().value_or(true)};
+                        if (auto result = attach_motion_library(*vfs, anim, ref); !result) {
+                            log::warn("无法恢复外部动作 {}：{}", ref.path, result.error().format());
+                            anim.motion_libraries.push_back(std::move(ref));
+                        }
+                    }
+                }
+            }
+            if (const auto* clip_ev = an_val->find("clip_events"); clip_ev && clip_ev->as_object()) {
+                for (const auto& [clip_name, arr_val] : *clip_ev->as_object()) {
+                    const auto* arr = arr_val.as_array();
+                    if (!arr) continue;
+                    std::vector<AnimationEvent> events;
+                    events.reserve(arr->size());
+                    for (const auto& ev_val : *arr) {
+                        const auto* t = ev_val.find("time");
+                        const auto* n = ev_val.find("name");
+                        if (!t || !n || !n->as_string()) continue;
+                        events.push_back(AnimationEvent{
+                            .time_sec = static_cast<f32>(t->as_f64().value_or(0.0)),
+                            .name = std::string{*n->as_string()},
+                        });
+                    }
+                    sort_animation_events(events);
+                    anim.clip_event_overrides[clip_name] = std::move(events);
+                }
+            }
             if (anim.asset) {
+                sync_animator_clip_events(anim);
                 advance_animator(anim, 0.0f);
                 if (anim.asset->bounds.is_valid() && !world.has<BoundsComponent>(e)) {
                     world.emplace<BoundsComponent>(e, BoundsComponent{.local_bounds = anim.asset->bounds});

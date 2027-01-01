@@ -966,6 +966,7 @@ void UiContext::setup_default_editor_docking(
             if (previous && previous->DockId && ImGui::DockBuilderGetNode(previous->DockId))
                 ImGui::DockBuilderDockWindow(title.c_str(), previous->DockId);
         };
+        migrate_panel(left_win);
         migrate_panel(right_win);
         migrate_panel(bottom_a);
         return;

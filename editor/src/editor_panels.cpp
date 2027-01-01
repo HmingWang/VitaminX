@@ -182,14 +182,18 @@ void VitaminXEditorApp::draw_main_menu_bar(vx::ui::UiContext& ui_ctx) {
             show_profiler_ = index == 2;
             show_assets_ = index != 2;
             show_console_ = index == 0;
+            if (index == 4) {
+                on_enter_anim_workspace();
+            }
         }
         ui_ctx.same_line(0, 3);
     };
-    if (ui_ctx.content_region_avail().x > 340.0f) {
+    if (ui_ctx.content_region_avail().x > 380.0f) {
         workspace("布局", 0);
         workspace("环境", 1);
         workspace("性能", 2);
         workspace("战斗 UI", 3);
+        workspace("动画", 4);
     }
     const float offset = std::max(4.0f, ui_ctx.content_region_avail().x - 297.0f);
     ui_ctx.same_line(0, offset);
@@ -377,8 +381,8 @@ void VitaminXEditorApp::draw_hierarchy_node(vx::ui::UiContext& ui_ctx, vx::ecs::
             } else {
                 std::string ext;
                 const auto ev = file_extension_lower(*asset_path, ext);
-                if (ev == ".gltf" || ev == ".glb") {
-                    spawn_gltf_from_vfs(*asset_path, e);
+                if (ev == ".gltf" || ev == ".glb" || ev == ".fbx") {
+                    spawn_model_from_vfs(*asset_path, e);
                 } else {
                     apply_asset_to_entity(*asset_path, e);
                 }
@@ -395,6 +399,10 @@ void VitaminXEditorApp::draw_hierarchy_node(vx::ui::UiContext& ui_ctx, vx::ecs::
 }
 
 void VitaminXEditorApp::draw_hierarchy_panel(vx::ui::UiContext& ui_ctx) {
+    if (workspace_ == 4) {
+        draw_anim_library_panel(ui_ctx);
+        return;
+    }
     if (!ui_ctx.begin_window(kWinHierarchy, {10.0f, 30.0f}, {260.0f, 480.0f}, &show_hierarchy_)) return;
 
     const float panel_width = ui_ctx.content_region_avail().x;
@@ -488,8 +496,8 @@ void VitaminXEditorApp::draw_hierarchy_panel(vx::ui::UiContext& ui_ctx) {
             } else {
                 std::string ext;
                 const auto ev = file_extension_lower(*asset_path, ext);
-                if (ev == ".gltf" || ev == ".glb") {
-                    spawn_gltf_from_vfs(*asset_path);
+                if (ev == ".gltf" || ev == ".glb" || ev == ".fbx") {
+                    spawn_model_from_vfs(*asset_path);
                 }
             }
         }
@@ -517,8 +525,11 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
         return;
     }
     if (editor_state_ == EditorState::Edit) {
-        if (workspace_ != 3) draw_viewport_tools(ui_ctx);
-        else {
+        if (workspace_ == 4) {
+            draw_anim_viewport_bar(ui_ctx);
+        } else if (workspace_ != 3) {
+            draw_viewport_tools(ui_ctx);
+        } else {
             ui_ctx.label("  界面设计    拖动控件定位  /  点击技能格编辑  /  Ctrl+S 保存");
             ui_ctx.same_line(0,18);
             if (!catalog_.empty()) {
@@ -568,16 +579,14 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
                 std::clamp((mp.x - origin.x) / vw, 0.0f, 1.0f),
                 std::clamp((mp.y - origin.y) / vh, 0.0f, 1.0f),
             };
-            if (to_lower_copy(*asset_path).ends_with(".fbx")) {
-                import_queue_.push_back(*asset_path);
-            } else if (is_prefab_file(*asset_path)) {
+            if (is_prefab_file(*asset_path)) {
                 const auto drop_pos = compute_viewport_drop_position(uv, aspect);
                 instantiate_prefab_from_vfs(*asset_path, vx::ecs::Entity::invalid(), drop_pos);
             } else {
                 std::string ext;
                 const auto ev = file_extension_lower(*asset_path, ext);
-                if (ev == ".gltf" || ev == ".glb") {
-                    spawn_gltf_from_vfs(*asset_path, vx::ecs::Entity::invalid(), compute_viewport_drop_position(uv, aspect));
+                if (ev == ".gltf" || ev == ".glb" || ev == ".fbx") {
+                    spawn_model_from_vfs(*asset_path, vx::ecs::Entity::invalid(), compute_viewport_drop_position(uv, aspect));
                 } else if (ev == ".hdr") {
                     if (auto st = renderer().load_environment_hdr(device(), vfs(), *asset_path); !st) {
                         vx::log::error("[Editor] 加载 HDR 环境图失败: {}", st.error().format());
@@ -596,7 +605,9 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
         ui_ctx.end_drag_drop_target();
     }
 
-    if (editor_state_ == EditorState::Edit && workspace_ == 3) {
+    if (editor_state_ == EditorState::Edit && workspace_ == 4) {
+        draw_anim_viewport_hud(ui_ctx, origin, {vw, vh});
+    } else if (editor_state_ == EditorState::Edit && workspace_ == 3) {
         const auto hero = find_first_character_entity();
         auto* unit = hero.is_valid() ? scene().world().try_get<vx::engine::CombatantComponent>(hero) : nullptr;
         if (unit) {
@@ -769,8 +780,72 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
     ui_ctx.end_window();
 }
 
+void VitaminXEditorApp::draw_motion_panel(vx::ui::UiContext& ui, vx::engine::AnimatorComponent& anim) {
+    if (!anim.asset || !ui.collapsing_header("外部动画管理", true)) return;
+    ui.label("从资产浏览器拖入 GLB、glTF 或 FBX");
+    ui.text_input("动作路径", motion_path_);
+    if (ui.begin_drag_drop_target()) {
+        if (auto path = ui.accept_drag_drop_payload_string(vx::engine::kAssetDragDropPayload)) {
+            motion_path_ = *path;
+            motion_status_.clear();
+        }
+        ui.end_drag_drop_target();
+    }
+    ui.checkbox("原地播放（移除水平净位移）", motion_in_place_);
+    if (ui.button("导入并预览")) {
+        auto before = scene().to_json();
+        auto result = vx::engine::attach_motion_library(vfs(), anim, {motion_path_, motion_in_place_});
+        if (!result) {
+            motion_status_ = result.error().format();
+            vx::log::error("动作导入失败 {}", motion_status_);
+        } else {
+            anim.clip_index = *result;
+            anim.time_sec = 0;
+            anim.blending = false;
+            anim.playing = true;
+            anim.looping = true;
+            vx::engine::advance_animator(anim, 0.0f);
+            motion_status_ = "导入成功，可在下方调整播放进度";
+            push_scene_undo("导入外部动画", std::move(before));
+        }
+    }
+    if (!motion_status_.empty()) ui.label(motion_status_);
+    for (const auto& ref : anim.motion_libraries) {
+        if (ui.button(std::format("{}  {}", ref.in_place ? "原地" : "位移", ref.path))) {
+            motion_path_ = ref.path;
+            motion_in_place_ = ref.in_place;
+            motion_status_.clear();
+        }
+    }
+    if (anim.clip_index >= anim.asset->clips.size()) return;
+    const auto& name = anim.asset->clips[anim.clip_index].name;
+    ui.label(std::format("当前预览：{}", name));
+    auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(selected_);
+    if (!cc) {
+        ui.label("添加角色控制器后可绑定步行");
+        return;
+    }
+    if (ui.button("将当前动作绑定为步行")) {
+        auto before = scene().to_json();
+        cc->walk_clip_name = name;
+        cc->drive_animator = true;
+        vx::engine::apply_character_locomotion(anim, *cc);
+        motion_status_ = "步行已绑定，已返回待机";
+        push_scene_undo("绑定步行动作", std::move(before));
+    }
+    if (!cc->walk_clip_name.empty()) ui.label(std::format("步行：{}", cc->walk_clip_name));
+}
+
 void VitaminXEditorApp::draw_inspector_panel(vx::ui::UiContext& ui_ctx) {
+    if (workspace_ == 4) {
+        draw_anim_inspector_panel(ui_ctx);
+        return;
+    }
     if (!ui_ctx.begin_window(workspace_ == 3 ? "战斗属性###Inspector" : kWinInspector, {960.0f, 30.0f}, {310.0f, 480.0f}, &show_inspector_)) return;
+    if (editor_state_ == EditorState::Edit && is_selected_valid()) {
+        if (auto* anim = scene().world().try_get<vx::engine::AnimatorComponent>(selected_))
+            draw_motion_panel(ui_ctx, *anim);
+    }
     if (workspace_ == 3) draw_battle_inspector(ui_ctx);
     else vx::engine::ReflectInspector::draw_entity_inspector(ui_ctx, scene(), selected_, &assets(), &audio(), &vfs());
     ui_ctx.end_window();
@@ -923,6 +998,10 @@ void VitaminXEditorApp::draw_console_panel(vx::ui::UiContext& ui_ctx) {
 }
 
 void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
+    if (workspace_ == 4) {
+        draw_anim_timeline_panel(ui_ctx);
+        return;
+    }
     if (!ui_ctx.begin_window(workspace_ == 3 ? "动作时间线###Assets" : kWinAssets, {10.0f, 520.0f}, {1260.0f, 180.0f}, &show_assets_)) return;
     if (workspace_ == 3) {
         draw_action_tracks(ui_ctx);
@@ -951,7 +1030,7 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
             refresh_asset_entries();
         }
         ui_ctx.same_line();
-        if (ui_ctx.button("批量导入 FBX")) {
+        if (ui_ctx.button("Blender 批量导入 FBX")) {
             for (const auto& name : asset_entries_) if (to_lower_copy(name).ends_with(".fbx"))
                 import_queue_.push_back(asset_dir_ + "/" + name);
         }
@@ -1029,7 +1108,7 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
     if (asset_filter_ == AssetFilter::Model) {
         constexpr const char* units[] = {"自动", "米（原尺寸）", "厘米", "毫米"};
         ui_ctx.set_next_item_width(150.0f);
-        if (ui_ctx.begin_combo("glTF 导入单位", units[static_cast<vx::usize>(model_unit_)])) {
+        if (ui_ctx.begin_combo("模型导入单位", units[static_cast<vx::usize>(model_unit_)])) {
             for (vx::usize i = 0; i < std::size(units); ++i) {
                 const auto unit = static_cast<vx::engine::ModelImportUnit>(i);
                 if (ui_ctx.selectable(units[i], unit == model_unit_)) model_unit_ = unit;
@@ -1116,13 +1195,11 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
                 } else {
                     std::string ext;
                     const auto ev = file_extension_lower(name, ext);
-                    if (ev == ".fbx") {
-                        import_queue_.push_back(full);
-                    } else if (ev == ".json") {
+                    if (ev == ".json") {
                         stop_play_mode();
                         load_scene(full);
-                    } else if (ev == ".gltf" || ev == ".glb") {
-                        spawn_gltf_from_vfs(full);
+                    } else if (ev == ".gltf" || ev == ".glb" || ev == ".fbx") {
+                        spawn_model_from_vfs(full);
                     } else if (ev == ".hdr") {
                         if (auto hdr_st = renderer().load_environment_hdr(device(), vfs(), full); !hdr_st) {
                             vx::log::error("[Editor] 加载 HDR 环境图失败: {}", hdr_st.error().format());

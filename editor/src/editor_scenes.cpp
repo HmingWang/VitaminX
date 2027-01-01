@@ -257,12 +257,12 @@ void VitaminXEditorApp::build_third_person_scene() {
     // 2. 第三人称主角（优先 editor/assets/bloodelffemale_hd.glb，否则回退 procedural:demo_combat_humanoid）
     std::shared_ptr<vx::engine::SkeletonAsset> hero_asset;
     std::string hero_key = "procedural:demo_humanoid";
-    const std::string kGlbPath = active_character_.empty()
+    const std::string hero_path = active_character_.empty()
         ? "/workspace/editor/assets/bloodelffemale_hd.glb" : active_character_;
-    if (vfs().exists(kGlbPath) && vx::engine::has_gltf_skin(vfs(), kGlbPath)) {
-        if (auto loaded = vx::engine::load_gltf_skinned_asset_cached(vfs(), kGlbPath, assets().model_cache_dir())) {
+    if (vfs().exists(hero_path) && (to_lower_copy(hero_path).ends_with(".fbx") || vx::engine::has_gltf_skin(vfs(), hero_path))) {
+        if (auto loaded = vx::engine::load_gltf_skinned_asset_cached(vfs(), hero_path, assets().model_cache_dir())) {
             hero_asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(loaded->asset));
-            hero_key = std::string{kGlbPath};
+            hero_key = std::string{hero_path};
             vx::log::info("训练场角色 {} | {} {:.2f} 毫秒 | 缓存 {:.2f} MiB | 骨骼 {}，动作 {}，网格 {}，贴图 {}",
                 hero_key,
                 loaded->disk_hit ? "磁盘命中" : "源文件导入",

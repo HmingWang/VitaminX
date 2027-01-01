@@ -13,6 +13,8 @@
 //   apply_wow_character_preset(), apply_action_character_preset(), apply_wow_camera_preset()
 //   make_demo_skinned_humanoid(), make_demo_combat_humanoid()
 //   RetargetOptions, retarget_humanoid_clips(), retarget_gltf_clips_into()
+//   HumanoidBoneSlotInfo, ResolvedHumanoidBone
+//   humanoid_bone_slots(), inspect_humanoid_mapping(), reapply_motion_libraries()
 //   apply_character_ik()
 //   resolve_locomotion_clips(), resolve_socket_bone_name()
 //   WeaponSocketPose, resolve_left_socket_bone_name(), resolve_weapon_socket_pose()
@@ -339,9 +341,39 @@ SkeletonAsset make_demo_skinned_humanoid();
 // 外部动作重定向选项
 struct RetargetOptions {
     bool overwrite_existing{false};
+    bool in_place{false};
     bool scale_root_translation{true};
     std::string name_prefix{};
+    const std::unordered_map<std::string, std::string>* target_bone_overrides{nullptr};
 };
+
+struct HumanoidBoneSlotInfo {
+    std::string_view key{};
+    std::string_view label_zh{};
+    bool required{false};
+};
+
+struct ResolvedHumanoidBone {
+    std::string_view key{};
+    std::string_view label_zh{};
+    bool required{false};
+    i32 joint_index{-1};      // 最终映射到的骨骼索引（-1 表示未映射）
+    i32 auto_joint_index{-1}; // 自动识别得到的骨骼索引
+    bool overridden{false};   // 是否已应用手动校正
+};
+
+// 返回 21 个标准人形骨骼槽位定义（19 躯干/四肢槽位 + 左右眼）
+std::span<const HumanoidBoneSlotInfo> humanoid_bone_slots() noexcept;
+
+// 检视目标骨架的人形骨骼映射结果（含自动识别与手动覆写对比）
+std::vector<ResolvedHumanoidBone> inspect_humanoid_mapping(
+    const Skeleton& skeleton,
+    const std::unordered_map<std::string, std::string>& overrides = {});
+
+// 使用当前 humanoid_bone_overrides 重新重定向全部已挂接的外部动作库，返回刷新的剪辑数
+Result<usize> reapply_motion_libraries(
+    const io::VirtualFileSystem& vfs,
+    AnimatorComponent& anim);
 
 // 为可识别且尚无动画的人形骨架绑定默认动作。
 bool bind_default_humanoid_clips(SkeletonAsset& asset);
@@ -358,6 +390,10 @@ Result<usize> retarget_gltf_clips_into(
     std::string_view motion_gltf_path,
     SkeletonAsset& target,
     const RetargetOptions& options = {});
+
+// 为单个角色挂接外部动作，返回首个可预览的剪辑索引。
+Result<usize> attach_motion_library(const io::VirtualFileSystem& vfs,
+                                   AnimatorComponent& anim, MotionLibraryRef library);
 
 // 应用双骨骼足部贴地 IK（Two-Bone Foot IK）与头部/颈部/眼球注视 IK（Look-At IK）
 void apply_character_ik(

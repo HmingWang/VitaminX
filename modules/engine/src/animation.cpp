@@ -483,6 +483,50 @@ void update_facial_morphs(AnimatorComponent& anim, f32 dt) {
     }
 }
 
+void sort_animation_events(std::vector<AnimationEvent>& events) {
+    std::stable_sort(events.begin(), events.end(),
+        [](const AnimationEvent& a, const AnimationEvent& b) {
+            return a.time_sec < b.time_sec;
+        });
+}
+
+void sync_animator_clip_events(AnimatorComponent& anim) {
+    if (!anim.asset || anim.clip_event_overrides.empty()) return;
+    bool any_match = false;
+    for (const auto& clip : anim.asset->clips) {
+        if (anim.clip_event_overrides.contains(clip.name)) {
+            any_match = true;
+            break;
+        }
+    }
+    if (!any_match) return;
+    if (anim.asset.use_count() > 1) {
+        anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
+    }
+    for (auto& clip : anim.asset->clips) {
+        const auto it = anim.clip_event_overrides.find(clip.name);
+        if (it == anim.clip_event_overrides.end()) continue;
+        clip.events = it->second;
+        const f32 max_t = std::max(clip.duration, 0.0f);
+        for (auto& ev : clip.events) {
+            ev.time_sec = std::clamp(ev.time_sec, 0.0f, max_t);
+        }
+        sort_animation_events(clip.events);
+    }
+}
+
+math::Transform sample_channel_local_transform(
+    const Joint& joint,
+    const AnimationChannel& channel,
+    f32 time_sec) noexcept {
+    math::Transform out = joint.rest_local;
+    const f32 t = std::max(0.0f, time_sec);
+    out.position = sample_vec3(channel.pos_times, channel.positions, t, out.position);
+    out.rotation = sample_quat(channel.rot_times, channel.rotations, t, out.rotation);
+    out.scale = sample_vec3(channel.scale_times, channel.scales, t, out.scale);
+    return out;
+}
+
 void advance_animator(AnimatorComponent& anim, f32 dt) {
     anim.fired_events.clear();
     if (!anim.asset || anim.asset->clips.empty()) return;

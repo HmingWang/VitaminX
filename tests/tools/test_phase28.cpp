@@ -1031,7 +1031,7 @@ const test::TestRegistrar kExternalMocapRetarget{"phase28", "external_mocap_reta
     // acc1: hips positions (offset 12, len 36) -> 垂直弹跳 +0.2m（2 倍身高）
     push_f32(0.0f); push_f32(1.84f); push_f32(0.0f);
     push_f32(0.0f); push_f32(2.04f); push_f32(0.0f);
-    push_f32(0.0f); push_f32(1.84f); push_f32(0.0f);
+    push_f32(0.0f); push_f32(1.84f); push_f32(2.0f);
     // acc2: left_upper_arm rotations (offset 48, len 48) -> 绕 X 摆动 30°
     const math::Quat q0 = math::Quat::identity();
     const math::Quat q1 = math::Quat::from_axis_angle({1.0f, 0.0f, 0.0f}, math::to_radians(30.0f));
@@ -1109,6 +1109,48 @@ const test::TestRegistrar kExternalMocapRetarget{"phase28", "external_mocap_reta
     test::require_true(via_path.has_value());
     test::expect_eq(*via_path, 1u);
     test::expect_eq(target.clips.back().name, std::string{"Ext_MocapStep"});
+
+    Scene scene;
+    const auto entity = scene.spawn("MotionHero").entity();
+    auto& anim = scene.world().emplace<AnimatorComponent>(entity);
+    auto original = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+    anim.asset = original;
+    anim.asset_path = "procedural:demo_humanoid";
+    auto idx = attach_motion_library(vfs, anim, {"/assets/mocap.glb", false});
+    test::require_true(idx.has_value());
+    test::expect_true(anim.asset != original);
+    test::expect_eq(anim.asset->clips.size(), original->clips.size() + 1);
+    const auto& clip = anim.asset->clips[*idx];
+    evaluate_animation_ex(anim.asset->skeleton, clip, 0.99999f, pal, &poses);
+    const auto end = poses[1].cols[3].xyz();
+    test::expect_false(attach_motion_library(vfs, anim, {"/assets/missing.glb", true}).has_value());
+    test::expect_false(anim.motion_libraries.front().in_place);
+    auto again = attach_motion_library(vfs, anim, {"/assets/mocap.glb", true});
+    test::require_true(again && *again == *idx);
+    test::expect_eq(anim.motion_libraries.size(), usize{1});
+    evaluate_animation_ex(anim.asset->skeleton, anim.asset->clips[*idx], 0.99999f, pal, &poses);
+    test::expect_true(math::length(end - poses[1].cols[3].xyz()) > 0.5f);
+    const auto fixed = poses[1].cols[3].xyz();
+    evaluate_animation_ex(anim.asset->skeleton, anim.asset->clips[*idx], 0.0f, pal, &poses);
+    test::expect_near(math::length(fixed - poses[1].cols[3].xyz()), 0.0, 0.001);
+    // 骨盆的静止旋转不能把水平运动变成垂直跳动。
+    auto rotated = *lib_res;
+    rotated.skeleton.joints[0].rest_local.rotation =
+        math::Quat::from_axis_angle({1, 0, 0}, math::to_radians(90.0f));
+    auto rig = make_demo_skinned_humanoid();
+    test::require_true(retarget_humanoid_clips(rotated, rig, {.in_place = true}) == 1);
+    evaluate_animation_ex(rig.skeleton, rig.clips.back(), 0.99999f, pal, &poses);
+    test::expect_near(math::length(fixed - poses[1].cols[3].xyz()), 0.0, 0.001);
+
+    auto& cc = scene.world().emplace<CharacterControllerComponent>(entity);
+    cc.walk_clip_name = anim.asset->clips[*idx].name;
+    Scene restored;
+    test::expect_ok(restored.from_json(scene.to_json(), nullptr, nullptr, &vfs));
+    auto& loaded = restored.world().get<AnimatorComponent>(restored.find_by_name("MotionHero"));
+    test::require_true(loaded.motion_libraries.size() == 1 && loaded.motion_libraries.front().in_place);
+    loaded.state_machine.set_float("speed", 1.0f);
+    advance_animator(loaded, 0.1f);
+    test::expect_eq(loaded.asset->clips[loaded.clip_index].name, cc.walk_clip_name);
 }};
 
 const test::TestRegistrar kCharacterIk{"phase28", "character_foot_and_look_at_ik", [] {
@@ -1544,3 +1586,281 @@ const test::TestRegistrar kDebugCapsuleAndSpringConfig{"phase28", "debug_draw_ca
 }};
 
 } // namespace
+
+static const vx::test::TestRegistrar kFbxMotion{"phase28", "fbx_ascii_motion", [] {
+    using namespace vx;
+    using namespace vx::engine;
+    io::VirtualFileSystem vfs;
+    test::expect_ok(vfs.mount("/assets", std::make_unique<io::MemoryMount>()));
+    // 无网格的双动作库，分轴关键帧使用厘米与 FBX 时间单位。
+    constexpr std::string_view data = R"(; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXVersion: 7400
+}
+GlobalSettings: {
+    Properties70: {
+        P: "UnitScaleFactor", "double", "Number", "",1
+    }
+}
+Objects: {
+    Model: 1, "Model::mixamorig:Hips", "LimbNode" {
+        Properties70: {
+            P: "Lcl Translation", "Lcl Translation", "", "A",0,100,0
+        }
+    }
+    Model: 2, "Model::mixamorig:Spine", "LimbNode"
+    Model: 3, "Model::mixamorig:LeftArm", "LimbNode"
+    Model: 4, "Model::mixamorig:RightArm", "LimbNode"
+    Model: 5, "Model::mixamorig:LeftUpLeg", "LimbNode"
+    Model: 6, "Model::mixamorig:RightUpLeg", "LimbNode"
+    AnimationStack: 10, "AnimStack::Go", ""
+    AnimationStack: 11, "AnimStack::Back", ""
+    AnimationLayer: 20, "AnimLayer::Base", ""
+    AnimationLayer: 21, "AnimLayer::Next", ""
+    AnimationCurveNode: 30, "AnimCurveNode::T", ""
+    AnimationCurveNode: 31, "AnimCurveNode::T", ""
+    AnimationCurve: 40, "", "" {
+        KeyTime: *2 { a: 0,46186158000 }
+        KeyValueFloat: *2 { a: 0,150 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0,0,0,0 }
+        KeyAttrRefCount: *1 { a: 2 }
+    }
+    AnimationCurve: 41, "", "" {
+        KeyTime: *2 { a: 0,23093079000 }
+        KeyValueFloat: *2 { a: 0,-75 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0,0,0,0 }
+        KeyAttrRefCount: *1 { a: 2 }
+    }
+}
+Connections: {
+    C: "OO",2,1
+    C: "OO",3,2
+    C: "OO",4,2
+    C: "OO",5,1
+    C: "OO",6,1
+    C: "OO",20,10
+    C: "OO",21,11
+    C: "OO",30,20
+    C: "OO",31,21
+    C: "OP",30,1,"Lcl Translation"
+    C: "OP",31,1,"Lcl Translation"
+    C: "OP",40,30,"d|Z"
+    C: "OP",41,31,"d|Z"
+}
+)";
+    constexpr std::string_view path = "/assets/steps.FBX";
+    test::expect_ok(vfs.write_text(path, data));
+    test::expect_false(load_fbx_skinned_asset(vfs, path).has_value());
+    auto lib = load_fbx_animation_library(vfs, path);
+    if (!lib) std::println("{}", lib.error().format());
+    test::require_true(lib && lib->clips.size() == 2);
+    test::expect_eq(lib->clips[0].name, std::string{"Go"});
+    test::expect_near(lib->clips[0].channels.front().positions.back().z, 1.5, 0.001);
+    test::expect_near(lib->clips[1].duration, 0.5, 0.001);
+    test::expect_near(lib->clips[1].channels.front().positions.back().z, -0.75, 0.001);
+    Scene scene;
+    const auto e = scene.spawn("FbxHero").entity();
+    auto& anim = scene.world().emplace<AnimatorComponent>(e);
+    anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+    anim.asset_path = "procedural:demo_humanoid";
+    auto idx = attach_motion_library(vfs, anim, {std::string{path}, true});
+    test::require_true(idx.has_value());
+    auto& cc = scene.world().emplace<CharacterControllerComponent>(e);
+    cc.walk_clip_name = anim.asset->clips[*idx].name;
+    Scene restored;
+    test::expect_ok(restored.from_json(scene.to_json(), nullptr, nullptr, &vfs));
+    auto& loaded = restored.world().get<AnimatorComponent>(restored.find_by_name("FbxHero"));
+    loaded.state_machine.set_float("speed", 1.0f);
+    advance_animator(loaded, 0.1f);
+    test::expect_eq(loaded.asset->clips[loaded.clip_index].name, cc.walk_clip_name);
+    test::expect_ok(vfs.write_text(path, "Kaydara FBX Binary  1234567890"));
+    test::expect_false(load_fbx_animation_library(vfs, path).has_value());
+    test::expect_ok(vfs.write_text(path, data.substr(0, data.size()/2)));
+    test::expect_false(load_fbx_animation_library(vfs, path).has_value());
+}};
+
+static const vx::test::TestRegistrar kBinaryMotion{"phase28", "fbx_binary_motion", [] {
+    using namespace vx;
+    io::VirtualFileSystem vfs;
+    test::expect_ok(vfs.mount("/assets", std::make_unique<io::MemoryMount>()));
+    // 用同一份无网格骨盆轨道验证两种节点头宽度和压缩数组。
+    for (const usize width : {4u, 8u}) {
+        auto number = [](u64 value, usize size) {
+            std::string bytes(size, '\0');
+            for (usize i = 0; i < size; ++i) bytes[i] = static_cast<char>((value >> (8*i)) & 255u);
+            return bytes;
+        };
+        auto str = [&](std::string_view s) { return "S" + number(s.size(), 4) + std::string{s}; };
+        auto id = [&](u64 value) { return "L" + number(value, 8); };
+        std::string data{"Kaydara FBX Binary  \0\x1a\0", 23};
+        data += number(width == 4 ? 7400 : 7700, 4);
+        std::vector<usize> offsets;
+        auto begin = [&](std::string_view key, usize count, const std::string& props) {
+            offsets.push_back(data.size());
+            data += number(0, width) + number(count, width) + number(props.size(), width);
+            data += static_cast<char>(key.size());
+            data += key;
+            data += props;
+        };
+        auto end = [&] {
+            data.replace(offsets.back(), width, number(data.size(), width));
+            offsets.pop_back();
+        };
+        auto end_group = [&] {
+            data.append(width * 3 + 1, '\0');
+            end();
+        };
+        begin("FBXHeaderExtension", 0, {});
+        begin("FBXVersion", 1, "I" + number(width == 4 ? 7400 : 7700, 4)); end();
+        end_group();
+        begin("Objects", 0, {});
+        begin("Model", 3, id(1)+str("Hips")+str("LimbNode")); end();
+        begin("AnimationStack", 3, id(2)+str("Test")+str("")); end();
+        begin("AnimationLayer", 3, id(3)+str("Base")+str("")); end();
+        begin("AnimationCurveNode", 3, id(4)+str("T")+str("")); end();
+        begin("AnimationCurve", 3, id(5)+str("")+str(""));
+        // 压缩前分别为两个时间戳（0、1 秒）和两个浮点值（0、150 厘米）。
+        auto array = [&](std::string_view key, char type, std::initializer_list<u8> compressed) {
+            std::string props = type + number(2,4) + number(1,4) + number(compressed.size(),4);
+            for (auto b : compressed) props += static_cast<char>(b);
+            begin(key, 1, props); end();
+        };
+        array("KeyTime", 'l', {120,156,99,96,128,128,13,215,95,28,224,2,210,0,20,201,3,58});
+        array("KeyValueFloat", 'f', {120,156,99,96,0,1,49,103,0,0,119,0,90});
+        // 两个线性关键帧共用一组插值属性。
+        const auto int_header = "i" + number(1,4) + number(0,4) + number(4,4);
+        begin("KeyAttrFlags", 1, int_header + number(4,4)); end();
+        begin("KeyAttrDataFloat", 1, "f" + number(4,4) + number(0,4) + number(16,4) + std::string(16, '\0')); end();
+        begin("KeyAttrRefCount", 1, int_header + number(2,4)); end();
+        end_group();
+        end_group();
+        begin("Connections", 0, {});
+        begin("C", 3, str("OO")+id(1)+id(0)); end();
+        begin("C", 3, str("OO")+id(3)+id(2)); end();
+        begin("C", 3, str("OO")+id(4)+id(3)); end();
+        begin("C", 4, str("OP")+id(4)+id(1)+str("Lcl Translation")); end();
+        begin("C", 4, str("OP")+id(5)+id(4)+str("d|Z")); end();
+        end_group();
+        data.append(width*3 + 1 + 160, '\0');
+        test::expect_ok(vfs.write_bytes("/assets/Test.fbx", std::as_bytes(std::span{data})));
+        auto lib = engine::load_fbx_animation_library(vfs, "/assets/Test.fbx");
+        if (!lib) std::println("{}", lib.error().format());
+        test::require_true(lib && lib->clips.size() == 1);
+        test::expect_near(lib->clips.front().duration, 1.0, 0.001);
+        test::expect_near(lib->clips.front().channels.front().positions.back().z, 1.5, 0.001);
+    }
+}};
+
+static const vx::test::TestRegistrar kFbxModel{"phase28", "fbx_character_geometry", [] {
+    using namespace vx;
+    using namespace vx::engine;
+    io::VirtualFileSystem vfs;
+    test::expect_ok(vfs.mount("/assets", std::make_unique<io::MemoryMount>()));
+    // 厘米制四边形，绑定单骨骼，两个控制点含形态键偏移。
+    constexpr std::string_view source = R"(; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXVersion: 7400
+}
+GlobalSettings: {
+    Properties70: {
+        P: "UnitScaleFactor", "double", "Number", "",1
+    }
+}
+Objects: {
+    Model: 1, "Model::Hips", "LimbNode" {}
+    Model: 2, "Model::Body", "Mesh" {}
+    Geometry: 3, "Geometry::Body", "Mesh" {
+        Vertices: *12 { a: 0,0,0,100,0,0,100,200,0,0,200,0 }
+        PolygonVertexIndex: *4 { a: 0,1,2,-4 }
+        LayerElementUV: 0 {
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            UV: *8 { a: 0,0,1,0,1,1,0,1 }
+        }
+    }
+    Deformer: 4, "Deformer::Skin", "Skin" {}
+    Deformer: 5, "SubDeformer::Hips", "Cluster" {
+        Indexes: *4 { a: 0,1,2,3 }
+        Weights: *4 { a: 0.2,1,0.8,1 }
+        Transform: *16 { a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 }
+        TransformLink: *16 { a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 }
+    }
+    Deformer: 6, "Deformer::Face", "BlendShape" {}
+    Deformer: 7, "SubDeformer::Smile", "BlendShapeChannel" {
+        FullWeights: *1 { a: 100 }
+    }
+    Geometry: 8, "Geometry::Smile", "Shape" {
+        Indexes: *2 { a: 2,3 }
+        Vertices: *6 { a: 0,10,0,0,10,0 }
+    }
+    Material: 9, "Material::Body", "" {
+        ShadingModel: "phong"
+        Properties70: {
+            P: "DiffuseColor", "Color", "", "A",0.7,0.5,0.2
+        }
+    }
+}
+Connections: {
+    C: "OO",1,0
+    C: "OO",2,0
+    C: "OO",3,2
+    C: "OO",4,3
+    C: "OO",5,4
+    C: "OO",1,5
+    C: "OO",6,3
+    C: "OO",7,6
+    C: "OO",8,7
+    C: "OO",9,2
+}
+)";
+    constexpr std::string_view path = "/assets/Hero.FBX";
+    test::expect_ok(vfs.write_text(path, source));
+    auto loaded = load_gltf_skinned_asset_cached(vfs, path, "/assets/Cache");
+    if (!loaded) std::println("{}", loaded.error().format());
+    test::require_true(loaded && !loaded->disk_hit);
+    auto& a = loaded->asset;
+    test::require_true(a.indices.size() == 6 && a.vertices.size() == 4 && a.submeshes.size() == 1);
+    test::expect_near(a.bounds.size().y, 2.0, 0.001);
+    test::expect_near(a.submeshes[0].base_color.r, 0.7, 0.001);
+    test::require_true(a.submeshes[0].palette.size() == 1);
+    test::expect_eq(a.skeleton.joints[a.submeshes[0].palette.front()].name, std::string{"Hips"});
+    for (const auto& v : a.vertices) {
+        test::expect_near(v.joint_weights.x, 1.0, 0.001);
+        test::expect_near(v.uv.y, 1.f - v.position.y * 0.5f, 0.001);
+    }
+    test::require_true(a.morph_targets.size() == 1 && a.morph_targets[0].deltas.size() == 2);
+    test::expect_near(a.morph_targets[0].deltas[0].position_delta.y, 0.1, 0.001);
+    auto hit = load_gltf_skinned_asset_cached_readonly(vfs, path, "/assets/Cache");
+    test::require_true(hit && hit->disk_hit && hit->asset.morph_targets.size() == 1);
+
+    Scene scene;
+    auto entity = scene.spawn("FbxCharacter").entity();
+    auto& anim = scene.world().emplace<AnimatorComponent>(entity);
+    anim.asset_path = path;
+    anim.asset = std::make_shared<SkeletonAsset>(std::move(a));
+    Scene restored;
+    test::expect_ok(restored.from_json(scene.to_json(), nullptr, nullptr, &vfs));
+    const auto& saved = restored.world().get<AnimatorComponent>(restored.find_by_name("FbxCharacter"));
+    test::require_true(saved.asset && saved.asset->indices.size() == 6);
+
+    // 外部贴图发生变化时，不能复用仅由 FBX 源内容决定的旧缓存。
+    std::string textured{source};
+    textured.insert(textured.find("    Material:"), R"(    Texture: 10, "Texture::Body", "" {
+        Type: "TextureVideoClip"
+        FileName: "body.png"
+        RelativeFilename: "body.png"
+    }
+)");
+    textured.insert(textured.find("    C: "), "    C: \"OP\",10,9,\"DiffuseColor\"\n");
+    test::expect_ok(vfs.write_text(path, textured));
+    auto png = encode_png(ImageData{1, 1, {20, 30, 40, 255}});
+    test::require_true(png.has_value());
+    test::expect_ok(vfs.write_bytes("/assets/body.png", *png));
+    auto mapped = load_gltf_skinned_asset_cached(vfs, path, "/assets/Cache");
+    test::require_true(mapped && !mapped->disk_hit && mapped->cache_bytes == 0);
+    test::require_true(mapped->asset.images.size() == 1 && mapped->asset.submeshes[0].albedo_image == 0);
+    test::require_true(mapped->asset.external_images.size() == 1);
+    test::expect_eq(mapped->asset.external_images.front(), std::string{"/assets/body.png"});
+}};

@@ -908,7 +908,74 @@ struct HumanoidRig {
     }
 };
 
-HumanoidRig resolve_humanoid_rig(const Skeleton& skeleton) {
+constexpr std::array<HumanoidBoneSlotInfo, 21> kHumanoidSlotInfos{{
+    {"Hips", "骨盆", true},
+    {"Spine", "脊柱", true},
+    {"Chest", "胸腔", false},
+    {"Neck", "颈部", false},
+    {"Head", "头部", false},
+    {"LeftClavicle", "左锁骨", false},
+    {"LeftUpperArm", "左上臂", true},
+    {"LeftForeArm", "左前臂", false},
+    {"LeftHand", "左手", false},
+    {"RightClavicle", "右锁骨", false},
+    {"RightUpperArm", "右上臂", true},
+    {"RightForeArm", "右前臂", false},
+    {"RightHand", "右手", false},
+    {"LeftUpperLeg", "左大腿", true},
+    {"LeftLowerLeg", "左小腿", false},
+    {"LeftFoot", "左脚", false},
+    {"RightUpperLeg", "右大腿", true},
+    {"RightLowerLeg", "右小腿", false},
+    {"RightFoot", "右脚", false},
+    {"LeftEye", "左眼", false},
+    {"RightEye", "右眼", false},
+}};
+
+usize find_joint_index_by_name(const Skeleton& skeleton, std::string_view name) noexcept {
+    const usize n = skeleton.joints.size();
+    if (name.empty()) return n;
+    for (usize i = 0; i < n; ++i) {
+        if (skeleton.joints[i].name == name) return i;
+    }
+    for (usize i = 0; i < n; ++i) {
+        if (equals_ignore_case_ascii(skeleton.joints[i].name, name)) return i;
+    }
+    return n;
+}
+
+usize* rig_slot_ptr(HumanoidRig& rig, std::string_view key) noexcept {
+    if (key == "Hips") return &rig.map[kSlotHips];
+    if (key == "Spine") return &rig.map[kSlotSpine];
+    if (key == "Chest") return &rig.map[kSlotChest];
+    if (key == "Neck") return &rig.map[kSlotNeck];
+    if (key == "Head") return &rig.map[kSlotHead];
+    if (key == "LeftClavicle") return &rig.map[kSlotLeftClavicle];
+    if (key == "LeftUpperArm") return &rig.map[kSlotLeftUpperArm];
+    if (key == "LeftForeArm") return &rig.map[kSlotLeftForeArm];
+    if (key == "LeftHand") return &rig.map[kSlotLeftHand];
+    if (key == "RightClavicle") return &rig.map[kSlotRightClavicle];
+    if (key == "RightUpperArm") return &rig.map[kSlotRightUpperArm];
+    if (key == "RightForeArm") return &rig.map[kSlotRightForeArm];
+    if (key == "RightHand") return &rig.map[kSlotRightHand];
+    if (key == "LeftUpperLeg") return &rig.map[kSlotLeftUpperLeg];
+    if (key == "LeftLowerLeg") return &rig.map[kSlotLeftLowerLeg];
+    if (key == "LeftFoot") return &rig.map[kSlotLeftFoot];
+    if (key == "RightUpperLeg") return &rig.map[kSlotRightUpperLeg];
+    if (key == "RightLowerLeg") return &rig.map[kSlotRightLowerLeg];
+    if (key == "RightFoot") return &rig.map[kSlotRightFoot];
+    if (key == "LeftEye") return &rig.left_eye;
+    if (key == "RightEye") return &rig.right_eye;
+    return nullptr;
+}
+
+const usize* rig_slot_ptr(const HumanoidRig& rig, std::string_view key) noexcept {
+    return rig_slot_ptr(const_cast<HumanoidRig&>(rig), key);
+}
+
+HumanoidRig resolve_humanoid_rig(
+    const Skeleton& skeleton,
+    const std::unordered_map<std::string, std::string>* overrides = nullptr) {
     const auto& joints = skeleton.joints;
     const usize n = joints.size();
     HumanoidRig rig{};
@@ -1003,6 +1070,18 @@ HumanoidRig resolve_humanoid_rig(const Skeleton& skeleton) {
     };
     rig.left_eye = find({"eyel","lefteye","leye"});
     rig.right_eye = find({"eyer","righteye","reye"});
+    if (overrides && !overrides->empty()) {
+        for (const auto& info : kHumanoidSlotInfos) {
+            const auto it = overrides->find(std::string{info.key});
+            if (it == overrides->end() || it->second.empty()) continue;
+            const usize idx = find_joint_index_by_name(skeleton, it->second);
+            if (idx < n) {
+                if (usize* slot = rig_slot_ptr(rig, info.key)) {
+                    *slot = idx;
+                }
+            }
+        }
+    }
     return rig;
 }
 
@@ -1293,7 +1372,7 @@ usize retarget_humanoid_clips(
     const RetargetOptions& options) {
     if (source.clips.empty()) return 0;
     const HumanoidRig src_rig = resolve_humanoid_rig(source.skeleton);
-    const HumanoidRig dst_rig = resolve_humanoid_rig(target.skeleton);
+    const HumanoidRig dst_rig = resolve_humanoid_rig(target.skeleton, options.target_bone_overrides);
     if (!src_rig.is_core_valid() || !dst_rig.is_core_valid()) {
         return 0;
     }
@@ -1429,20 +1508,29 @@ usize retarget_humanoid_clips(
             if (slot == kSlotHips && !src_ch.positions.empty() && !src_ch.pos_times.empty()) {
                 dst_ch.pos_times = src_ch.pos_times;
                 dst_ch.positions.reserve(src_ch.positions.size());
-                const auto& dst_g = dst_global[dst_j].cols;
-                auto to_dst_local = [&](math::Vec3 v) {
-                    auto proj = [&](usize k) {
-                        const f32 len = std::max(1e-6f, math::length(dst_g[k].xyz()));
-                        return math::dot(dst_g[k].xyz() / len, v) * (dst_rest.scale[k] / len);
-                    };
-                    return math::Vec3{proj(0), proj(1), proj(2)};
+                // 位移键使用父空间，不能套用骨盆自身的静止旋转和缩放。
+                auto parent_frame = [](const Joint& joint, const auto& globals) {
+                    return joint.parent_index < 0 || static_cast<usize>(joint.parent_index) >= globals.size()
+                        ? joint.pre_transform :
+                        globals[static_cast<usize>(joint.parent_index)] * joint.pre_transform;
                 };
-                for (const auto& p_src : src_ch.positions) {
+                const auto src_parent = parent_frame(source.skeleton.joints[src_j], src_global);
+                const auto dst_inverse = parent_frame(target.skeleton.joints[dst_j], dst_global)
+                                             .inverse().value_or(math::Mat4::identity());
+                // 只移除整段水平净位移，保留骨盆起伏与左右摆动。
+                const auto drift = src_parent.transform_vector(src_ch.positions.back() - src_ch.positions.front())
+                                   * math::Vec3{1.0f, 0.0f, 1.0f};
+                const f32 span = src_ch.pos_times.back() - src_ch.pos_times.front();
+                for (usize key = 0; key < src_ch.positions.size(); ++key) {
+                    const auto& p_src = src_ch.positions[key];
                     const math::Vec3 dp_local = p_src - src_rest.position;
-                    const math::Vec3 dp_src_world = r_src_g.rotate(dp_local * src_rest.scale);
+                    auto dp_src_world = src_parent.transform_vector(dp_local);
+                    if (options.in_place && span > 0.0f && key < src_ch.pos_times.size()) {
+                        dp_src_world -= drift * ((src_ch.pos_times[key] - src_ch.pos_times.front()) / span);
+                    }
                     const math::Vec3 dp_dst_world = q_align.rotate(dp_src_world) * height_ratio;
                     dst_ch.positions.push_back(
-                        dst_rest.position + dst_rest.rotation.rotate(to_dst_local(dp_dst_world)));
+                        dst_rest.position + dst_inverse.transform_vector(dp_dst_world));
                 }
             }
 
@@ -1474,6 +1562,120 @@ Result<usize> retarget_gltf_clips_into(
     return retarget_humanoid_clips(*lib_res, target, options);
 }
 
+std::span<const HumanoidBoneSlotInfo> humanoid_bone_slots() noexcept {
+    return kHumanoidSlotInfos;
+}
+
+std::vector<ResolvedHumanoidBone> inspect_humanoid_mapping(
+    const Skeleton& skeleton,
+    const std::unordered_map<std::string, std::string>& overrides) {
+    const usize n = skeleton.joints.size();
+    const HumanoidRig auto_rig = resolve_humanoid_rig(skeleton, nullptr);
+    const HumanoidRig final_rig = resolve_humanoid_rig(skeleton, overrides.empty() ? nullptr : &overrides);
+
+    std::vector<ResolvedHumanoidBone> out;
+    out.reserve(kHumanoidSlotInfos.size());
+    for (const auto& info : kHumanoidSlotInfos) {
+        const usize auto_idx = *rig_slot_ptr(auto_rig, info.key);
+        const usize final_idx = *rig_slot_ptr(final_rig, info.key);
+        bool overridden = false;
+        if (const auto it = overrides.find(std::string{info.key});
+            it != overrides.end() && !it->second.empty()) {
+            overridden = (find_joint_index_by_name(skeleton, it->second) < n);
+        }
+        out.push_back(ResolvedHumanoidBone{
+            .key = info.key,
+            .label_zh = info.label_zh,
+            .required = info.required,
+            .joint_index = (final_idx < n) ? static_cast<i32>(final_idx) : -1,
+            .auto_joint_index = (auto_idx < n) ? static_cast<i32>(auto_idx) : -1,
+            .overridden = overridden,
+        });
+    }
+    return out;
+}
+
+Result<usize> attach_motion_library(const io::VirtualFileSystem& vfs,
+                                   AnimatorComponent& anim, MotionLibraryRef library) {
+    if (!anim.asset || !library.path.starts_with('/'))
+        return err(ErrorCode::InvalidArgument, "请选择骨骼角色和有效的动作路径");
+    auto source = to_lower_ascii(library.path).ends_with(".fbx")
+        ? load_fbx_animation_library(vfs, library.path)
+        : load_gltf_animation_library(vfs, library.path);
+    if (!source) return std::unexpected(source.error());
+    auto& refs = anim.motion_libraries;
+    auto it = std::ranges::find(refs, library.path, &MotionLibraryRef::path);
+    const auto prefix = std::format("动作{}_", it - refs.begin() + 1);
+    // 先在小型骨架副本上验证，失败时保留原有动作和共享缓存。
+    SkeletonAsset staged{};
+    staged.skeleton = anim.asset->skeleton;
+    if (!retarget_humanoid_clips(*source, staged, {
+            .in_place = library.in_place,
+            .name_prefix = prefix,
+            .target_bone_overrides = &anim.humanoid_bone_overrides}))
+        return err(ErrorCode::InvalidArgument, "无法匹配人形骨架或没有有效动作");
+    if (anim.asset.use_count() > 1) anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
+    auto& clips = anim.asset->clips;
+    usize first = clips.size();
+    anim.asset->skeleton = std::move(staged.skeleton);
+    for (auto& clip : staged.clips) {
+        auto found = std::ranges::find(clips, clip.name, &AnimationClip::name);
+        first = std::min(first, static_cast<usize>(found - clips.begin()));
+        if (found == clips.end()) clips.push_back(std::move(clip));
+        else *found = std::move(clip);
+    }
+    if (it == refs.end()) refs.push_back(std::move(library));
+    else *it = std::move(library);
+    sync_animator_clip_events(anim);
+    return first;
+}
+
+Result<usize> reapply_motion_libraries(
+    const io::VirtualFileSystem& vfs,
+    AnimatorComponent& anim) {
+    if (!anim.asset) {
+        return err(ErrorCode::InvalidArgument, "请选择骨骼角色后再重新应用动作映射");
+    }
+    if (anim.motion_libraries.empty()) {
+        sync_animator_clip_events(anim);
+        return usize{0};
+    }
+
+    SkeletonAsset staged{};
+    staged.skeleton = anim.asset->skeleton;
+    usize total_refreshed = 0;
+    for (usize i = 0; i < anim.motion_libraries.size(); ++i) {
+        const auto& ref = anim.motion_libraries[i];
+        if (!ref.path.starts_with('/')) continue;
+        auto source = to_lower_ascii(ref.path).ends_with(".fbx")
+            ? load_fbx_animation_library(vfs, ref.path)
+            : load_gltf_animation_library(vfs, ref.path);
+        if (!source) return std::unexpected(source.error());
+        const auto prefix = std::format("动作{}_", i + 1);
+        total_refreshed += retarget_humanoid_clips(*source, staged, {
+            .overwrite_existing = true,
+            .in_place = ref.in_place,
+            .name_prefix = prefix,
+            .target_bone_overrides = &anim.humanoid_bone_overrides,
+        });
+    }
+    if (total_refreshed == 0) {
+        return err(ErrorCode::InvalidArgument, "当前骨骼映射无法匹配已挂接的外部动作库");
+    }
+    if (anim.asset.use_count() > 1) {
+        anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
+    }
+    anim.asset->skeleton = std::move(staged.skeleton);
+    auto& clips = anim.asset->clips;
+    for (auto& clip : staged.clips) {
+        auto found = std::ranges::find(clips, clip.name, &AnimationClip::name);
+        if (found == clips.end()) clips.push_back(std::move(clip));
+        else *found = std::move(clip);
+    }
+    sync_animator_clip_events(anim);
+    return total_refreshed;
+}
+
 void apply_character_ik(
     AnimatorComponent& anim,
     const TransformComponent& tf,
@@ -1487,7 +1689,8 @@ void apply_character_ik(
     if (!do_foot && !do_look) return;
 
     const auto& sk = anim.asset->skeleton;
-    const HumanoidRig rig = resolve_humanoid_rig(sk);
+    const HumanoidRig rig = resolve_humanoid_rig(
+        sk, anim.humanoid_bone_overrides.empty() ? nullptr : &anim.humanoid_bone_overrides);
     if (!rig.is_core_valid()) return;
 
     const math::Mat4 world_mat = tf.world_matrix;
