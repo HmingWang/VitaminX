@@ -453,7 +453,7 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             if (anim->active_blend_space >= 0) {
                 an_obj.set("active_blend_space", static_cast<i64>(anim->active_blend_space));
             }
-            if (!anim->state_machine.states.empty()) {
+            auto serialize_state_machine = [&](const AnimationStateMachine& sm) -> io::JsonValue {
                 auto compare_to_str = [](TransitionCompare cmp) -> std::string_view {
                     switch (cmp) {
                     case TransitionCompare::FloatGreater: return "gt";
@@ -465,7 +465,6 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
                     default: return "bool";
                     }
                 };
-                const auto& sm = anim->state_machine;
                 auto sm_obj = io::JsonValue::object();
                 sm_obj.set("active", sm.active);
                 sm_obj.set("current_state", static_cast<i64>(sm.current_state));
@@ -536,7 +535,10 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
                     for (const auto& [k, v] : sm.float_params) fp.set(k, static_cast<f64>(v));
                     sm_obj.set("float_params", std::move(fp));
                 }
-                an_obj.set("state_machine", std::move(sm_obj));
+                return sm_obj;
+            };
+            if (!anim->state_machine.states.empty()) {
+                an_obj.set("state_machine", serialize_state_machine(anim->state_machine));
             }
             if (!anim->layers.empty()) {
                 auto preset_to_str = [](BoneMaskPreset p) -> std::string_view {
@@ -560,10 +562,12 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
                     lo.set("target_weight", static_cast<f64>(layer.target_weight));
                     lo.set("weight_blend_speed", static_cast<f64>(layer.weight_blend_speed));
                     lo.set("blend_mode", layer.blend_mode == LayerBlendMode::Additive ? "additive" : "override");
-                    if (!layer.clip_id.empty()) {
+                    if (!layer.clip_id.empty() && anim->deleted_clip_ids.contains(layer.clip_id)) {
                         lo.set("clip_id", layer.clip_id);
                     } else if (anim->asset && layer.clip_index < anim->asset->clips.size()) {
                         lo.set("clip_id", std::string{clip_stable_id(anim->asset->clips[layer.clip_index])});
+                    } else if (!layer.clip_id.empty()) {
+                        lo.set("clip_id", layer.clip_id);
                     }
                     lo.set("clip_index", static_cast<i64>(layer.clip_index));
                     lo.set("speed", static_cast<f64>(layer.speed));
@@ -592,6 +596,9 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
                         mo.set("bone_weights", std::move(bw));
                     }
                     lo.set("mask", std::move(mo));
+                    if (!layer.state_machine.states.empty()) {
+                        lo.set("state_machine", serialize_state_machine(layer.state_machine));
+                    }
                     layer_arr.push(std::move(lo));
                 }
                 an_obj.set("layers", std::move(layer_arr));
@@ -1435,7 +1442,7 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     }
                 }
             }
-            if (const auto* sm_val = an_val->find("state_machine"); sm_val && sm_val->is_object()) {
+            auto deserialize_state_machine = [&](const io::JsonValue& sm_val, AnimationStateMachine& sm) {
                 auto parse_compare = [](std::string_view sv) -> TransitionCompare {
                     if (sv == "gt") return TransitionCompare::FloatGreater;
                     if (sv == "lt") return TransitionCompare::FloatLess;
@@ -1444,9 +1451,8 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     if (sv == "finished") return TransitionCompare::OnClipFinished;
                     return TransitionCompare::BoolOrTrigger;
                 };
-                auto& sm = anim.state_machine;
                 sm = AnimationStateMachine{};
-                if (const auto* st_arr = sm_val->find("states"); st_arr && st_arr->as_array()) {
+                if (const auto* st_arr = sm_val.find("states"); st_arr && st_arr->as_array()) {
                     for (const auto& so : *st_arr->as_array()) {
                         if (!so.is_object()) continue;
                         AnimationState st{};
@@ -1486,7 +1492,7 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                         sm.states.push_back(std::move(st));
                     }
                 }
-                if (const auto* tr_arr = sm_val->find("transitions"); tr_arr && tr_arr->as_array()) {
+                if (const auto* tr_arr = sm_val.find("transitions"); tr_arr && tr_arr->as_array()) {
                     for (const auto& to : *tr_arr->as_array()) {
                         if (!to.is_object()) continue;
                         AnimationTransition tr{};
@@ -1531,25 +1537,28 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                         sm.transitions.push_back(std::move(tr));
                     }
                 }
-                if (const auto* bp = sm_val->find("bool_params"); bp && bp->as_object()) {
+                if (const auto* bp = sm_val.find("bool_params"); bp && bp->as_object()) {
                     for (const auto& [k, v] : *bp->as_object()) {
                         if (auto b = v.as_bool()) sm.bool_params[k] = *b;
                     }
                 }
-                if (const auto* fp = sm_val->find("float_params"); fp && fp->as_object()) {
+                if (const auto* fp = sm_val.find("float_params"); fp && fp->as_object()) {
                     for (const auto& [k, v] : *fp->as_object()) {
                         if (auto d = v.as_f64()) sm.float_params[k] = static_cast<f32>(*d);
                     }
                 }
-                if (const auto* cs = sm_val->find("current_state"); cs && cs->as_i64() && !sm.states.empty()) {
+                if (const auto* cs = sm_val.find("current_state"); cs && cs->as_i64() && !sm.states.empty()) {
                     sm.current_state = std::min(static_cast<usize>(std::max<i64>(0, *cs->as_i64())),
                                                 sm.states.size() - 1u);
                 }
-                if (const auto* ac = sm_val->find("active"); ac && ac->as_bool()) {
+                if (const auto* ac = sm_val.find("active"); ac && ac->as_bool()) {
                     sm.active = *ac->as_bool() && !sm.states.empty();
                 } else {
                     sm.active = !sm.states.empty();
                 }
+            };
+            if (const auto* sm_val = an_val->find("state_machine"); sm_val && sm_val->is_object()) {
+                deserialize_state_machine(*sm_val, anim.state_machine);
             }
             if (const auto* l_arr = an_val->find("layers"); l_arr && l_arr->as_array()) {
                 auto parse_preset = [](std::string_view sv) -> BoneMaskPreset {
@@ -1616,6 +1625,9 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                                 if (auto d = v.as_f64()) layer.mask.bone_weights[k] = static_cast<f32>(*d);
                             }
                         }
+                    }
+                    if (const auto* lsm_val = lo.find("state_machine"); lsm_val && lsm_val->is_object()) {
+                        deserialize_state_machine(*lsm_val, layer.state_machine);
                     }
                     anim.layers.push_back(std::move(layer));
                 }

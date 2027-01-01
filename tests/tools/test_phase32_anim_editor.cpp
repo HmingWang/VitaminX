@@ -1626,4 +1626,107 @@ const test::TestRegistrar kAsyncBatchSkeletonMismatchAndLateUndoSnapshot{
         }
     }};
 
+const test::TestRegistrar kLayerStateMachineJsonRoundtripAndRestore{
+    "tools", "phase38_1_layer_state_machine_json_roundtrip_and_deleted_clip_restore", [] {
+        io::VirtualFileSystem vfs;
+        Scene src;
+        const auto hero = src.spawn("LayerSmHero").entity();
+        auto& anim = src.world().emplace<AnimatorComponent>(hero);
+        anim.asset_path = "procedural:demo_humanoid";
+        anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        ensure_clip_ids(anim.asset->clips);
+
+        const auto stand_idx = find_clip_by_id(*anim.asset, "Stand");
+        const auto walk_idx = find_clip_by_id(*anim.asset, "Walk");
+        const auto run_idx = find_clip_by_id(*anim.asset, "Run");
+        test::require_true(stand_idx && walk_idx && run_idx);
+
+        auto& upper = anim.ensure_layer("UpperBody", BoneMaskPreset::UpperBody);
+        upper.enabled = true;
+        upper.weight = 1.0f;
+        upper.clip_index = *walk_idx;
+        upper.clip_id = "Walk";
+        upper.looping = true;
+
+        auto& lsm = upper.state_machine;
+        lsm.add_state({"Stand", *stand_idx, 0.9f, true, -1, false, {10.0f, 20.0f}, true});
+        lsm.add_state({"Walk", *walk_idx, 1.15f, true, -1, false, {180.0f, 20.0f}, true});
+        lsm.add_state({"Run", *run_idx, 1.35f, false, -1, true, {350.0f, 20.0f}, true});
+        lsm.current_state = 1;
+        lsm.active = true;
+
+        AnimationTransition tr{};
+        tr.from_state = "Walk";
+        tr.to_state = "Run";
+        tr.condition_param = "layer_run";
+        tr.expected_value = true;
+        tr.is_trigger = true;
+        tr.blend_duration = 0.12f;
+        tr.has_exit_time = true;
+        tr.exit_time_normalized = 0.5f;
+        tr.priority = 9;
+        tr.can_interrupt = false;
+        tr.extra_conditions.push_back({"stamina", TransitionCompare::FloatGreaterEqual, true, false, 15.0f});
+        lsm.add_transition(tr);
+        lsm.set_bool("armed", true);
+        lsm.set_float("stamina", 25.0f);
+
+        // 删除 Stand 剪辑后执行 JSON 往返序列化
+        test::require_true(delete_animator_clip(anim, *stand_idx));
+        const std::string json_text = io::dump_json(src.to_json(), 2);
+        auto parsed = io::parse_json(json_text);
+        test::require_true(parsed.has_value());
+
+        Scene dst;
+        test::expect_ok(dst.from_json(*parsed));
+        const auto r_hero = dst.find_by_name("LayerSmHero");
+        test::require_true(r_hero.is_valid());
+        auto* r_anim = dst.world().try_get<AnimatorComponent>(r_hero);
+        test::require_true(r_anim != nullptr);
+        test::require_true(r_anim->layers.size() == 1);
+
+        auto& r_layer = r_anim->layers[0];
+        auto& r_lsm = r_layer.state_machine;
+        test::expect_true(r_lsm.active);
+        test::expect_eq(r_lsm.current_state, static_cast<usize>(1));
+        test::require_true(r_lsm.states.size() == 3);
+        test::expect_eq(r_lsm.states[0].clip_id, std::string{"Stand"});
+        test::expect_near(r_lsm.states[0].speed, 0.9f, 1e-4f);
+        test::expect_eq(clip_stable_id(r_anim->asset->clips[r_lsm.states[1].clip_index]), std::string_view{"Walk"});
+        test::expect_near(r_lsm.states[1].speed, 1.15f, 1e-4f);
+        test::expect_eq(clip_stable_id(r_anim->asset->clips[r_lsm.states[2].clip_index]), std::string_view{"Run"});
+        test::expect_true(r_lsm.states[2].root_motion);
+        test::expect_near(r_lsm.states[2].editor_pos.x, 350.0f, 1e-3f);
+
+        test::require_true(r_lsm.transitions.size() == 1);
+        const auto& r_tr = r_lsm.transitions[0];
+        test::expect_eq(r_tr.from_state, std::string{"Walk"});
+        test::expect_eq(r_tr.to_state, std::string{"Run"});
+        test::expect_eq(r_tr.condition_param, std::string{"layer_run"});
+        test::expect_true(r_tr.is_trigger);
+        test::expect_near(r_tr.blend_duration, 0.12f, 1e-4f);
+        test::expect_true(r_tr.has_exit_time);
+        test::expect_near(r_tr.exit_time_normalized, 0.5f, 1e-4f);
+        test::expect_eq(r_tr.priority, 9);
+        test::expect_true(!r_tr.can_interrupt);
+        test::require_true(r_tr.extra_conditions.size() == 1);
+        test::expect_eq(r_tr.extra_conditions[0].param, std::string{"stamina"});
+        test::expect_near(r_tr.extra_conditions[0].threshold, 15.0f, 1e-4f);
+        test::expect_true(r_lsm.get_bool("armed"));
+        test::expect_near(r_lsm.get_float("stamina"), 25.0f, 1e-4f);
+
+        // 重载后触发层内状态机转移 Walk -> Run，验证正常运行并更新 layer.clip_id
+        r_lsm.fire_trigger("layer_run");
+        advance_animator(*r_anim, 0.02f);
+        test::expect_eq(r_lsm.current_state_name(), std::string_view{"Run"});
+        test::expect_eq(r_layer.clip_id, std::string{"Run"});
+        test::expect_eq(clip_stable_id(r_anim->asset->clips[r_layer.clip_index]), std::string_view{"Run"});
+
+        // 恢复 Stand 剪辑后，层内状态机 Stand 状态应自动重新对齐到恢复后的 Stand 剪辑
+        test::expect_ok(restore_deleted_clips(vfs, *r_anim, make_demo_skinned_humanoid()));
+        test::expect_eq(clip_stable_id(r_anim->asset->clips[r_lsm.states[0].clip_index]), std::string_view{"Stand"});
+        test::expect_eq(clip_stable_id(r_anim->asset->clips[r_lsm.states[1].clip_index]), std::string_view{"Walk"});
+        test::expect_eq(clip_stable_id(r_anim->asset->clips[r_lsm.states[2].clip_index]), std::string_view{"Run"});
+    }};
+
 } // namespace
