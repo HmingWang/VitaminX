@@ -277,12 +277,17 @@ void VitaminXEditorApp::build_third_person_scene() {
         hero_key = "procedural:demo_combat_humanoid";
     }
     const auto bindings = vx::engine::resolve_locomotion_clips(*hero_asset);
-    const std::string socket_bone = vx::engine::resolve_socket_bone_name(*hero_asset);
+    const auto right_pose = vx::engine::resolve_weapon_socket_pose(*hero_asset, false, false);
+    const auto left_pose = vx::engine::resolve_weapon_socket_pose(*hero_asset, true, false);
+    const auto great_pose = vx::engine::resolve_weapon_socket_pose(*hero_asset, false, true);
+    const std::string& socket_bone = right_pose.bone_name;
 
     const auto hero_e = scene().spawn("第三人称主角 (Hero)").with_position({0.0f, 0.02f, 1.6f}).entity();
     vx::engine::AnimatorComponent anim{};
     anim.asset = hero_asset;
     anim.asset_path = hero_key;
+    anim.foot_ik.enabled = true;
+    anim.facial.auto_blink = true;
     vx::engine::configure_locomotion_state_machine(anim, bindings, 0.20f, 3.6f);
     scene().world().emplace<vx::engine::AnimatorComponent>(hero_e, std::move(anim));
     scene().world().emplace<vx::engine::BoundsComponent>(hero_e, vx::engine::BoundsComponent{
@@ -366,42 +371,48 @@ void VitaminXEditorApp::build_third_person_scene() {
     scene().world().emplace<vx::engine::BoneSocketComponent>(weapon_e, vx::engine::BoneSocketComponent{
         .target_entity = hero_e,
         .target_name = "第三人称主角 (Hero)",
-        .bone_name = socket_bone,
-        .local_offset = {0.0f, -0.35f, 0.22f},
-        .local_euler_deg = {-65.0f, 0.0f, 0.0f},
+        .bone_name = right_pose.bone_name,
+        .local_offset = right_pose.local_offset,
+        .local_euler_deg = right_pose.local_euler_deg,
         .enabled = true,
         .follow_rotation = true,
         .weapon_set = 1,
     });
-    // 让剑柄落在手骨原点，沿剑身方向移开模型中心。
-    if (!active_character_.empty()) {
+    // 让剑柄落在手骨原点，沿剑身方向移开模型中心（兼容未含 anchor 命名但已切换外部高模的情况）。
+    if (!active_character_.empty() &&
+        !right_pose.bone_name.ends_with(".r") && !right_pose.bone_name.ends_with(".R") &&
+        !right_pose.bone_name.ends_with(".l") && !right_pose.bone_name.ends_with(".L")) {
         auto& hand = scene().world().get<vx::engine::BoneSocketComponent>(weapon_e);
         hand.local_euler_deg = {-90,0,0};
         hand.local_offset = {0,0,-0.34f};
     }
     // 同一角色的两套挂点跟随战斗状态切换，存档后由播放器还原。
-    const auto add_blade = [&](std::string name, const std::string& bone, bool great) {
+    const auto add_blade = [&](std::string name, const vx::engine::WeaponSocketPose& pose, bool left_offhand, bool great) {
         const auto blade = spawn_primitive(std::move(name), "primitive:cube", vx::engine::TextureAssetHandle::invalid(),
             {0,1,0}, great ? vx::math::Vec3{0.20f,1.55f,0.10f} : vx::math::Vec3{0.06f,0.95f,0.08f},
             great ? vx::math::Color{1.0f,0.52f,0.14f,1} : vx::math::Color{0.32f,0.92f,1,1},
             0.72f,0.18f,1.6f,false,vx::physics::BodyType::Static);
         scene().world().remove<vx::engine::RigidBodyComponent>(blade);
         auto socket = scene().world().get<vx::engine::BoneSocketComponent>(weapon_e);
-        socket.bone_name = bone;
-        if (!great && !active_character_.empty()) {
+        socket.bone_name = pose.bone_name;
+        socket.local_offset = pose.local_offset;
+        socket.local_euler_deg = pose.local_euler_deg;
+        const bool is_blender_hand = pose.bone_name.ends_with(".r") || pose.bone_name.ends_with(".R") ||
+                                     pose.bone_name.ends_with(".l") || pose.bone_name.ends_with(".L");
+        if (left_offhand && !active_character_.empty() && !is_blender_hand) {
             socket.local_euler_deg = {90,0,0};
             socket.local_offset = {0,0,0.34f};
         }
         if (great) {
             socket.weapon_set = 2;
-            socket.local_offset = active_character_.empty() ? vx::math::Vec3{0,-0.57f,0.38f} : vx::math::Vec3{0,0,-0.59f};
+            if (!is_blender_hand) {
+                socket.local_offset = active_character_.empty() ? vx::math::Vec3{0,-0.57f,0.38f} : vx::math::Vec3{0,0,-0.59f};
+            }
         }
         scene().world().emplace<vx::engine::BoneSocketComponent>(blade, std::move(socket));
     };
-    constexpr std::array<std::string_view,6> left_names{"LeftHand","Hand_L","HandL","L_Hand","WristL","LeftWrist"};
-    const auto left_hand = vx::engine::resolve_socket_bone_name(*hero_asset, left_names, "leftarm");
-    if (!left_hand.empty() && left_hand != socket_bone) add_blade("左手能量剑", left_hand, false);
-    add_blade("双手巨剑", socket_bone, true);
+    if (!left_pose.bone_name.empty() && left_pose.bone_name != socket_bone) add_blade("左手能量剑", left_pose, true, false);
+    add_blade("双手巨剑", great_pose, false, true);
     const auto tip_e = scene().spawn("剑尖粒子 (BladeTipVfx)")
                            .with_parent(weapon_e)
                            .with_position({0.0f, 0.55f, 0.0f})

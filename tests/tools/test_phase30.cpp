@@ -710,4 +710,97 @@ const test::TestRegistrar kPhase30WaterShoreExitAndStability{
         test::expect_true(!cave_ws.in_water);
     }};
 
+const test::TestRegistrar kHighPolySocketAndModes{
+    "phase30", "high_poly_weapon_socket_and_locomotion_modes", [] {
+        // 1. 验证三套不同骨骼命名风格（anchor / Blender .R/.L / WoW）的武器挂点智能识别
+        auto make_named_rig = [](std::initializer_list<std::string_view> names) {
+            SkeletonAsset rig{};
+            for (const auto n : names) {
+                Joint j{};
+                j.name = std::string{n};
+                j.parent_index = rig.skeleton.joints.empty() ? -1 : 0;
+                rig.skeleton.joints.push_back(std::move(j));
+            }
+            return rig;
+        };
+        const auto rig_anchor = make_named_rig({"root", "r_hand_anchor", "l_hand_anchor"});
+        const auto rig_blender = make_named_rig({"hip", "hand.R", "hand.L"});
+        const auto rig_wow = make_named_rig({"Hips", "RightHand", "LeftHand"});
+
+        test::expect_eq(resolve_socket_bone_name(rig_anchor), std::string{"r_hand_anchor"});
+        test::expect_eq(resolve_left_socket_bone_name(rig_anchor), std::string{"l_hand_anchor"});
+        test::expect_eq(resolve_socket_bone_name(rig_blender), std::string{"hand.R"});
+        test::expect_eq(resolve_left_socket_bone_name(rig_blender), std::string{"hand.L"});
+        test::expect_eq(resolve_socket_bone_name(rig_wow), std::string{"RightHand"});
+        test::expect_eq(resolve_left_socket_bone_name(rig_wow), std::string{"LeftHand"});
+
+        for (const auto* rig : {&rig_anchor, &rig_blender, &rig_wow}) {
+            const auto rp = resolve_weapon_socket_pose(*rig, false, false);
+            const auto lp = resolve_weapon_socket_pose(*rig, true, false);
+            const auto gp = resolve_weapon_socket_pose(*rig, false, true);
+            test::expect_true(!rp.bone_name.empty() && !lp.bone_name.empty() && rp.bone_name != lp.bone_name);
+            test::expect_true(std::isfinite(rp.local_offset.z) && std::isfinite(gp.local_euler_deg.x));
+        }
+
+        // 2. 在无缝大世界场景中验证武器挂点 + Foot IK + 陆行/游泳/飞行三态全链路无 NaN
+        io::VirtualFileSystem vfs;
+        auto device = rhi::create_null_device("phase30_high_poly");
+        AssetManager assets{*device, vfs};
+        physics::PhysicsWorld physics;
+        Scene scene;
+        SeamlessWorldManager mgr;
+        const auto h = setup_wow_seamless_world(scene, assets, physics, mgr, true);
+        auto* anim = scene.world().try_get<AnimatorComponent>(h.hero);
+        auto* cc = scene.world().try_get<CharacterControllerComponent>(h.hero);
+        auto* tf = scene.world().try_get<TransformComponent>(h.hero);
+        test::require_true(anim != nullptr && cc != nullptr && tf != nullptr && anim->asset != nullptr);
+
+        anim->foot_ik.enabled = true;
+        anim->facial.auto_blink = true;
+        const auto wp = resolve_weapon_socket_pose(*anim->asset, false, false);
+        const auto blade = scene.spawn("TestBlade").entity();
+        scene.world().emplace<BoneSocketComponent>(blade, BoneSocketComponent{
+            .target_entity = h.hero,
+            .target_name = "Hero",
+            .bone_name = wp.bone_name,
+            .local_offset = wp.local_offset,
+            .local_euler_deg = wp.local_euler_deg,
+            .enabled = true,
+            .follow_rotation = true,
+        });
+
+        constexpr f32 kDt = 1.0f / 60.0f;
+        const auto step_phase = [&](math::Vec3 pos, MovementMode mode, int frames) {
+            tf->set_position(pos);
+            cc->movement_mode = mode;
+            cc->velocity = math::Vec3::zero();
+            cc->move_input = {0.0f, 1.0f};
+            for (int i = 0; i < frames; ++i) {
+                step_character_controller(*tf, *cc, anim, physics, kDt, h.hero);
+                advance_animator(*anim, kDt);
+                apply_character_ik(*anim, *tf, &physics, kDt, h.hero, cc->grounded);
+                scene.update_transforms();
+                sync_bone_sockets(scene);
+            }
+            const auto& btf = scene.world().get<TransformComponent>(blade);
+            test::expect_true(std::isfinite(btf.world_matrix.cols[3].x) &&
+                              std::isfinite(btf.world_matrix.cols[3].y) &&
+                              std::isfinite(btf.world_matrix.cols[3].z));
+            const f32 dist = math::length(btf.world_matrix.cols[3].xyz() - tf->world_matrix.cols[3].xyz());
+            test::expect_true(dist < 3.0f);
+        };
+
+        step_phase(WowLandmarkLayout::kHeroSpawn, MovementMode::Ground, 10);
+        step_phase(WowLandmarkLayout::kUnderwaterRuinsOrigin + math::Vec3{0.0f, 4.0f, 0.0f}, MovementMode::Swimming, 10);
+        step_phase(WowLandmarkLayout::kFloatingIslandOrigin + math::Vec3{0.0f, 6.0f, 0.0f}, MovementMode::Flying, 10);
+
+        // 3. 验证 TAA 默认开启并产出有限非零亚像素抖动
+        PostProcessConfig pp{};
+        test::expect_true(pp.enable_taa);
+        const auto j1 = pp.temporal_jitter(1);
+        const auto j2 = pp.temporal_jitter(2);
+        test::expect_true(std::isfinite(j1.x) && std::isfinite(j1.y));
+        test::expect_true(std::abs(j1.x - j2.x) > 1e-6f || std::abs(j1.y - j2.y) > 1e-6f);
+    }};
+
 } // namespace

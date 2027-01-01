@@ -1228,6 +1228,28 @@ const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regr
     test::expect_eq(warm->asset.morph_targets.size(), sk.morph_targets.size());
     log::info("[Tifa .vxskin] 冷加载 {:.2f} ms | 命中加载 {:.2f} ms | 缓存 {:.2f} MiB",
               cold->load_ms, warm->load_ms, static_cast<double>(warm->cache_bytes) / 1048576.0);
+
+    // 验证 Tifa_Test.glb 左右手武器挂点自动识别与陆行/奔跑/游泳/飞行状态驱动无 NaN
+    const auto r_pose = resolve_weapon_socket_pose(sk, false, false);
+    const auto l_pose = resolve_weapon_socket_pose(sk, true, false);
+    test::expect_true(!r_pose.bone_name.empty() && !l_pose.bone_name.empty() && r_pose.bone_name != l_pose.bone_name);
+    test::expect_true(std::isfinite(r_pose.local_offset.z) && std::isfinite(r_pose.local_euler_deg.x));
+    test::expect_true(std::isfinite(l_pose.local_offset.z) && std::isfinite(l_pose.local_euler_deg.x));
+
+    CharacterControllerComponent tifa_cc{};
+    apply_wow_character_preset(tifa_cc);
+    tifa_cc.model_yaw_offset_deg = estimate_model_yaw_offset_deg(sk);
+    apply_character_locomotion(*anim, tifa_cc);
+    for (const auto mode : {MovementMode::Ground, MovementMode::Swimming, MovementMode::Flying}) {
+        tifa_cc.movement_mode = mode;
+        anim->state_machine.set_float("speed", mode == MovementMode::Ground ? 7.0f : 3.5f);
+        anim->state_machine.set_bool("grounded", mode == MovementMode::Ground);
+        anim->state_machine.set_bool("swimming", mode == MovementMode::Swimming);
+        anim->state_machine.set_bool("flying", mode == MovementMode::Flying);
+        advance_animator(*anim, 1.0f / 60.0f);
+        test::expect_true(std::isfinite(anim->global_bone_poses[j_head].cols[3].x) &&
+                          std::isfinite(anim->global_bone_poses[j_head].cols[3].y));
+    }
 }};
 
 const test::TestRegistrar kSpringChainCollision{"tools", "spring_chain_cloth_capsule_collision", [] {

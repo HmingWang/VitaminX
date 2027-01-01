@@ -63,20 +63,40 @@ protected:
                 return st;
             }
         }
+#if defined(VX_PROJECT_ROOT)
+        const std::filesystem::path cache_dir = std::filesystem::path{VX_PROJECT_ROOT} / "build/Cache/Models";
+#else
+        const std::filesystem::path cache_dir = std::filesystem::path{"Cache/Models"};
+#endif
+        std::filesystem::create_directories(cache_dir, ec);
+        if (!ec) {
+            if (auto st = vfs.mount("/cache", std::make_shared<vx::io::PhysicalMount>(cache_dir, false)); st) {
+                cache_mounted_ = true;
+            }
+        }
         return vx::ok();
     }
 
     vx::Status on_init() override {
         vx::log::CategoryLogger log{"third_person"};
+        if (cache_mounted_) {
+            assets().set_model_cache_dir("/cache");
+        }
 
-        // 1. 加载骨骼模型（优先外部 glTF/GLB，如 bloodelffemale_hd.glb；缺失时回退 13 骨骼程序化人形）
+        // 1. 加载骨骼模型（优先外部 glTF/GLB，支持 .vxskin 磁盘缓存；缺失时回退 13 骨骼程序化人形）
         std::shared_ptr<vx::engine::SkeletonAsset> hero_asset;
         std::string hero_asset_key = "procedural:demo_humanoid";
         if (!model_file_name_.empty()) {
             const std::string vfs_path = std::format("/models/{}", model_file_name_);
             if (vx::engine::has_gltf_skin(vfs(), vfs_path)) {
-                if (auto loaded = vx::engine::load_gltf_skinned_asset(vfs(), vfs_path)) {
-                    hero_asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(*loaded));
+                if (auto loaded = vx::engine::load_gltf_skinned_asset_cached(
+                        vfs(), vfs_path, assets().model_cache_dir())) {
+                    log.info("蒙皮模型 {} | {} {:.2f} ms | 缓存 {:.2f} MiB",
+                             model_file_name_,
+                             loaded->disk_hit ? "磁盘命中" : "源文件导入",
+                             loaded->load_ms,
+                             static_cast<double>(loaded->cache_bytes) / 1048576.0);
+                    hero_asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(loaded->asset));
                     hero_asset_key = vfs_path;
                     loaded_external_model_ = true;
                 } else {
@@ -156,7 +176,9 @@ protected:
 
         // 5. 第三人称主角实体（AnimatorComponent + CharacterControllerComponent）
         const auto bindings = vx::engine::resolve_locomotion_clips(*hero_asset);
-        socket_bone_name_ = vx::engine::resolve_socket_bone_name(*hero_asset);
+        const auto right_pose = vx::engine::resolve_weapon_socket_pose(*hero_asset, false, false);
+        const auto left_pose = vx::engine::resolve_weapon_socket_pose(*hero_asset, true, false);
+        socket_bone_name_ = right_pose.bone_name;
 
         hero_entity_ = scene().spawn("Hero").with_position({0.0f, 0.02f, 2.0f}).entity();
         vx::engine::AnimatorComponent anim{};
@@ -165,6 +187,8 @@ protected:
         anim.metallic = 0.25f;
         anim.roughness = 0.48f;
         anim.emissive_strength = 0.12f;
+        anim.foot_ik.enabled = true;
+        anim.facial.auto_blink = true;
         vx::engine::configure_locomotion_state_machine(anim, bindings, 0.20f, 3.6f);
         scene().world().emplace<vx::engine::AnimatorComponent>(hero_entity_, std::move(anim));
         scene().world().emplace<vx::engine::BoundsComponent>(hero_entity_, vx::engine::BoundsComponent{
@@ -264,12 +288,30 @@ protected:
         scene().world().emplace<vx::engine::BoneSocketComponent>(weapon_entity_, vx::engine::BoneSocketComponent{
             .target_entity = hero_entity_,
             .target_name = "Hero",
-            .bone_name = socket_bone_name_,
-            .local_offset = {0.0f, -0.35f, 0.22f},
-            .local_euler_deg = {-65.0f, 0.0f, 0.0f},
+            .bone_name = right_pose.bone_name,
+            .local_offset = right_pose.local_offset,
+            .local_euler_deg = right_pose.local_euler_deg,
             .enabled = true,
             .follow_rotation = true,
         });
+        if (!left_pose.bone_name.empty() && left_pose.bone_name != right_pose.bone_name) {
+            const auto offhand_e = scene().spawn("OffhandBlade")
+                                       .with_scale({0.055f, 0.85f, 0.07f})
+                                       .with_mesh(sword_mesh, {0.42f, 0.78f, 1.0f, 1.0f}, true, sword_data.bounds)
+                                       .entity();
+            scene().world().get<vx::engine::MeshRendererComponent>(offhand_e).material = {
+                .metallic = 0.72f, .roughness = 0.18f, .ao = 1.0f, .emissive_strength = 1.4f,
+            };
+            scene().world().emplace<vx::engine::BoneSocketComponent>(offhand_e, vx::engine::BoneSocketComponent{
+                .target_entity = hero_entity_,
+                .target_name = "Hero",
+                .bone_name = left_pose.bone_name,
+                .local_offset = left_pose.local_offset,
+                .local_euler_deg = left_pose.local_euler_deg,
+                .enabled = true,
+                .follow_rotation = true,
+            });
+        }
 
         scene().spawn("BladeGuard")
             .with_parent(weapon_entity_)
@@ -448,14 +490,19 @@ protected:
     }
 
     void on_pre_render() override {
-        if (!show_debug_gizmos_) return;
         const auto* hero_tf = scene().world().try_get<vx::engine::TransformComponent>(hero_entity_);
         const auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(hero_entity_);
         const auto* arm = scene().world().try_get<vx::engine::SpringArmCameraComponent>(camera_entity_);
         const auto* cam_tf = scene().world().try_get<vx::engine::TransformComponent>(camera_entity_);
-        if (!hero_tf || !cc) return;
+        if (!hero_tf) return;
 
         auto& dbg = renderer().debug_draw();
+        if (show_spring_physics_) {
+            if (const auto* anim = scene().world().try_get<vx::engine::AnimatorComponent>(hero_entity_)) {
+                vx::engine::draw_animator_spring_debug(*anim, hero_tf->world_matrix, dbg, true, true);
+            }
+        }
+        if (!show_debug_gizmos_ || !cc) return;
         const vx::math::Vec3 foot = hero_tf->local.position;
         const vx::math::Vec3 cap_min = foot + vx::math::Vec3{-cc->capsule_radius, 0.0f, -cc->capsule_radius};
         const vx::math::Vec3 cap_max = foot + vx::math::Vec3{
@@ -484,7 +531,7 @@ protected:
             return;
         }
         const auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(hero_entity_);
-        const auto* anim = scene().world().try_get<vx::engine::AnimatorComponent>(hero_entity_);
+        auto* anim = scene().world().try_get<vx::engine::AnimatorComponent>(hero_entity_);
         const auto* arm = scene().world().try_get<vx::engine::SpringArmCameraComponent>(camera_entity_);
 
         ui_ctx.label(std::format("模型: {}", loaded_external_model_ ? model_file_name_ : "程序化战斗人形 (10动作)"));
@@ -510,6 +557,11 @@ protected:
         ui_ctx.label(std::format("命中: {} | 击杀: {}", combat_state().total_hits, combat_state().total_kills),
                      {1.0f, 0.84f, 0.36f, 1.0f});
         ui_ctx.toggle_switch("显示调试线框 [F3]", show_debug_gizmos_);
+        ui_ctx.toggle_switch("显示物理骨链/胶囊", show_spring_physics_);
+        if (anim) {
+            ui_ctx.toggle_switch("启用足部贴地 IK", anim->foot_ik.enabled);
+        }
+        ui_ctx.toggle_switch("启用 TAA 时域抗锯齿", renderer().post_process().enable_taa);
         ui_ctx.label("战斗: Tab/点击选目标 | 1-4 技能 | Esc 取消", {0.68f, 0.74f, 0.82f, 1.0f});
         ui_ctx.label("移动: W/S/A/D/Q/E | Alt 走跑 | 右键转向", {0.68f, 0.74f, 0.82f, 1.0f});
         ui_ctx.end_window();
@@ -520,7 +572,9 @@ private:
     std::string model_file_name_{};
     std::string socket_bone_name_{};
     bool loaded_external_model_{false};
+    bool cache_mounted_{false};
     bool show_debug_gizmos_{true};
+    bool show_spring_physics_{false};
     bool show_debug_panel_{true};
     bool autoplay_jumped_{false};
     bool autoplay_targeted_{false};

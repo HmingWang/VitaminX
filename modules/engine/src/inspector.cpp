@@ -922,6 +922,10 @@ void draw_bone_socket_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selecte
         if (ui.button("自动识别右手骨骼")) {
             bs->bone_name = resolve_socket_bone_name(*target_anim->asset);
         }
+        ui.same_line();
+        if (ui.button("自动识别左手骨骼")) {
+            bs->bone_name = resolve_left_socket_bone_name(*target_anim->asset);
+        }
     } else {
         std::string bn = bs->bone_name;
         if (ui.text_input("骨骼名称 (bone_name)", bn)) {

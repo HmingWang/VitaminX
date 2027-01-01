@@ -15,6 +15,7 @@
 //   RetargetOptions, retarget_humanoid_clips(), retarget_gltf_clips_into()
 //   apply_character_ik()
 //   resolve_locomotion_clips(), resolve_socket_bone_name()
+//   WeaponSocketPose, resolve_left_socket_bone_name(), resolve_weapon_socket_pose()
 //   configure_locomotion_state_machine(), apply_character_locomotion()
 //   fit_capsule_to_bounds(), estimate_model_yaw_offset_deg(), apply_character_rotation()
 //   resolve_spring_arm_target(), preview_spring_arm_camera()
@@ -383,6 +384,25 @@ std::string resolve_socket_bone_name(
     const SkeletonAsset& asset,
     std::span<const std::string_view> preferred = {},
     std::string_view fallback_substring = "Hand");
+
+// 武器骨骼挂点推荐配置（骨骼名 + 局部偏移 + 局部欧拉角）
+struct WeaponSocketPose {
+    std::string bone_name{};
+    math::Vec3 local_offset{0.0f, -0.35f, 0.22f};
+    math::Vec3 local_euler_deg{-65.0f, 0.0f, 0.0f};
+};
+
+// 自动识别左手武器挂点骨骼（优先 l_hand_anchor / LeftHand / hand.L 等）
+std::string resolve_left_socket_bone_name(
+    const SkeletonAsset& asset,
+    std::span<const std::string_view> preferred = {},
+    std::string_view fallback_substring = "leftarm");
+
+// 根据骨架风格自动推荐主/副手或双手巨剑的挂点骨骼与局部偏移旋转
+WeaponSocketPose resolve_weapon_socket_pose(
+    const SkeletonAsset& asset,
+    bool is_left = false,
+    bool is_greatsword = false);
 
 // 基于动作剪辑绑定构建 Idle/Walk/Run/Jump/Attack 移动融合状态机
 void configure_locomotion_state_machine(

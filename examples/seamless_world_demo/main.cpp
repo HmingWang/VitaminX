@@ -24,6 +24,7 @@ struct DemoOptions {
     std::filesystem::path exe_dir{};
     std::string capture{};
     std::string view{"inn"};
+    std::string model_path{};
     bool autoplay{false};
     bool headless{false};
     bool use_null{false};
@@ -47,10 +48,24 @@ protected:
                 return st;
             }
         }
+#if defined(VX_PROJECT_ROOT)
+        const std::filesystem::path cache_dir = std::filesystem::path{VX_PROJECT_ROOT} / "build/Cache/Models";
+#else
+        const std::filesystem::path cache_dir = std::filesystem::path{"Cache/Models"};
+#endif
+        std::filesystem::create_directories(cache_dir, ec);
+        if (!ec) {
+            if (auto st = vfs.mount("/cache", std::make_shared<vx::io::PhysicalMount>(cache_dir, false)); st) {
+                cache_mounted_ = true;
+            }
+        }
         return vx::ok();
     }
 
     vx::Status on_init() override {
+        if (cache_mounted_) {
+            assets().set_model_cache_dir("/cache");
+        }
         handles_ = vx::engine::setup_wow_seamless_world(
             scene(), assets(), physics(), seamless_world(), true);
 
@@ -68,31 +83,73 @@ protected:
                 .position = eye, .fov_y_deg = cam.fov_y_deg, .near_plane = cam.near_plane});
         }
 
-        // 若本地存在 bloodelffemale_hd.glb，可选自动挂载（未存在时无缝使用程序化战斗人形）
-        auto glb_path = options_.exe_dir / "models/bloodelffemale_hd.glb";
+        // 若指定 --model= 或本地存在 bloodelffemale_hd.glb，自动挂载并启用 .vxskin 缓存（否则回退程序化战斗人形）
+        auto glb_path = options_.model_path.empty()
+            ? (options_.exe_dir / "models/bloodelffemale_hd.glb")
+            : std::filesystem::path{options_.model_path};
 #if defined(VX_PROJECT_ROOT)
-        if (!portable_) glb_path = std::filesystem::path{VX_PROJECT_ROOT} / "editor/assets/bloodelffemale_hd.glb";
+        if (options_.model_path.empty() && !portable_) {
+            glb_path = std::filesystem::path{VX_PROJECT_ROOT} / "editor/assets/bloodelffemale_hd.glb";
+        }
 #endif
         std::error_code ec;
-        if (std::filesystem::exists(glb_path, ec)) {
+        if (!glb_path.empty() && std::filesystem::exists(glb_path, ec)) {
+            const std::string model_name = glb_path.filename().string();
+            const std::string vfs_model_path = std::format("/models/{}", model_name);
             if (auto st = vfs().mount("/models", std::make_shared<vx::io::PhysicalMount>(glb_path.parent_path(), true)); st) {
-                if (vx::engine::has_gltf_skin(vfs(), "/models/bloodelffemale_hd.glb")) {
-                    if (auto loaded = vx::engine::load_gltf_skinned_asset(vfs(), "/models/bloodelffemale_hd.glb")) {
-                        auto asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(*loaded));
+                if (vx::engine::has_gltf_skin(vfs(), vfs_model_path)) {
+                    if (auto loaded = vx::engine::load_gltf_skinned_asset_cached(
+                            vfs(), vfs_model_path, assets().model_cache_dir())) {
+                        auto asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(loaded->asset));
                         if (auto* anim = scene().world().try_get<vx::engine::AnimatorComponent>(handles_.hero)) {
                             anim->asset = asset;
-                            anim->asset_path = "/models/bloodelffemale_hd.glb";
+                            anim->asset_path = vfs_model_path;
                             anim->state_machine.states.clear();
+                            if (auto* bounds = scene().world().try_get<vx::engine::BoundsComponent>(handles_.hero);
+                                bounds && asset->bounds.is_valid()) {
+                                bounds->local_bounds = asset->bounds;
+                            }
                             if (auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(handles_.hero)) {
                                 cc->model_yaw_offset_deg = vx::engine::estimate_model_yaw_offset_deg(*asset);
                                 vx::engine::apply_character_locomotion(*anim, *cc);
                             }
                             vx::engine::advance_animator(*anim, 0.0f);
-                            vx::log::info("[SeamlessDemo] 已加载角色模型，使用随包资源={}", portable_);
+                            active_model_name_ = model_name;
+                            vx::log::info("[SeamlessDemo] 已加载角色模型 {} | {} {:.2f} ms | 缓存 {:.2f} MiB | 随包={}",
+                                          model_name,
+                                          loaded->disk_hit ? "磁盘命中" : "源文件导入",
+                                          loaded->load_ms,
+                                          static_cast<double>(loaded->cache_bytes) / 1048576.0,
+                                          portable_);
                         }
                     }
                 }
             }
+        }
+        // 为主角启用足部贴地 IK、自动眨眼并挂载自动适配风格的右手武器
+        if (auto* anim = scene().world().try_get<vx::engine::AnimatorComponent>(handles_.hero); anim && anim->asset) {
+            anim->foot_ik.enabled = true;
+            anim->facial.auto_blink = true;
+            const auto right_pose = vx::engine::resolve_weapon_socket_pose(*anim->asset, false, false);
+            const auto sword_data = vx::engine::make_cube(1.0f, {0.32f, 0.92f, 1.0f, 1.0f});
+            const auto sword_mesh = *assets().get_or_create_mesh("sw_hero_blade", sword_data);
+            const auto weapon_e = scene().spawn("HeroBlade")
+                                      .with_scale({0.06f, 0.95f, 0.08f})
+                                      .with_mesh(sword_mesh, {0.35f, 0.94f, 1.0f, 1.0f}, true, sword_data.bounds)
+                                      .entity();
+            scene().world().get<vx::engine::MeshRendererComponent>(weapon_e).material = {
+                .metallic = 0.72f, .roughness = 0.18f, .ao = 1.0f, .emissive_strength = 1.6f,
+            };
+            scene().world().emplace<vx::engine::BoneSocketComponent>(weapon_e, vx::engine::BoneSocketComponent{
+                .target_entity = handles_.hero,
+                .target_name = "Hero",
+                .bone_name = right_pose.bone_name,
+                .local_offset = right_pose.local_offset,
+                .local_euler_deg = right_pose.local_euler_deg,
+                .enabled = true,
+                .follow_rotation = true,
+            });
+            vx::engine::sync_bone_sockets(scene());
         }
         vx::log::info("[SeamlessDemo] 无缝大世界初始化完成: 已预热 {} 个地块, BVH 碰撞体 {} 个",
                       seamless_world().stats().loaded_tiles, physics().static_mesh_count());
@@ -160,6 +217,15 @@ protected:
         }
     }
 
+    void on_pre_render() override {
+        if (!show_spring_physics_) return;
+        const auto* tf = scene().world().try_get<vx::engine::TransformComponent>(handles_.hero);
+        const auto* anim = scene().world().try_get<vx::engine::AnimatorComponent>(handles_.hero);
+        if (tf && anim) {
+            vx::engine::draw_animator_spring_debug(*anim, tf->world_matrix, renderer().debug_draw(), true, true);
+        }
+    }
+
     void on_ui(vx::ui::UiContext& ui) override {
         const auto fb = window() ? window()->framebuffer_size() : vx::math::Vec2u{1280, 720};
         const auto lg = window() ? window()->size() : fb;
@@ -216,6 +282,13 @@ protected:
             if (ui.button("矿洞溶洞大厅")) teleport(vx::engine::WowLandmarkLayout::kCaveMouthCenter + vx::math::Vec3{0.0f, -12.6f, -36.0f});
             if (ui.button("无尽之海 (水下遗迹)")) teleport(vx::engine::WowLandmarkLayout::kUnderwaterRuinsOrigin + vx::math::Vec3{0.0f, 4.0f, 0.0f});
             if (ui.button("云巅浮空岛 (+42m)")) teleport(vx::engine::WowLandmarkLayout::kFloatingIslandOrigin + vx::math::Vec3{0.0f, 1.2f, 0.0f});
+            ui.separator();
+            ui.label(std::format("角色模型: {}", active_model_name_.empty() ? "程序化战斗人形" : active_model_name_));
+            ui.checkbox("显示物理/胶囊", show_spring_physics_);
+            if (auto* anim = scene().world().try_get<vx::engine::AnimatorComponent>(handles_.hero)) {
+                ui.checkbox("启用足部 IK", anim->foot_ik.enabled);
+            }
+            ui.checkbox("启用 TAA", renderer().post_process().enable_taa);
             ui.end_window();
         }
     }
@@ -223,6 +296,9 @@ protected:
 private:
     DemoOptions options_{};
     bool portable_{false};
+    bool cache_mounted_{false};
+    bool show_spring_physics_{false};
+    std::string active_model_name_{};
     vx::engine::SeamlessWowWorldHandles handles_{};
     bool show_telemetry_{true};
     vx::f32 auto_timer_{0.0f};
@@ -245,6 +321,7 @@ int main(int argc, char** argv) {
         const auto arg = std::filesystem::path{argv[i]}.string();
         if (arg.starts_with("--capture=")) opts.capture = arg.substr(10);
         else if (arg.starts_with("--view=")) opts.view = arg.substr(7);
+        else if (arg.starts_with("--model=")) opts.model_path = arg.substr(8);
         else if (arg == "--autoplay") opts.autoplay = true;
         else if (arg == "--headless") opts.headless = true;
         else if (arg == "--null") {

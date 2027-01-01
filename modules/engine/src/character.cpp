@@ -1918,8 +1918,10 @@ std::string resolve_socket_bone_name(
         return {};
     }
 
-    static constexpr std::array<std::string_view, 9> kDefaultPreferred{
-        "RightHand", "Hand_R", "HandR", "R_Hand", "WristR", "RightWrist", "WeaponR", "bone_hand_r", "Crown",
+    static constexpr std::array<std::string_view, 13> kDefaultPreferred{
+        "r_hand_anchor", "hand_anchor.r", "weapon_r", "WeaponR",
+        "RightHand", "hand.r", "Hand_R", "HandR", "R_Hand",
+        "WristR", "RightWrist", "bone_hand_r", "Crown",
     };
     const std::span<const std::string_view> candidates =
         preferred.empty() ? std::span<const std::string_view>{kDefaultPreferred} : preferred;
@@ -1963,6 +1965,47 @@ std::string resolve_socket_bone_name(
     // 4. 最终回退到中上段或末尾有效骨骼
     const usize fallback_idx = std::min(asset.skeleton.joints.size() / 2u, asset.skeleton.joints.size() - 1u);
     return asset.skeleton.joints[fallback_idx].name;
+}
+
+std::string resolve_left_socket_bone_name(
+    const SkeletonAsset& asset,
+    std::span<const std::string_view> preferred,
+    std::string_view fallback_substring) {
+    static constexpr std::array<std::string_view, 12> kLeftPreferred{
+        "l_hand_anchor", "hand_anchor.l", "weapon_l", "WeaponL",
+        "LeftHand", "hand.l", "Hand_L", "HandL", "L_Hand",
+        "WristL", "LeftWrist", "bone_hand_l",
+    };
+    return resolve_socket_bone_name(
+        asset,
+        preferred.empty() ? std::span<const std::string_view>{kLeftPreferred} : preferred,
+        fallback_substring);
+}
+
+WeaponSocketPose resolve_weapon_socket_pose(
+    const SkeletonAsset& asset,
+    bool is_left,
+    bool is_greatsword) {
+    WeaponSocketPose pose{};
+    pose.bone_name = is_left
+        ? resolve_left_socket_bone_name(asset)
+        : resolve_socket_bone_name(asset);
+    const std::string lc = to_lower_ascii(pose.bone_name);
+    if (lc.find("anchor") != std::string::npos || lc.find("weapon") != std::string::npos) {
+        pose.local_euler_deg = {is_left ? 90.0f : -90.0f, 0.0f, 0.0f};
+        pose.local_offset = {0.0f, 0.0f, is_greatsword ? -0.59f : (is_left ? 0.34f : -0.34f)};
+    } else if (lc.ends_with(".r") || lc.ends_with(".l")) {
+        // Blender / DAZ / FF7 高模手骨风格
+        pose.local_euler_deg = {90.0f, 0.0f, 0.0f};
+        pose.local_offset = {0.0f, 0.06f, is_greatsword ? 0.52f : 0.32f};
+    } else {
+        // 传统 WoW / 程序化骨架风格
+        pose.local_euler_deg = {-65.0f, 0.0f, 0.0f};
+        pose.local_offset = is_greatsword
+            ? math::Vec3{0.0f, -0.57f, 0.38f}
+            : math::Vec3{0.0f, -0.35f, 0.22f};
+    }
+    return pose;
 }
 
 void configure_locomotion_state_machine(
