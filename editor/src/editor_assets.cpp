@@ -124,7 +124,8 @@ void VitaminXEditorApp::spawn_gltf_from_vfs(
 
         const auto before = scene().to_json();
         const vx::f32 auto_yaw_offset = vx::engine::estimate_model_yaw_offset_deg(*skel_asset);
-        auto root_builder = scene().spawn(base_name).with_position(pos);
+        auto root_builder = scene().spawn(base_name).with_position(pos).with_scale(
+            vx::math::Vec3{vx::engine::model_import_scale(skel_asset->bounds, model_unit_)});
         if (std::abs(auto_yaw_offset) > 1e-3f) {
             root_builder.with_rotation(vx::math::Quat::from_axis_angle(
                 vx::math::Vec3::up(), vx::math::to_radians(auto_yaw_offset)));
@@ -170,6 +171,10 @@ void VitaminXEditorApp::spawn_gltf_from_vfs(
         return;
     }
     const auto& gltf = *gltf_res;
+    vx::log::info("[模型] {} | {} {:.2f} 毫秒 | 网格 {:.2f} MiB | 纹理含多级采样 {:.2f} MiB | 磁盘缓存 {:.2f} MiB",
+                  base_name, gltf.memory_hit ? "内存复用" : gltf.disk_hit ? "磁盘命中" : "源文件导入", gltf.load_ms,
+                  static_cast<double>(gltf.mesh_bytes)/1048576, static_cast<double>(gltf.texture_bytes)/1048576,
+                  static_cast<double>(gltf.cache_bytes)/1048576);
     const auto before = scene().to_json();
 
     auto attach_part = [&](vx::ecs::Entity target, const vx::engine::LoadedGltfPart& part) {
@@ -180,6 +185,7 @@ void VitaminXEditorApp::spawn_gltf_from_vfs(
             .mesh_asset = part.mesh_key,
             .texture_asset = part.albedo_key,
             .normal_texture_asset = part.normal_key,
+            .normal_scale = part.normal_scale,
             .tint = part.base_color,
             .visible = true,
             .material = {
@@ -195,7 +201,8 @@ void VitaminXEditorApp::spawn_gltf_from_vfs(
         }
     };
 
-    auto root_builder = scene().spawn(base_name).with_position(pos);
+    auto root_builder = scene().spawn(base_name).with_position(pos).with_scale(
+            vx::math::Vec3{vx::engine::model_import_scale(gltf.bounds, model_unit_)});
     if (parent.is_valid() && scene().world().alive(parent)) {
         root_builder.with_parent(parent);
     }

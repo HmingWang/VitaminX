@@ -238,6 +238,19 @@ struct TextureDesc {
     std::string debug_name{};
 };
 
+// 上传数据按从大到小的层级紧密排列，每层长宽减半并向下取整。
+constexpr usize texture_upload_bytes(u32 width, u32 height, u32 bpp, u32 levels) noexcept {
+    if (!width || !height || !bpp || !levels || levels > static_cast<u32>(std::bit_width(std::max(width, height)))) return 0;
+    usize total = 0;
+    for (u32 i = 0; i < levels; ++i) {
+        if ((std::numeric_limits<usize>::max() - total) / bpp / height < width) return 0;
+        total += static_cast<usize>(width) * height * bpp;
+        width = std::max(1u, width / 2);
+        height = std::max(1u, height / 2);
+    }
+    return total;
+}
+
 // 采样器创建描述
 struct SamplerDesc {
     FilterMode min_filter{FilterMode::Linear};
@@ -245,6 +258,8 @@ struct SamplerDesc {
     AddressMode address_u{AddressMode::Repeat};
     AddressMode address_v{AddressMode::Repeat};
     AddressMode address_w{AddressMode::Repeat};
+    f32 max_anisotropy{1.0f};
+    f32 mip_lod_bias{0.0f};
     std::string debug_name{};
 };
 

@@ -316,6 +316,8 @@ std::optional<usize> find_clip_by_priority(
 
 } // namespace
 
+static void append_base_clips(SkeletonAsset& asset);
+
 static SkeletonAsset make_base_humanoid() {
     SkeletonAsset asset{};
 
@@ -371,6 +373,11 @@ static SkeletonAsset make_base_humanoid() {
         asset.bounds.expand(v.position);
     }
 
+    append_base_clips(asset);
+    return asset;
+}
+
+static void append_base_clips(SkeletonAsset& asset) {
     // 0: Stand（呼吸待机）
     {
         AnimationClip clip{.name = "Stand", .duration = 2.0f};
@@ -473,7 +480,6 @@ static SkeletonAsset make_base_humanoid() {
     }
 
     asset.default_clip_index = 0;
-    return asset;
 }
 
 // 只改变髋部与四肢姿态，不移动根骨，水平位移由角色控制器负责。
@@ -507,6 +513,114 @@ SkeletonAsset make_demo_skinned_humanoid() {
     auto asset = make_base_humanoid();
     append_swim_clips(asset);
     return asset;
+}
+
+bool bind_default_humanoid_clips(SkeletonAsset& asset) {
+    const auto& joints = asset.skeleton.joints;
+    const usize n = joints.size();
+    if (!asset.clips.empty() || n < 6 || n > kMaxSkinJoints) return false;
+
+    // 只接受完整别名，避免把辅助骨、扭转骨或小腿当成大腿。
+    std::unordered_map<std::string, usize> names;
+    for (usize i = 0; i < n; ++i) {
+        auto name = to_lower_ascii(joints[i].name);
+        name.erase(0, name.find_last_of(':') + 1);
+        std::erase_if(name, [](char c) { return c == '_' || c == '.' || c == '-' || c == ' '; });
+        for (std::string_view prefix : {"mixamorig", "bip001", "bip01", "jbip", "def"}) {
+            if (name.starts_with(prefix)) name.erase(0, prefix.size());
+        }
+        if (!names.emplace(name, i).second) names[name] = n;
+    }
+    auto find = [&](std::initializer_list<const char*> aliases) {
+        for (auto alias : aliases) {
+            if (auto it = names.find(alias); it != names.end()) return it->second;
+        }
+        return n;
+    };
+    // 下标沿用演示骨架的 13 个槽位，n 表示目标没有对应骨骼。
+    const usize spine_id = find({"spine","spine01","cspine"});
+    // 若同时存在 hip 与叶节点 pelvis，优先选择作为 spine 祖先的髋部骨骼。
+    usize hips_id = n;
+    for (auto alias : {"hips","hip","pelvis","cpelvis"}) {
+        const usize cand = find({alias});
+        if (cand == n) continue;
+        if (hips_id == n) hips_id = cand;
+        if (spine_id != n) {
+            i32 cur = joints[spine_id].parent_index;
+            u32 guard = 0;
+            bool is_ancestor = false;
+            while (cur >= 0 && static_cast<usize>(cur) < n && guard++ < 256u) {
+                if (static_cast<usize>(cur) == cand) {
+                    is_ancestor = true;
+                    break;
+                }
+                cur = joints[static_cast<usize>(cur)].parent_index;
+            }
+            if (is_ancestor) {
+                hips_id = cand;
+                break;
+            }
+        }
+    }
+    const std::array map{
+        n, hips_id, spine_id,
+        find({"chest","upperchest","spine2","spine02","cchest"}), find({"head","chead"}),
+        find({"leftupperarm","leftarm","upperarml","lupperarm","larm"}),
+        find({"leftforearm","leftlowerarm","forearml","lowerarml","lforearm","llowerarm"}), n,
+        find({"rightupperarm","rightarm","upperarmr","rupperarm","rarm"}),
+        find({"rightforearm","rightlowerarm","forearmr","lowerarmr","rforearm","rlowerarm"}), n,
+        find({"leftupleg","leftupperleg","thighl","lthigh","lupperleg","leftleg"}),
+        find({"rightupleg","rightupperleg","thighr","rthigh","rupperleg","rightleg"})};
+    for (auto i : {1, 2, 5, 8, 11, 12}) if (map[i] == n) return false;
+
+    std::array<math::Mat4, kMaxSkinJoints> palette{}, global{};
+    evaluate_animation_ex(asset.skeleton, {}, 0, palette, &global);
+    auto pos = [&](usize i) { return global[map[i]].cols[3].xyz(); };
+    const auto up = math::Vec3::up();
+    const auto right = math::normalize_safe((pos(12) - pos(11)) * math::Vec3{1,0,1}, math::Vec3::right());
+    const auto z = math::cross(right, up);
+    const f32 size = math::length((pos(5) + pos(8)) * 0.5f - pos(1)) / 0.62f;
+    SkeletonAsset source{};
+    append_base_clips(source);
+    append_swim_clips(source);
+    for (auto& clip : source.clips) {
+        std::erase_if(clip.channels, [&](const auto& ch) { return map.at(ch.joint_index) == n; });
+        for (auto& ch : clip.channels) {
+            const auto slot = ch.joint_index;
+            const usize id = map[slot];
+            ch.joint_index = static_cast<u32>(id);
+            const auto& rest = joints[id].rest_local;
+            const auto& basis = global[id].cols;
+            // 将模型空间的动作轴转换到目标关节静息坐标系，保留原有骨骼朝向。
+            auto local = [&](math::Vec3 v) {
+                auto project = [&](usize k) {
+                    return math::dot(math::normalize_safe(basis[k].xyz(), math::Vec3::zero()), v);
+                };
+                return math::Vec3{project(0), project(1), project(2)};
+            };
+            for (auto& p : ch.positions) {
+                const auto delta = local(up) * ((p.y - 0.92f) * size);
+                auto offset = [&](usize k) {
+                    return rest.scale[k] / std::max(1e-6f, math::length(basis[k].xyz()));
+                };
+                p = rest.position + rest.rotation.rotate(delta * math::Vec3{offset(0), offset(1), offset(2)});
+            }
+            // 将展开的上臂收至体侧，再叠加摆臂。
+            auto lower = math::Quat::identity();
+            if ((slot == 5 || slot == 8) && map[slot + 1] != n) {
+                const auto arm = math::normalize_safe(pos(slot + 1) - pos(slot), -up);
+                const auto axis = local(math::cross(arm, -up));
+                lower = math::Quat{axis.x, axis.y, axis.z, 1 - arm.y}.normalize();
+            }
+            for (auto& q : ch.rotations) {
+                const auto axis = local(right * q.x + up * q.y + z * q.z);
+                q = (rest.rotation * math::Quat{axis.x, axis.y, axis.z, q.w} * lower).normalize();
+            }
+        }
+    }
+    asset.clips = std::move(source.clips);
+    asset.default_clip_index = 0;
+    return true;
 }
 
 SkeletonAsset make_demo_combat_humanoid(math::Color armor_color) {

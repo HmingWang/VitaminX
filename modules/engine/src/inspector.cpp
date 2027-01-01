@@ -1088,7 +1088,14 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
                 apply_character_locomotion(*anim, *cc);
             }
         } else {
-            ui.label("提示: 当前实体无 AnimatorComponent 或无动作剪辑", {0.98f, 0.80f, 0.34f, 1.0f});
+            if (!anim) {
+                ui.label("当前实体没有动画组件。请选中带骨骼动画的根实体。", {0.98f, 0.80f, 0.34f, 1.0f});
+                ui.label("静态模型需先绑定骨骼和蒙皮权重，再重新导入。", {0.98f, 0.80f, 0.34f, 1.0f});
+            } else if (!anim->asset) {
+                ui.label("骨骼资源未加载，请检查模型路径和导入日志。", {0.98f, 0.80f, 0.34f, 1.0f});
+            } else {
+                ui.label("骨骼资源没有动作剪辑，请检查动画导出设置。", {0.98f, 0.80f, 0.34f, 1.0f});
+            }
         }
     }
 
@@ -1478,8 +1485,26 @@ void ReflectInspector::draw_entity_inspector(
                 }));
             }
             math::Vec3 scl = tf->local.scale;
-            if (ui.drag_float3("缩放 (Scale)", scl, 0.02f, 0.05f, 20.0f)) {
+            f32 overall = editor_scale_magnitude(scl);
+            if (ui.drag_float("等比缩放", overall, std::max(0.00001f, overall * 0.005f),
+                              kMinEditorScale, kMaxEditorScale, "%.5f")) {
+                scl = rescale_proportionally(scl, overall);
                 tf->set_scale(scl);
+            }
+            const f32 smallest = std::min({std::abs(scl.x), std::abs(scl.y), std::abs(scl.z)});
+            if (ui.drag_float3("缩放 (Scale)", scl, std::max(0.00001f, smallest * 0.005f),
+                               kMinEditorScale, kMaxEditorScale, "%.5f")) {
+                for (usize i = 0; i < 3; ++i) {
+                    if (scl[i] != tf->local.scale[i])
+                        scl[i] = std::clamp(scl[i], kMinEditorScale, kMaxEditorScale);
+                }
+                tf->set_scale(scl);
+            }
+            if (ui.button("重置缩放")) tf->set_scale(math::Vec3::one());
+            if (const auto* bounds = world.try_get<BoundsComponent>(selected_entity);
+                bounds && bounds->local_bounds.is_valid()) {
+                ui.same_line();
+                if (ui.button("厘米转米 (0.01)")) tf->set_scale(math::Vec3{0.01f});
             }
         }
     }

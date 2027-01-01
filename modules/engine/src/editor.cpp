@@ -27,6 +27,7 @@ math::Vec3 axis_unit_vector(GizmoAxis axis) noexcept {
     case GizmoAxis::X: return {1.0f, 0.0f, 0.0f};
     case GizmoAxis::Y: return {0.0f, 1.0f, 0.0f};
     case GizmoAxis::Z: return {0.0f, 0.0f, 1.0f};
+    case GizmoAxis::Uniform:
     case GizmoAxis::None: return math::Vec3::zero();
     }
     return math::Vec3::zero();
@@ -40,6 +41,7 @@ math::Color axis_color(GizmoAxis axis, bool highlight) noexcept {
     case GizmoAxis::X: return {0.96f, 0.28f, 0.26f, 0.96f};
     case GizmoAxis::Y: return {0.30f, 0.90f, 0.36f, 0.96f};
     case GizmoAxis::Z: return {0.26f, 0.58f, 1.00f, 0.96f};
+    case GizmoAxis::Uniform:
     case GizmoAxis::None: return math::Color::white();
     }
     return math::Color::white();
@@ -50,6 +52,7 @@ std::string_view axis_label(GizmoAxis axis) noexcept {
     case GizmoAxis::X: return "X";
     case GizmoAxis::Y: return "Y";
     case GizmoAxis::Z: return "Z";
+    case GizmoAxis::Uniform:
     case GizmoAxis::None: return "";
     }
     return "";
@@ -292,6 +295,8 @@ bool TransformGizmo::draw_and_interact(
                 hovered_axis_ = kAxes[i];
             }
         }
+        if (mode_ == GizmoMode::Scale && math::length(mpos - *origin_2d) <= 9.0f)
+            hovered_axis_ = GizmoAxis::Uniform;
         if (hovered_axis_ != GizmoAxis::None && ui.is_mouse_clicked(0)) {
             active_axis_ = hovered_axis_;
         }
@@ -303,7 +308,8 @@ bool TransformGizmo::draw_and_interact(
 
     // 处理左键拖拽修改局部 Transform
     bool modified = false;
-    if (active_axis_ != GizmoAxis::None && ui.is_mouse_down(0)) {
+    // 按下瞬间的鼠标位移来自悬停阶段，下一帧再开始拖动。
+    if (active_axis_ != GizmoAxis::None && ui.is_mouse_down(0) && !ui.is_mouse_clicked(0)) {
         const math::Vec2 delta_px = ui.mouse_delta();
         if (math::length_sq(delta_px) > 1e-6f) {
             const usize ai = static_cast<usize>(active_axis_) - 1u;
@@ -319,15 +325,17 @@ bool TransformGizmo::draw_and_interact(
                     modified = true;
                 }
             } else if (mode_ == GizmoMode::Scale) {
-                if (ends_2d[ai].has_value()) {
+                auto ns = tf->local.scale;
+                if (active_axis_ == GizmoAxis::Uniform) {
+                    const f32 factor = std::exp((delta_px.x - delta_px.y) * 0.01f);
+                    tf->set_scale(rescale_proportionally(ns, editor_scale_magnitude(ns) * factor));
+                    modified = true;
+                } else if (ends_2d[ai].has_value()) {
                     const math::Vec2 axis_2d = *ends_2d[ai] - *origin_2d;
-                    const f32 axis_len_px = std::max(8.0f, math::length(axis_2d));
-                    const math::Vec2 dir_2d = axis_2d * (1.0f / axis_len_px);
-                    const f32 scale_step = math::dot(delta_px, dir_2d) * 0.012f;
-                    math::Vec3 ns = tf->local.scale + axis_unit_vector(active_axis_) * scale_step;
-                    ns.x = std::max(0.05f, ns.x);
-                    ns.y = std::max(0.05f, ns.y);
-                    ns.z = std::max(0.05f, ns.z);
+                    const math::Vec2 dir = axis_2d * (1.0f / std::max(8.0f, math::length(axis_2d)));
+                    const f32 factor = std::exp(math::dot(delta_px, dir) * 0.012f);
+                    ns[ai] = std::copysign(std::clamp(std::abs(ns[ai]) * factor,
+                        kMinEditorScale, kMaxEditorScale), ns[ai]);
                     tf->set_scale(ns);
                     modified = true;
                 }
@@ -363,7 +371,10 @@ bool TransformGizmo::draw_and_interact(
             }
             ui.draw_text_at(*ends_2d[i] + dir * 13.0f - math::Vec2{4.0f, 7.0f}, axis_label(kAxes[i]), col);
         }
-        ui.draw_circle_filled(*origin_2d, 4.5f, {0.95f, 0.96f, 0.98f, 1.0f}, 12);
+        const bool uniform = active_axis_ == GizmoAxis::Uniform || hovered_axis_ == GizmoAxis::Uniform;
+        ui.draw_circle_filled(*origin_2d, mode_ == GizmoMode::Scale ? 8.0f : 4.5f,
+                              axis_color(GizmoAxis::Uniform, uniform), 16);
+        if (uniform) ui.draw_text_at(*origin_2d + math::Vec2{12, 12}, "等比缩放", axis_color(GizmoAxis::Uniform, true));
     } else {
         constexpr i32 kSegments = 40;
         for (usize i = 0; i < 3; ++i) {

@@ -882,8 +882,8 @@ void SeamlessWorldManager::upload_tile(
     static const GroundAtlas atlas{};
     const auto albedo = assets.get_or_create_texture("world:surface_color_rough", atlas.side, atlas.side,
         std::as_bytes(std::span{atlas.color}), rhi::Format::R8G8B8A8_Unorm);
-    const auto normal = assets.get_or_create_texture("world:surface_normal_ao", atlas.side, atlas.side,
-        std::as_bytes(std::span{atlas.normal}), rhi::Format::R8G8B8A8_Unorm);
+    const auto normal = assets.get_or_create_normal("world:surface_normal_ao", atlas.side, atlas.side,
+        std::as_bytes(std::span{atlas.normal}));
     const ecs::Entity e = scene.spawn(std::format("地形块 ({},{})", tile.coord.x, tile.coord.z)).entity();
     scene.world().emplace<MeshRendererComponent>(e, MeshRendererComponent{
         .mesh = *mesh_res,

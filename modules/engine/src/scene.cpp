@@ -197,8 +197,8 @@ TextureAssetHandle resolve_texture_asset(AssetManager& assets, std::string_view 
     }
     if (key == "procedural:bevel_normal") {
         const auto img = make_bevel_normal_image(128, 128, 16, 2.2f);
-        if (auto res = assets.get_or_create_texture(
-                "procedural:bevel_normal", img.width, img.height, img.as_bytes(), rhi::Format::R8G8B8A8_Unorm)) {
+        if (auto res = assets.get_or_create_normal(
+                "procedural:bevel_normal", img.width, img.height, img.as_bytes())) {
             return *res;
         }
         return TextureAssetHandle::invalid();
@@ -1670,7 +1670,8 @@ std::optional<ecs::Entity> Scene::find_primary_camera() const {
     return fallback;
 }
 
-void Scene::update_subtree(ecs::Entity entity, const math::Mat4& parent_world, bool parent_dirty) {
+void Scene::update_subtree(ecs::Entity entity, const math::Mat4& parent_world, bool parent_dirty,
+                        math::Vec3 parent_offset) {
     if (!world_.alive(entity)) {
         return;
     }
@@ -1683,14 +1684,26 @@ void Scene::update_subtree(ecs::Entity entity, const math::Mat4& parent_world, b
             tf->dirty = false;
             current_dirty = true;
         }
+        // 两次物理步之间只有插值系数变化，不能依赖 dirty 标志更新显示偏移。
+        tf->inherited_render_offset = parent_offset;
+        parent_offset = tf->render_offset();
         world_mat = tf->world_matrix;
     }
 
     if (auto* h = world_.try_get<HierarchyComponent>(entity)) {
         for (ecs::Entity child : h->children) {
-            update_subtree(child, world_mat, current_dirty);
+            update_subtree(child, world_mat, current_dirty, parent_offset);
         }
     }
+}
+
+void Scene::update_render_transforms(f32 alpha) {
+    world_.view<TransformComponent, CharacterControllerComponent>().each(
+        [alpha](TransformComponent& tf, const CharacterControllerComponent& cc) {
+            tf.render_offset_y = cc.height_offset(tf.local.position.y, alpha);
+            tf.render_offset_xz = cc.horizontal_offset(tf.local.position, alpha);
+        });
+    update_transforms();
 }
 
 void Scene::update_transforms() {
@@ -1713,7 +1726,7 @@ void Scene::update_transforms() {
     }
     const math::Mat4 identity = math::Mat4::identity();
     for (ecs::Entity root : roots) {
-        update_subtree(root, identity, false);
+        update_subtree(root, identity, false, {});
     }
 }
 
@@ -1873,8 +1886,9 @@ void sync_bone_sockets(Scene& scene) {
                 socket_pose[axis] = {direction.x,direction.y,direction.z,0};
             }
             // 挂点继承角色显示偏移，物理和存档仍使用未插值的世界坐标。
-            tf.render_offset_xz = target_tf->render_offset_xz;
-            tf.render_offset_y = target_tf->render_offset_y;
+            const auto delta = target_tf->render_offset() - tf.inherited_render_offset;
+            tf.render_offset_xz = {delta.x, delta.z};
+            tf.render_offset_y = delta.y;
             const math::Mat4 world_m = target_tf->world_matrix * socket_pose * offset.to_mat4();
             tf.local.position = world_m.cols[3].xyz();
             if (bs.follow_rotation) {

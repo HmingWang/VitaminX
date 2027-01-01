@@ -106,6 +106,7 @@ vx::Status VitaminXEditorApp::on_mount_vfs(vx::io::VirtualFileSystem& vfs) {
 
 vx::Status VitaminXEditorApp::on_init() {
     log_buffer_.attach_to_default_logger();
+    assets().set_model_cache_dir(options_.project.empty() ? "/workspace/build/Cache/Models" : "/project/Cache/Models");
     if (!options_.project.empty()) {
         if (auto st = open_project(); !st) return st;
         if (!options_.source.empty()) {
@@ -119,6 +120,8 @@ vx::Status VitaminXEditorApp::on_init() {
     if (options_.disable_hdr) renderer().post_process().enable_hdr = false;
     // 编辑、播放和暂停共用固定采样位置，保留时域历史混合和 FXAA。
     renderer().post_process().enable_temporal_jitter = false;
+    // 编辑时镜头距离变化较大，默认保持全景清晰，按需在环境面板开启景深。
+    renderer().post_process().aperture = 0.0f;
     ui().apply_editor_theme();
     if (!options_.capture_ui.empty()) {
         using enum vx::rhi::TextureUsage;

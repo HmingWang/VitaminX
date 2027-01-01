@@ -111,6 +111,8 @@ public:
 
     // 自顶向下计算全部实体（含无 HierarchyComponent 的独立实体）的 world_matrix
     void update_transforms();
+    // 先采样角色显示位置，再将同一帧的偏移传给所有子部件。
+    void update_render_transforms(f32 alpha);
 
     // 序列化当前场景全部内置组件与层级为 JSON v2 DOM
     io::JsonValue to_json() const;
@@ -143,7 +145,8 @@ public:
 
 private:
     bool is_ancestor(ecs::Entity candidate_ancestor, ecs::Entity node) const noexcept;
-    void update_subtree(ecs::Entity entity, const math::Mat4& parent_world, bool parent_dirty);
+    void update_subtree(ecs::Entity entity, const math::Mat4& parent_world, bool parent_dirty,
+                        math::Vec3 parent_offset);
     void collect_subtree(ecs::Entity entity, std::vector<ecs::Entity>& out) const;
 
     ecs::World world_{};

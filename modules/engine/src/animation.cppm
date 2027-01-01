@@ -98,8 +98,15 @@ struct SkinnedSubMesh {
     f32 metallic{0.0f};
     f32 roughness{0.65f};
     f32 emissive_strength{0.0f};
+    f32 normal_scale{1.0f};
+    AlphaMode alpha_mode{AlphaMode::Opaque};
+    f32 alpha_cutoff{0.5f};
+    bool double_sided{false};
+    bool layered{false};
     i32 albedo_image{-1};
     i32 normal_image{-1};
+    i32 mr_image{-1};
+    i32 emissive_image{-1};
 };
 
 // 按材质分组的 GPU 蒙皮子网格
@@ -109,10 +116,17 @@ struct GpuSkinnedSubMesh {
     u32 index_count{0};
     TextureAssetHandle albedo_texture{TextureAssetHandle::invalid()};
     TextureAssetHandle normal_texture{TextureAssetHandle::invalid()};
+    TextureAssetHandle mr_texture{TextureAssetHandle::invalid()};
+    TextureAssetHandle emissive_texture{TextureAssetHandle::invalid()};
     math::Color base_color{math::Color::white()};
     f32 metallic{0.0f};
     f32 roughness{0.65f};
     f32 emissive_strength{0.0f};
+    f32 normal_scale{1.0f};
+    AlphaMode alpha_mode{AlphaMode::Opaque};
+    f32 alpha_cutoff{0.5f};
+    bool double_sided{false};
+    bool layered{false};
 };
 
 // 完整 CPU 蒙皮资产（网格 + 骨架 + 动画片段 + 可选多材质子网格与贴图）

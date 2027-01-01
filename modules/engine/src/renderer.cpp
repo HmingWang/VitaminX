@@ -34,6 +34,7 @@ struct DrawItem {
     math::Color base_color{math::Color::white()};
     MaterialParams material{};
     f32 view_depth{0.0f};
+    bool layered{false};
 };
 
 struct SkinnedDrawItem {
@@ -572,7 +573,7 @@ Status SceneRenderer::initialize(
     if (!config_.skinned_vertex_shader_path.empty() && !skin_ubos_.empty() && skin_ubos_[0].is_valid()) {
         auto skvs = assets.load_shader(config_.skinned_vertex_shader_path, rhi::ShaderStage::Vertex);
         if (skvs) {
-            create_scene_pipelines({
+            rhi::GraphicsPipelineDesc sk_desc{
                 .vertex_shader = *skvs,
                 .fragment_shader = *fs,
                 .vertex_bindings = {{0, static_cast<u32>(sizeof(SkinnedVertex3D)), false}},
@@ -607,7 +608,14 @@ Status SceneRenderer::initialize(
                     rhi::BindingType::UniformBuffer,
                 },
                 .debug_name = "engine_skinned_pbr_pipeline",
-            }, skinned_pipeline_, hdr_skinned_pipeline_);
+            };
+            create_scene_pipelines(sk_desc, skinned_pipeline_, hdr_skinned_pipeline_);
+
+            sk_desc.depth_write_enable = false;
+            sk_desc.enable_blend = true;
+            sk_desc.blend_mode = rhi::BlendMode::AlphaKeepDestination;
+            sk_desc.debug_name = "engine_skinned_transparent_pbr_pipeline";
+            create_scene_pipelines(sk_desc, skinned_transparent_pipeline_, hdr_skinned_transparent_pipeline_);
         }
     }
 
@@ -733,7 +741,9 @@ Result<rhi::BindGroupHandle> SceneRenderer::get_or_create_skinned_bind_group(
     AssetManager& assets,
     rhi::BufferHandle skin_ubo,
     TextureAssetHandle albedo_handle,
-    TextureAssetHandle normal_handle) {
+    TextureAssetHandle normal_handle,
+    TextureAssetHandle mr_handle,
+    TextureAssetHandle emissive_handle) {
     auto white_res = assets.white_texture();
     if (!white_res) return std::unexpected(white_res.error());
     auto norm_res = assets.flat_normal_texture();
@@ -745,21 +755,26 @@ Result<rhi::BindGroupHandle> SceneRenderer::get_or_create_skinned_bind_group(
     const auto* nt = assets.get_texture(*norm_res);
     if (!wt || !nt) return err(ErrorCode::InternalError, "默认兜底纹理无效");
 
-    const TextureAssetHandle eff_albedo = (albedo_handle.is_valid() && assets.get_texture(albedo_handle))
-                                              ? albedo_handle
-                                              : *white_res;
-    const TextureAssetHandle eff_normal = (normal_handle.is_valid() && assets.get_texture(normal_handle))
-                                              ? normal_handle
-                                              : *norm_res;
+    auto resolve = [&](TextureAssetHandle h, TextureAssetHandle fallback) {
+        return (h.is_valid() && assets.get_texture(h)) ? h : fallback;
+    };
+    const TextureAssetHandle eff_albedo = resolve(albedo_handle, *white_res);
+    const TextureAssetHandle eff_normal = resolve(normal_handle, *norm_res);
+    const TextureAssetHandle eff_mr = resolve(mr_handle, *white_res);
+    const TextureAssetHandle eff_emissive = resolve(emissive_handle, *white_res);
 
     const auto* at = assets.get_texture(eff_albedo);
     const auto* nmt = assets.get_texture(eff_normal);
-    if (!at || !nmt) return err(ErrorCode::InternalError, "蒙皮材质纹理无效");
+    const auto* mrt = assets.get_texture(eff_mr);
+    const auto* emt = assets.get_texture(eff_emissive);
+    if (!at || !nmt || !mrt || !emt) return err(ErrorCode::InternalError, "蒙皮材质纹理无效");
 
-    const SkinnedBgKey key{skin_ubo.raw(), eff_albedo.raw(), eff_normal.raw()};
+    const SkinnedBgKey key{skin_ubo.raw(), eff_albedo.raw(), eff_normal.raw(), eff_mr.raw(), eff_emissive.raw()};
     if (const auto it = skinned_bg_cache_.find(key); it != skinned_bg_cache_.end()) {
         if (it->second.albedo_tex == at->texture &&
             it->second.normal_tex == nmt->texture &&
+            it->second.mr_tex == mrt->texture &&
+            it->second.emissive_tex == emt->texture &&
             it->second.group.is_valid()) {
             return it->second.group;
         }
@@ -781,8 +796,8 @@ Result<rhi::BindGroupHandle> SceneRenderer::get_or_create_skinned_bind_group(
             {1, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, at->texture, *smp_res},
             {2, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, shadow_texture_, shadow_sampler_},
             {3, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, nmt->texture, *smp_res},
-            {4, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
-            {5, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, wt->texture, *smp_res},
+            {4, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, mrt->texture, *smp_res},
+            {5, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, emt->texture, *smp_res},
             {6, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, irr_tex, irr_smp},
             {7, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, pref_tex, irr_smp},
             {8, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, brdf_tex, brdf_smp},
@@ -791,7 +806,7 @@ Result<rhi::BindGroupHandle> SceneRenderer::get_or_create_skinned_bind_group(
         .debug_name = "engine_skinned_bg",
     });
     if (!bg_res) return std::unexpected(bg_res.error());
-    skinned_bg_cache_.emplace(key, CachedSkinnedBindGroup{at->texture, nmt->texture, *bg_res});
+    skinned_bg_cache_.emplace(key, CachedSkinnedBindGroup{at->texture, nmt->texture, mrt->texture, emt->texture, *bg_res});
     return *bg_res;
 }
 
@@ -1001,6 +1016,8 @@ void SceneRenderer::shutdown(rhi::IDevice& device) {
     safe_destroy_pipe(device, bright_pipeline_);
     safe_destroy_pipe(device, hdr_skybox_pipeline_);
     safe_destroy_pipe(device, skybox_pipeline_);
+    safe_destroy_pipe(device, hdr_skinned_transparent_pipeline_);
+    safe_destroy_pipe(device, skinned_transparent_pipeline_);
     safe_destroy_pipe(device, hdr_skinned_pipeline_);
     safe_destroy_pipe(device, skinned_pipeline_);
     safe_destroy_pipe(device, hdr_water_pipeline_);
@@ -1277,7 +1294,7 @@ Result<RenderStats> SceneRenderer::render_scene(
             if (!pl.enabled || light_count >= kMaxPointLights) {
                 return;
             }
-            const math::Vec3 pos = tf.world_matrix.cols[3].xyz();
+            const math::Vec3 pos = tf.render_matrix().cols[3].xyz();
             gpu_lights[light_count++] = GpuPointLight{
                 .position_range = {pos.x, pos.y, pos.z, pl.range},
                 .color_intensity = {pl.color.r, pl.color.g, pl.color.b, pl.intensity},
@@ -1391,7 +1408,7 @@ Result<RenderStats> SceneRenderer::render_scene(
                 .model = tf.render_matrix(),
                 .base_color = combined_color,
                 .material = mr.material,
-                .view_depth = view.transform_point(tf.world_matrix.cols[3].xyz()).z,
+                .view_depth = view.transform_point(tf.render_matrix().cols[3].xyz()).z,
             };
             // 导入的子网格共享根节点原点，按各自的包围盒中心排序透明部件。
             if (is_transparent && gpu_mesh->bounds.is_valid()) {
@@ -1432,6 +1449,10 @@ Result<RenderStats> SceneRenderer::render_scene(
             if (is_water) {
                 water_list.push_back(WaterDrawItem{item, *wv});
             } else if (is_transparent && !gpu_mesh->grass_instances) {
+                // 先绘制发片的致密部分并写入深度和运动矢量，透明边缘留到混合阶段。
+                item.layered = item.albedo.is_valid() && item.albedo == gpu_mesh->layered_albedo &&
+                    combined_color.a >= 0.99f && !mr.material.terrain_sea_level;
+                if (item.layered) draw_list.push_back(item);
                 transparent_list.push_back(item);
             } else {
                 draw_list.push_back(item);
@@ -1447,6 +1468,7 @@ Result<RenderStats> SceneRenderer::render_scene(
     });
     // 右手坐标系相机朝 -Z，越远 z 越负：升序即从远到近绘制透明表面
     std::sort(transparent_list.begin(), transparent_list.end(), [](const DrawItem& a, const DrawItem& b) {
+        if (a.view_depth == b.view_depth) return a.entity < b.entity;
         return a.view_depth < b.view_depth;
     });
 
@@ -1646,7 +1668,10 @@ Result<RenderStats> SceneRenderer::render_scene(
                 .extra_params = {item.normal_scale, item.material.terrain_sea_level ? 1.0f : 0.0f,
                                      item.material.terrain_sea_level.value_or(0.0f), 0.0f},
             };
-            if (item.mesh->double_sided) pc.extra_params.y = -1.0f;
+            if (item.mesh->double_sided) pc.extra_params.y = item.layered ? -2.0f : -1.0f;
+            if (!grass && item.mesh->alpha_mask && !item.material.terrain_sea_level) {
+                pc.extra_params.z = std::clamp(item.mesh->alpha_cutoff, 0.001f, 0.999f);
+            }
             if (grass) {
                 pc.extra_params = {0.0f, 0.0f, elapsed_time_sec_, grass_distance};
                 pc.base_color = actor;
@@ -1672,7 +1697,16 @@ Result<RenderStats> SceneRenderer::render_scene(
             }
         }
 
-        // 绘制骨骼蒙皮网格（每实体独立 SkinUBO 槽位 + 子网格 PBR 贴图）
+        // 绘制骨骼蒙皮网格（每实体独立 SkinUBO 槽位 + 子网格 PBR 贴图 + AlphaMask / 半透明分离）
+        struct SkinnedTransDraw {
+            rhi::BufferHandle vb{};
+            rhi::BufferHandle ib{};
+            rhi::BindGroupHandle bg{};
+            DrawPushConstants pc{};
+            u32 index_count{0};
+            u32 index_offset{0};
+        };
+        std::vector<SkinnedTransDraw> skinned_trans_draws;
         if (!skinned_list.empty() && active_skin.is_valid()) {
             c->bind_pipeline(active_skin);
             usize next_slot = skinned_list.size();
@@ -1703,15 +1737,19 @@ Result<RenderStats> SceneRenderer::render_scene(
                     for (const auto& sub : sk.anim->gpu_mesh.submeshes) {
                         auto draw_ubo = ubo;
                         if (!sub.palette.empty()) {
-                            draw_ubo = ensure_skin_ubo_slot(device,next_slot++);
+                            draw_ubo = ensure_skin_ubo_slot(device, next_slot++);
                             if (!draw_ubo.is_valid()) continue;
-                            for (usize k=0; k<sub.palette.size(); ++k)
+                            remapped.joints.fill(math::Mat4::identity());
+                            for (usize k = 0; k < sub.palette.size(); ++k) {
                                 remapped.joints[k] = sk.anim->bone_palette[sub.palette[k]];
+                            }
                             draw_status = device.write_buffer(draw_ubo, std::as_bytes(std::span{&remapped, 1}));
                             if (!draw_status) return;
                         }
                         auto bg_res = get_or_create_skinned_bind_group(
-                            device, assets, draw_ubo, sub.albedo_texture, sub.normal_texture);
+                            device, assets, draw_ubo,
+                            sub.albedo_texture, sub.normal_texture,
+                            sub.mr_texture, sub.emissive_texture);
                         if (!bg_res) {
                             draw_status = std::unexpected(bg_res.error());
                             return;
@@ -1722,7 +1760,7 @@ Result<RenderStats> SceneRenderer::render_scene(
                             sk.anim->tint.b * sub.base_color.b,
                             sk.anim->tint.a * sub.base_color.a,
                         };
-                        const DrawPushConstants pc{
+                        DrawPushConstants pc{
                             .model = sk.model,
                             .base_color = tint.to_vec4(),
                             .pbr_params = {
@@ -1731,8 +1769,32 @@ Result<RenderStats> SceneRenderer::render_scene(
                                 1.0f,
                                 std::max(sub.emissive_strength, 0.0f),
                             },
-                            .extra_params = {1.0f, 0.0f, 0.0f, 0.0f},
+                            .extra_params = {sub.normal_scale, sub.double_sided ? -1.0f : 0.0f, 0.0f, 0.0f},
                         };
+                        if (sub.alpha_mode == AlphaMode::Mask) {
+                            pc.extra_params.z = std::clamp(sub.alpha_cutoff, 0.001f, 0.999f);
+                        } else if (sub.alpha_mode == AlphaMode::Blend) {
+                            if (sub.layered) {
+                                pc.extra_params.y = -2.0f;
+                                c->bind_group(active_skin, 0, *bg_res);
+                                c->push_constants(active_skin, std::as_bytes(std::span{&pc, 1}), 0);
+                                c->draw_indexed(sub.index_count, 1, sub.index_offset, 0, 0);
+                                record_skin(sub.index_count, sub.index_offset, draw_ubo, sub.palette.empty() ? su : remapped);
+                                if (!draw_status) return;
+                            }
+                            DrawPushConstants tpc = pc;
+                            tpc.extra_params.y = sub.layered ? -3.0f : (sub.double_sided ? -1.0f : 0.0f);
+                            tpc.extra_params.z = 0.0f;
+                            skinned_trans_draws.push_back(SkinnedTransDraw{
+                                .vb = gpu.vertex_buffer,
+                                .ib = gpu.index_buffer,
+                                .bg = *bg_res,
+                                .pc = tpc,
+                                .index_count = sub.index_count,
+                                .index_offset = sub.index_offset,
+                            });
+                            continue;
+                        }
                         c->bind_group(active_skin, 0, *bg_res);
                         c->push_constants(active_skin, std::as_bytes(std::span{&pc, 1}), 0);
                         c->draw_indexed(sub.index_count, 1, sub.index_offset, 0, 0);
@@ -1825,7 +1887,8 @@ Result<RenderStats> SceneRenderer::render_scene(
                         math::saturate(item.material.ao),
                         std::max(item.material.emissive_strength, 0.0f),
                     },
-                    .extra_params = {item.normal_scale, item.mesh->double_sided ? -1.0f : (item.material.terrain_sea_level ? 1.0f : 0.0f),
+                    .extra_params = {item.normal_scale, item.layered ? -3.0f :
+                                     (item.mesh->double_sided ? -1.0f : (item.material.terrain_sea_level ? 1.0f : 0.0f)),
                                      item.material.terrain_sea_level.value_or(0.0f), 0.0f},
                 };
                 c->bind_group(active_tp, 0, trans_groups[i]);
@@ -1833,6 +1896,21 @@ Result<RenderStats> SceneRenderer::render_scene(
                 c->bind_index_buffer(item.mesh->index_buffer, 0, false);
                 c->push_constants(active_tp, std::as_bytes(std::span{&pc, 1}), 0);
                 c->draw_indexed(item.mesh->index_count);
+            }
+        }
+
+        // 绘制半透明蒙皮子网格（双面、不写深度，支持分层发片边缘层）
+        if (!skinned_trans_draws.empty()) {
+            const auto active_skin_trans = use_hdr ? hdr_skinned_transparent_pipeline_ : skinned_transparent_pipeline_;
+            if (active_skin_trans.is_valid()) {
+                c->bind_pipeline(active_skin_trans);
+                for (const auto& sd : skinned_trans_draws) {
+                    c->bind_vertex_buffer(0, sd.vb, 0);
+                    c->bind_index_buffer(sd.ib, 0, false);
+                    c->bind_group(active_skin_trans, 0, sd.bg);
+                    c->push_constants(active_skin_trans, std::as_bytes(std::span{&sd.pc, 1}), 0);
+                    c->draw_indexed(sd.index_count, 1, sd.index_offset, 0, 0);
+                }
             }
         }
 

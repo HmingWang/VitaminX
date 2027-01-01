@@ -111,6 +111,79 @@ std::vector<byte> build_synthetic_multipart_glb(std::span<const byte> embedded_i
     return glb.take();
 }
 
+const test::TestRegistrar kMipFilter{
+    "tools", "texture_mips_and_normal_filter", [] {
+        std::array<u8, 8> pair{0, 0, 0, 255, 255, 255, 255, 255};
+        auto pixels = build_mip_chain(2, 1, std::as_bytes(std::span{pair}), MipKind::Color);
+        test::require_true(pixels.size() == 12);
+        test::expect_near(static_cast<u8>(pixels[8]), 188, 1);
+        pair = {255, 128, 128, 255, 128, 255, 128, 255};
+        pixels = build_mip_chain(2, 1, std::as_bytes(std::span{pair}), MipKind::Normal);
+        test::expect_near(static_cast<u8>(pixels[8]), 218, 1);
+        test::expect_near(static_cast<u8>(pixels[9]), 218, 1);
+        pair = {255, 0, 0, 255, 0, 255, 0, 0};
+        pixels = build_mip_chain(2, 1, std::as_bytes(std::span{pair}), MipKind::Coverage);
+        test::expect_true(pixels[8] == byte{255} && pixels[9] == byte{0} && pixels[11] == byte{128});
+        // 半幅发片，每个 2×2 区块含三个实心像素，缩小后仍应保留实心区域。
+        auto hair = make_solid_image(8, 8, math::Color::white());
+        for (usize y = 0; y < 8; ++y)
+            for (usize x = 0; x < 8; ++x)
+                if (x >= 4 || ((x % 2) == 0 && (y % 2) == 0))
+                    hair.rgba8[(y * 8 + x) * 4 + 3] = 0;
+        const auto covered = build_mip_chain(8, 8, hair.as_bytes(), MipKind::Coverage);
+        test::require_true(covered.size() == 340);
+        test::expect_true(static_cast<u8>(covered[259]) >= 230 && covered[271] == byte{0});
+        auto image = make_solid_image(7, 3, math::Color::white());
+        pixels = build_mip_chain(7, 3, image.as_bytes(), MipKind::Color);
+        test::expect_eq(pixels.size(), usize{100});
+        test::expect_true(build_mip_chain(8, 3, image.as_bytes(), MipKind::Color).empty());
+        test::expect_eq(rhi::texture_upload_bytes(7, 3, 4, 4), usize{0});
+        auto dev = rhi::create_null_device("mips");
+        auto tex = dev->create_texture({.width = 7, .height = 3, .mip_levels = 3});
+        test::require_true(tex.has_value());
+        test::expect_err(dev->write_texture(*tex, image.as_bytes()), ErrorCode::InvalidArgument);
+        test::expect_ok(dev->write_texture(*tex, pixels));
+        dev->destroy_texture(*tex);
+    }};
+
+const test::TestRegistrar kModelCache{
+    "tools", "model_cache_roundtrip_and_invalidation", [] {
+        auto dev = rhi::create_null_device("cache");
+        io::VirtualFileSystem vfs;
+        test::expect_ok(vfs.mount("/test", std::make_shared<io::MemoryMount>()));
+        constexpr auto path = "/test/hero.glb";
+        auto write = [&](u32 side) {
+            auto png = encode_png(make_solid_image(side, side, math::Color::white()));
+            test::require_true(png.has_value());
+            test::expect_ok(vfs.write_bytes(path, build_synthetic_multipart_glb(*png)));
+        };
+        auto load = [&](bool expected_hit, u32 side) {
+            AssetManager assets{*dev, vfs};
+            assets.set_model_cache_dir("/test/cache");
+            auto model = assets.load_gltf_scene(path);
+            test::require_true(model && model->cache_bytes && model->parts.size() == 2);
+            test::expect_eq(model->disk_hit, expected_hit);
+            test::expect_true(!model->memory_hit && model->mesh_bytes == 6 * sizeof(Vertex3D) + 6 * sizeof(u32));
+            const auto *tex = assets.get_texture(model->parts[0].albedo_texture);
+            test::require_true(tex && tex->width == side && tex->byte_size == model->texture_bytes);
+            test::expect_eq(tex->mip_levels, static_cast<u32>(std::bit_width(side)));
+            auto again = assets.load_gltf_scene(path);
+            test::require_true(again && again->memory_hit && again->parts[0].mesh == model->parts[0].mesh);
+        };
+        write(8);
+        load(false, 8);
+        load(true, 8);
+        const auto cache = std::format("/test/cache/{:016x}.vxmodel", fnv1a_64(path));
+        auto blob = vfs.read_bytes(cache);
+        test::require_true(blob && blob->size() > 50);
+        (*blob)[48] ^= byte{1};
+        test::expect_ok(vfs.write_bytes(cache, *blob));
+        load(false, 8);
+        write(4);
+        load(false, 4);
+        load(true, 4);
+    }};
+
 const test::TestRegistrar kEmbeddedJpeg{"tools", "gltf_embedded_jpeg_rgba", [] {
     // 3×2 纯红色系 JPEG，验证通道顺序和补齐的不透明度。
     constexpr u8 jpeg[] = {
@@ -149,6 +222,44 @@ const test::TestRegistrar kEmbeddedJpeg{"tools", "gltf_embedded_jpeg_rgba", [] {
     const auto unknown = decode_image_auto(std::as_bytes(std::span{unsupported}), "image/webp");
     test::require_true(!unknown);
     test::expect_true(unknown.error().format().find("TGA") == std::string::npos);
+}};
+
+const test::TestRegistrar kLayeredAlpha{"tools", "gltf_layered_alpha_coverage", [] {
+    auto dev = rhi::create_null_device("LayeredAlpha");
+    io::VirtualFileSystem vfs;
+    test::expect_ok(vfs.mount("/assets", std::make_shared<io::MemoryMount>()));
+    AssetManager assets{*dev, vfs};
+    SceneRenderer renderer;
+    test::expect_ok(renderer.initialize(*dev, assets, {}));
+    auto check = [&](std::string path, u8 low, u8 high, bool layered) {
+        auto img = make_solid_image(8, 8, math::Color::white());
+        for (usize i = 3; i < img.rgba8.size(); i += 4) img.rgba8[i] = i < 128 ? low : high;
+        auto png = encode_png(img);
+        test::require_true(png.has_value());
+        test::expect_ok(vfs.write_bytes(path, build_synthetic_multipart_glb(*png)));
+        auto loaded = assets.load_gltf_scene(path);
+        test::require_true(loaded && !loaded->parts.empty());
+        const auto& part = loaded->parts.front();
+        const auto* mesh = assets.get_mesh(part.mesh);
+        test::require_true(mesh && mesh->alpha_blend && part.albedo_texture.is_valid());
+        test::expect_eq(mesh->layered_albedo == part.albedo_texture, layered);
+        Scene scene;
+        scene.spawn("camera").with_camera({.primary = true});
+        const auto e = scene.spawn("card").with_position({0,0,-4}).entity();
+        scene.world().emplace<MeshRendererComponent>(e, MeshRendererComponent{
+            .mesh = part.mesh, .texture = part.albedo_texture});
+        scene.update_transforms();
+        auto cmd = dev->begin_frame();
+        test::require_true(cmd.has_value());
+        auto stats = renderer.render_scene(*dev, assets, scene, *cmd, {640, 480});
+        test::expect_ok(dev->end_frame());
+        test::require_true(stats.has_value());
+        test::expect_eq(stats->visible_draw_calls, layered ? 2u : 1u);
+    };
+    check("/assets/strands.glb", 0, 255, true);
+    check("/assets/glass.glb", 128, 128, false);
+    check("/assets/opaque.glb", 255, 255, false);
+    renderer.shutdown(*dev);
 }};
 
 const test::TestRegistrar kSyntheticMultipartGlb{"tools", "gltf_scene_multipart_compaction_and_textures", [] {
@@ -514,6 +625,347 @@ const test::TestRegistrar kSyntheticSkinnedGlb{"tools", "gltf_skinned_pivot_and_
     evaluate_animation(sk.skeleton, sk.clips[0], 0.5f, pal_mid);
     test::expect_near(pal_mid[0].cols[3].x, 1.5f, 1e-3f);
     test::expect_near(pal_mid[0].cols[3].y, 0.0f, 1e-3f);
+}};
+
+std::vector<byte> build_synthetic_multiskin_sparse_morph_glb() {
+    auto img = make_solid_image(4, 4, {1.0f, 0.5f, 0.25f, 1.0f});
+    img.rgba8[3] = 0; // 保留透明像素用于覆盖率贴图测试
+    auto png_res = encode_png(img);
+    test::require_true(png_res.has_value());
+
+    io::ByteWriter bin{io::Endian::Little};
+    auto align4 = [&]() {
+        while ((bin.size() & 3u) != 0u) bin.write_u8(0);
+    };
+    auto write_vec3 = [&](math::Vec3 v) {
+        bin.write_f32(v.x);
+        bin.write_f32(v.y);
+        bin.write_f32(v.z);
+    };
+    auto write_mat4 = [&](const math::Mat4& m) {
+        for (usize c = 0; c < 4; ++c)
+            for (usize r = 0; r < 4; ++r)
+                bin.write_f32(m.cols[c][r]);
+    };
+
+    // Mesh0 (hair, skin 1, MASK 0.4, morph with u32 sparse pos + u16 sparse norm)
+    const usize p0_off = bin.size();
+    write_vec3({0, 1, 0});
+    write_vec3({1, 1, 0});
+    write_vec3({0, 2, 0});
+    const usize p0_len = bin.size() - p0_off;
+
+    const usize n0_off = bin.size();
+    write_vec3({0, 0, 1});
+    write_vec3({0, 0, 1});
+    write_vec3({0, 0, 1});
+    const usize n0_len = bin.size() - n0_off;
+
+    const usize uv0_off = bin.size();
+    for (int i = 0; i < 3; ++i) {
+        bin.write_f32(0.0f);
+        bin.write_f32(0.0f);
+    }
+    const usize uv0_len = bin.size() - uv0_off;
+
+    const usize j0_off = bin.size();
+    for (int i = 0; i < 3; ++i) {
+        bin.write_u8(0); bin.write_u8(0); bin.write_u8(0); bin.write_u8(0);
+    }
+    const usize j0_len = bin.size() - j0_off;
+    align4();
+
+    const usize w0_off = bin.size();
+    for (int i = 0; i < 3; ++i) {
+        bin.write_f32(1.0f); bin.write_f32(0.0f); bin.write_f32(0.0f); bin.write_f32(0.0f);
+    }
+    const usize w0_len = bin.size() - w0_off;
+
+    const usize i0_off = bin.size();
+    bin.write_u16(0); bin.write_u16(1); bin.write_u16(2);
+    const usize i0_len = bin.size() - i0_off;
+    align4();
+
+    // Morph0 POS sparse (u32 idx) - vertex 2 shifts +0.5 in Y
+    const usize mp0_idx_off = bin.size();
+    bin.write_u32(2);
+    const usize mp0_idx_len = bin.size() - mp0_idx_off;
+    const usize mp0_val_off = bin.size();
+    write_vec3({0.0f, 1.0f, 0.0f});
+    const usize mp0_val_len = bin.size() - mp0_val_off;
+
+    // Morph0 NORM sparse (u16 idx) - vertex 2 tilts +1.0 in X
+    const usize mn0_idx_off = bin.size();
+    bin.write_u16(2);
+    const usize mn0_idx_len = bin.size() - mn0_idx_off;
+    align4();
+    const usize mn0_val_off = bin.size();
+    write_vec3({1.0f, 0.0f, 0.0f});
+    const usize mn0_val_len = bin.size() - mn0_val_off;
+
+    // Mesh1 (body, skin 0, OPAQUE + mrTex + normalScale=0.6, morph with u8 sparse pos)
+    const usize p1_off = bin.size();
+    write_vec3({0, 0, 0});
+    write_vec3({0.5f, 0, 0});
+    write_vec3({0, 0.5f, 0});
+    const usize p1_len = bin.size() - p1_off;
+
+    const usize mp1_idx_off = bin.size();
+    bin.write_u8(1);
+    const usize mp1_idx_len = bin.size() - mp1_idx_off;
+    align4();
+    const usize mp1_val_off = bin.size();
+    write_vec3({0.25f, 0.0f, 0.0f});
+    const usize mp1_val_len = bin.size() - mp1_val_off;
+
+    // IBM for skin 0 (2 joints: hip at (0,0,0), head at (0,1,0))
+    const usize ibm0_off = bin.size();
+    write_mat4(math::Mat4::identity());
+    write_mat4(math::Mat4::translation({0.0f, -1.0f, 0.0f}));
+    const usize ibm0_len = bin.size() - ibm0_off;
+
+    // IBM for skin 1 (1 joint: hair root at (0,1,0))
+    const usize ibm1_off = bin.size();
+    write_mat4(math::Mat4::translation({0.0f, -1.0f, 0.0f}));
+    const usize ibm1_len = bin.size() - ibm1_off;
+
+    // Embedded PNG
+    const usize img_off = bin.size();
+    bin.write_bytes(*png_res);
+    const usize img_len = png_res->size();
+    align4();
+
+    const auto bin_bytes = bin.take();
+    std::string json = std::format(R"({{
+        "asset": {{"version": "2.0"}},
+        "scene": 0,
+        "scenes": [{{"nodes": [0, 3]}}],
+        "nodes": [
+            {{"name": "hip", "children": [1, 2]}},
+            {{"name": "head", "translation": [0, 1, 0]}},
+            {{"name": "BodyMesh", "mesh": 1, "skin": 0, "weights": [1.0]}},
+            {{"name": "hair_root", "children": [4, 5]}},
+            {{"name": "hair_bone", "translation": [0, 1, 0]}},
+            {{"name": "HairMesh", "mesh": 0, "skin": 1}}
+        ],
+        "skins": [
+            {{"name": "body_rig", "joints": [0, 1], "inverseBindMatrices": 10}},
+            {{"name": "hair_rig", "joints": [4], "inverseBindMatrices": 11}}
+        ],
+        "buffers": [{{"byteLength": {}}}],
+        "bufferViews": [
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}}
+        ],
+        "accessors": [
+            {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+            {{"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}},
+            {{"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"}},
+            {{"bufferView": 3, "componentType": 5121, "count": 3, "type": "VEC4"}},
+            {{"bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC4"}},
+            {{"bufferView": 5, "componentType": 5123, "count": 3, "type": "SCALAR"}},
+            {{"componentType": 5126, "count": 3, "type": "VEC3", "sparse": {{"count": 1, "indices": {{"bufferView": 6, "componentType": 5125}}, "values": {{"bufferView": 7}}}}}},
+            {{"componentType": 5126, "count": 3, "type": "VEC3", "sparse": {{"count": 1, "indices": {{"bufferView": 8, "componentType": 5123}}, "values": {{"bufferView": 9}}}}}},
+            {{"bufferView": 10, "componentType": 5126, "count": 3, "type": "VEC3"}},
+            {{"componentType": 5126, "count": 3, "type": "VEC3", "sparse": {{"count": 1, "indices": {{"bufferView": 11, "componentType": 5121}}, "values": {{"bufferView": 12}}}}}},
+            {{"bufferView": 13, "componentType": 5126, "count": 2, "type": "MAT4"}},
+            {{"bufferView": 14, "componentType": 5126, "count": 1, "type": "MAT4"}}
+        ],
+        "images": [{{"bufferView": 15, "mimeType": "image/png"}}],
+        "textures": [{{"source": 0}}],
+        "materials": [
+            {{"name": "HairMat", "alphaMode": "MASK", "alphaCutoff": 0.4, "doubleSided": true, "pbrMetallicRoughness": {{"baseColorTexture": {{"index": 0}}, "metallicFactor": 0.0, "roughnessFactor": 0.5}}}},
+            {{"name": "BodyMat", "normalTexture": {{"index": 0, "scale": 0.6}}, "pbrMetallicRoughness": {{"baseColorTexture": {{"index": 0}}, "metallicRoughnessTexture": {{"index": 0}}}}}}
+        ],
+        "meshes": [
+            {{"weights": [0.5], "primitives": [{{"attributes": {{"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "JOINTS_0": 3, "WEIGHTS_0": 4}}, "indices": 5, "material": 0, "targets": [{{"POSITION": 6, "NORMAL": 7}}]}}]}},
+            {{"primitives": [{{"attributes": {{"POSITION": 8, "NORMAL": 1, "TEXCOORD_0": 2, "JOINTS_0": 3, "WEIGHTS_0": 4}}, "indices": 5, "material": 1, "targets": [{{"POSITION": 9}}]}}]}}
+        ]
+    }})",
+        bin_bytes.size(),
+        p0_off, p0_len,
+        n0_off, n0_len,
+        uv0_off, uv0_len,
+        j0_off, j0_len,
+        w0_off, w0_len,
+        i0_off, i0_len,
+        mp0_idx_off, mp0_idx_len,
+        mp0_val_off, mp0_val_len,
+        mn0_idx_off, mn0_idx_len,
+        mn0_val_off, mn0_val_len,
+        p1_off, p1_len,
+        mp1_idx_off, mp1_idx_len,
+        mp1_val_off, mp1_val_len,
+        ibm0_off, ibm0_len,
+        ibm1_off, ibm1_len,
+        img_off, img_len);
+    while ((json.size() & 3u) != 0u) json.push_back(' ');
+
+    const u32 total = static_cast<u32>(12u + 8u + json.size() + 8u + bin_bytes.size());
+    io::ByteWriter glb{io::Endian::Little};
+    glb.write_u32(0x46546C67u);
+    glb.write_u32(2u);
+    glb.write_u32(total);
+    glb.write_u32(static_cast<u32>(json.size()));
+    glb.write_u32(0x4E4F534Au);
+    glb.write_bytes(std::as_bytes(std::span{json}));
+    glb.write_u32(static_cast<u32>(bin_bytes.size()));
+    glb.write_u32(0x004E4942u);
+    glb.write_bytes(bin_bytes);
+    return glb.take();
+}
+
+const test::TestRegistrar kMultiSkinSparseMorph{"tools", "gltf_multiskin_sparse_morph_and_mask_material", [] {
+    io::VirtualFileSystem vfs;
+    test::expect_ok(vfs.mount("/assets", std::make_shared<io::MemoryMount>()));
+    test::expect_ok(vfs.write_bytes("/assets/ms.glb", build_synthetic_multiskin_sparse_morph_glb()));
+
+    // 1. 验证静态场景加载 + 模型缓存往返
+    auto dev = rhi::create_null_device("MultiSkinTest");
+    for (int pass = 0; pass < 2; ++pass) {
+        AssetManager assets{*dev, vfs};
+        assets.set_model_cache_dir("/assets/cache");
+        auto loaded = assets.load_gltf_scene("/assets/ms.glb");
+        test::require_true(loaded.has_value() && loaded->parts.size() == 2);
+        test::expect_eq(loaded->disk_hit, pass == 1);
+        const auto* hair_mesh = assets.get_mesh(loaded->parts[1].mesh);
+        test::require_true(hair_mesh != nullptr);
+        test::expect_true(hair_mesh->alpha_mask && hair_mesh->double_sided);
+        test::expect_near(hair_mesh->alpha_cutoff, 0.4f, 1e-4f);
+        test::expect_near(loaded->parts[0].normal_scale, 0.6f, 1e-4f);
+        test::expect_near(loaded->parts[0].metallic, 1.0f, 1e-4f);
+        test::expect_near(loaded->parts[0].roughness, 1.0f, 1e-4f);
+        // Body vertex 1 shifted by +0.25 in X via node.weights=[1.0] (u8 sparse)
+        // Hair vertex 2 shifted by +0.5 in Y via mesh.weights=[0.5] (u32 sparse)
+        test::expect_near(loaded->parts[0].mesh_key.empty() ? 0.0f : hair_mesh->bounds.max.y, 2.5f, 1e-4f);
+    }
+
+    // 2. 验证蒙皮加载 + 多骨架合并 + 附属骨架自动挂载 + GPU 上传与渲染
+    auto sk_res = load_gltf_skinned_asset(vfs, "/assets/ms.glb");
+    test::require_true(sk_res.has_value());
+    const auto& sk = *sk_res;
+    test::expect_eq(sk.skeleton.joints.size(), usize{3}); // hip, head, hair_bone
+    test::expect_eq(sk.submeshes.size(), usize{2});
+    test::expect_eq(sk.vertices.size(), usize{6});
+    // 验证 Morph Target 位移与法线已叠加（Body v1 x=0.75, Hair v2 y=2.5, n=(+0.5,+0,+1)归一化）
+    test::expect_near(sk.vertices[1].position.x, 0.75f, 1e-4f);
+    test::expect_near(sk.vertices[5].position.y, 2.5f, 1e-4f);
+    test::expect_true(sk.vertices[5].normal.x > 0.4f);
+    // 验证附属骨架 hair_bone 自动挂到主骨架 head（索引 1）且静息姿态 global * IBM == I
+    test::expect_eq(sk.skeleton.joints[2].parent_index, 1);
+    std::array<math::Mat4, kMaxSkinJoints> pal{};
+    evaluate_animation(sk.skeleton, {}, 0.0f, pal);
+    for (usize ji = 0; ji < sk.skeleton.joints.size(); ++ji) {
+        for (usize c = 0; c < 4; ++c) {
+            for (usize r = 0; r < 4; ++r) {
+                test::expect_near(pal[ji].cols[c][r], c == r ? 1.0f : 0.0f, 1e-4f);
+            }
+        }
+    }
+    // 验证材质元数据完整保留
+    test::expect_eq(sk.submeshes[0].mr_image, 0);
+    test::expect_near(sk.submeshes[0].normal_scale, 0.6f, 1e-4f);
+    test::expect_near(sk.submeshes[0].metallic, 1.0f, 1e-4f);
+    test::expect_eq(sk.submeshes[1].alpha_mode, AlphaMode::Mask);
+    test::expect_near(sk.submeshes[1].alpha_cutoff, 0.4f, 1e-4f);
+    test::expect_true(sk.submeshes[1].double_sided);
+
+    AssetManager assets{*dev, vfs};
+    auto gpu_res = create_gpu_skinned_mesh(*dev, sk, &assets, "/assets/ms.glb");
+    test::require_true(gpu_res.has_value());
+    test::expect_true(gpu_res->submeshes[0].mr_texture.is_valid());
+    test::expect_true(gpu_res->submeshes[1].albedo_texture.is_valid());
+    destroy_gpu_skinned_mesh(*dev, *gpu_res);
+}};
+
+const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regression", [] {
+    std::filesystem::path glb_path =
+        std::filesystem::path{"editor/assets/Tifa_Test.glb"};
+    std::error_code ec;
+    if (!std::filesystem::exists(glb_path, ec)) {
+        glb_path = std::filesystem::path{"/Users/xminsky/git/VitaminX/editor/assets/Tifa_Test.glb"};
+    }
+    if (!std::filesystem::exists(glb_path, ec)) {
+        return; // CI/精简环境不含本地测试模型时自动跳过
+    }
+
+    io::VirtualFileSystem vfs;
+    test::expect_ok(vfs.mount("/assets", std::make_shared<io::PhysicalMount>(glb_path.parent_path(), true)));
+    test::expect_true(has_gltf_skin(vfs, "/assets/Tifa_Test.glb"));
+
+    auto sk_res = load_gltf_skinned_asset(vfs, "/assets/Tifa_Test.glb");
+    test::require_true(sk_res.has_value());
+    const auto& sk = *sk_res;
+
+    // 4 组蒙皮全部合并：5 + 82 + 72 + 304 = 463 骨骼，17 材质子网格，176808 顶点，637383 索引
+    test::expect_eq(sk.skeleton.joints.size(), usize{463});
+    test::expect_eq(sk.submeshes.size(), usize{17});
+    test::expect_eq(sk.vertices.size(), usize{176808});
+    test::expect_eq(sk.indices.size(), usize{637383});
+
+    // 包围盒必须是完整角色高度（> 1.6m），而非 1.4cm 耳环
+    const f32 height = sk.bounds.max.y - sk.bounds.min.y;
+    test::expect_true(height > 1.6f && height < 2.0f);
+
+    // 所有子网格调色板 <= 256
+    for (const auto& sm : sk.submeshes) {
+        test::expect_true(sm.palette.size() <= kDrawSkinJoints);
+    }
+
+    // 头发子网格：AlphaMode::Mask, cutoff=0.4, double_sided=true, 底色与法线贴图有效
+    bool found_hair = false;
+    usize valid_eye_count = 0;
+    for (const auto& sm : sk.submeshes) {
+        if (sm.alpha_mode == AlphaMode::Mask && std::abs(sm.alpha_cutoff - 0.4f) < 1e-3f && sm.double_sided) {
+            found_hair = true;
+            test::expect_true(sm.albedo_image >= 0 && sk.images[static_cast<usize>(sm.albedo_image)].is_valid());
+            test::expect_true(sm.normal_image >= 0 && sk.images[static_cast<usize>(sm.normal_image)].is_valid());
+        }
+        if (sm.albedo_image == 34 && sk.images[34].is_valid() &&
+            sk.images[34].width == 2048 && sk.images[34].height == 2048) {
+            ++valid_eye_count;
+        }
+    }
+    test::expect_true(found_hair);
+    test::expect_eq(valid_eye_count, usize{2});
+
+    // 默认人形动作绑定已成功生成（Stand / Walk / Run）
+    test::expect_true(sk.clips.size() >= 3);
+    bool has_stand = false, has_walk = false, has_run = false;
+    for (const auto& c : sk.clips) {
+        if (c.name == "Stand") has_stand = true;
+        if (c.name == "Walk") has_walk = true;
+        if (c.name == "Run") has_run = true;
+    }
+    test::expect_true(has_stand && has_walk && has_run);
+
+    // 静息姿态下全部 463 骨骼 global * IBM ≈ I
+    std::array<math::Mat4, kMaxSkinJoints> pal{};
+    evaluate_animation(sk.skeleton, {}, 0.0f, pal);
+    f32 max_err = 0.0f;
+    for (usize ji = 0; ji < sk.skeleton.joints.size(); ++ji) {
+        for (usize c = 0; c < 4; ++c) {
+            for (usize r = 0; r < 4; ++r) {
+                const f32 expected = (c == r) ? 1.0f : 0.0f;
+                max_err = std::max(max_err, std::abs(pal[ji].cols[c][r] - expected));
+            }
+        }
+    }
+    test::expect_true(max_err < 1e-3f);
 }};
 
 } // namespace

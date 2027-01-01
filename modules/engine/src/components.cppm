@@ -52,11 +52,19 @@ struct TransformComponent {
     f32 render_offset_y{0.0f};
     math::Vec2 render_offset_xz{};
 
+    // 祖先的显示偏移已经是世界空间位移，不能再乘模型的单位缩放。
+    math::Vec3 inherited_render_offset{};
+
+    math::Vec3 render_offset() const noexcept {
+        return inherited_render_offset + math::Vec3{render_offset_xz.x, render_offset_y, render_offset_xz.y};
+    }
+
     math::Mat4 render_matrix() const noexcept {
         auto model = world_matrix;
-        model.cols[3].x += render_offset_xz.x;
-        model.cols[3].y += render_offset_y;
-        model.cols[3].z += render_offset_xz.y;
+        const auto delta = render_offset();
+        model.cols[3].x += delta.x;
+        model.cols[3].y += delta.y;
+        model.cols[3].z += delta.z;
         return model;
     }
 

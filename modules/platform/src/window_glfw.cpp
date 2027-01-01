@@ -20,6 +20,7 @@ extern "C" id const NSAppearanceNameDarkAqua API_AVAILABLE(macos(10.14));
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 #include <dwmapi.h>
+#include <imm.h>
 #endif
 
 module vx.platform;
@@ -203,7 +204,9 @@ public:
         glfwSetMouseButtonCallback(window_, on_mouse_button);
         glfwSetCursorPosCallback(window_, on_cursor_pos);
         glfwSetScrollCallback(window_, on_scroll);
-        glfwSetCharCallback(window_, on_char);
+#if defined(_WIN32)
+        ime_context_ = ImmAssociateContext(glfwGetWin32Window(window_), nullptr);
+#endif
     }
 
     ~GlfwWindow() override {
@@ -304,7 +307,13 @@ public:
     }
 
     void set_text_input_enabled(bool enabled) override {
+        if (text_input_enabled_ == enabled) return;
         text_input_enabled_ = enabled;
+        glfwSetCharCallback(window_, enabled ? on_char : nullptr);
+#if defined(_WIN32)
+        const auto previous = ImmAssociateContext(glfwGetWin32Window(window_), enabled ? ime_context_ : nullptr);
+        if (!enabled) ime_context_ = previous;
+#endif
     }
 
     InputState& input() noexcept override { return input_; }
@@ -481,6 +490,9 @@ private:
     bool fullscreen_{false};
     math::Vec2i windowed_pos_{100, 100};
     math::Vec2i windowed_size_{1280, 720};
+#if defined(_WIN32)
+    HIMC ime_context_{};
+#endif
     bool text_input_enabled_{false};
     bool has_cursor_pos_{false};
     math::Vec2 last_cursor_pos_{};

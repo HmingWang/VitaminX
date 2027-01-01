@@ -13,6 +13,35 @@ namespace {
 using namespace vx;
 using namespace vx::engine;
 
+const test::TestRegistrar kImportScale{"tools", "editor_model_root_scale", [] {
+    const math::Aabb bounds{{-53, 0, -20}, {53, 173, 20}};
+    const f32 scale = model_import_scale(bounds, ModelImportUnit::Auto);
+    test::expect_eq(scale, 0.01f);
+    test::expect_eq(model_import_scale(bounds, ModelImportUnit::Meter), 1.0f);
+    test::expect_eq(model_import_scale(bounds, ModelImportUnit::Millimeter), 0.001f);
+    test::expect_eq(model_import_scale(math::Aabb::empty(), ModelImportUnit::Auto), 1.0f);
+    test::expect_eq(model_import_scale({{0,0,0},{1,1.73f,1}}, ModelImportUnit::Auto), 1.0f);
+    test::expect_eq(model_import_scale({{0,0,0},{500,173,300}}, ModelImportUnit::Auto), 1.0f);
+
+    Scene scene;
+    auto root = scene.spawn("model").with_scale(math::Vec3{scale}).entity();
+    auto child = scene.spawn("head").with_parent(root).with_position({0, 173, 0}).entity();
+    scene.update_transforms();
+    test::expect_near(scene.world().get<TransformComponent>(child).world_matrix.cols[3].y, 1.73f, 1e-5f);
+    auto& tf = scene.world().get<TransformComponent>(root);
+    tf.set_scale(rescale_proportionally(tf.local.scale, 0.005f));
+    scene.update_transforms();
+    test::expect_near(scene.world().get<TransformComponent>(child).world_matrix.cols[3].y, 0.865f, 1e-5f);
+    const auto scaled = rescale_proportionally({1, 0.5f, 0.25f}, 0.01f);
+    test::expect_near(scaled.y, 0.005f, 1e-6f);
+    test::expect_near(scaled.z, 0.0025f, 1e-6f);
+    Scene restored;
+    test::expect_ok(restored.from_json(scene.to_json()));
+    const auto saved = restored.find_by_name("model");
+    test::require_true(saved.is_valid());
+    test::expect_near(restored.world().get<TransformComponent>(saved).local.scale.y, 0.005f, 1e-6f);
+}};
+
 const test::TestRegistrar kEditorCameraAndRayPicking{"tools", "editor_camera_ray_picking", [] {
     EditorCamera cam{};
     cam.position = {0.0f, 0.0f, 6.0f};

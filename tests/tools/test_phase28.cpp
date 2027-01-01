@@ -16,6 +16,31 @@ namespace {
 using namespace vx;
 using namespace vx::engine;
 
+const test::TestRegistrar kDefaultMotion{"phase28", "default_motion_retarget", [] {
+    auto asset = make_demo_skinned_humanoid();
+    asset.clips.front().name = "Original";
+    test::expect_false(bind_default_humanoid_clips(asset));
+    test::expect_true(asset.clips.front().name == "Original");
+    asset.clips.clear();
+    auto& joints = asset.skeleton.joints;
+    joints[11].name = "mixamorig:LeftUpLeg";
+    joints[12].name = "thigh.R";
+    joints[5].name = "mixamorigLeftArm";
+    joints[6].rest_local.position = {-0.28f, 0, 0};
+    joints[1].rest_local.position.y = 1.1f;
+    test::expect_true(bind_default_humanoid_clips(asset));
+    test::expect_eq(asset.clips.size(), usize{7});
+    test::expect_true(resolve_locomotion_clips(asset).has_walk);
+    test::expect_near(asset.clips.front().channels.front().positions.front().y, 1.1, 1e-5);
+    std::array<math::Mat4, kMaxSkinJoints> palette{}, poses{};
+    evaluate_animation_ex(asset.skeleton, asset.clips.front(), 0, palette, &poses);
+    test::expect_true(poses[6].cols[3].y < poses[5].cols[3].y - 0.2f);
+    asset.clips.clear();
+    joints[11].name = "unknown";
+    test::expect_false(bind_default_humanoid_clips(asset));
+    test::expect_true(asset.clips.empty());
+}};
+
 const test::TestRegistrar kPhase28HumanoidAndFsm{"phase28", "phase28_humanoid_and_locomotion_fsm", [] {
     auto asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
     test::expect_eq(asset->skeleton.joints.size(), usize{13});
@@ -163,6 +188,41 @@ const test::TestRegistrar kJumpInterpolation{"phase28", "running_jump_render_int
     test::expect_true(cc.horizontal_offset({12, to.y, to.z}, 0.5f) == math::Vec2::zero());
 }};
 
+const test::TestRegistrar kMultipartHero{"phase28", "multipart_hero_render_interpolation", [] {
+    Scene scene;
+    const math::Vec3 from{0, 0, 2};
+    const math::Vec3 to{0.04f, 0.13f, 1.9f};
+    const auto hero = scene.spawn("Hero").with_position(to).with_scale(math::Vec3{0.01f}).entity();
+    const auto body = scene.spawn("Body").with_parent(hero).entity();
+    const auto head = scene.spawn("Head").with_parent(body).with_position({0, 160, 0}).entity();
+    const auto hair = scene.spawn("Hair").with_parent(hero).with_position({0, 160, 0}).entity();
+    auto& cc = scene.world().emplace<CharacterControllerComponent>(hero, CharacterControllerComponent{});
+    cc.sample_height(from.y, to.y, false, 1.0f / 60.0f);
+    cc.sample_horizontal(from, to);
+    const auto transform = [&](ecs::Entity e) -> const TransformComponent& {
+        return scene.world().get<TransformComponent>(e);
+    };
+    const math::Vec3 height{0, 1.6f, 0};
+    for (const f32 alpha : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+        scene.update_render_transforms(alpha);
+        scene.update_transforms(); // 暂停或挂点刷新不能重复叠加偏移
+        const auto expected = math::lerp(from, to, alpha);
+        test::expect_near(math::length(transform(body).render_matrix()[3].xyz() - expected), 0.0, 1e-5);
+        for (auto e : {head, hair}) {
+            test::expect_near(math::length(transform(e).render_matrix()[3].xyz() - expected - height), 0.0, 1e-5);
+            test::expect_near(math::length(transform(e).world_matrix[3].xyz() - to - height), 0.0, 1e-5);
+        }
+    }
+    scene.update_render_transforms(0.5f);
+    scene.detach_parent(body);
+    scene.update_transforms();
+    test::expect_true(transform(head).render_offset() == math::Vec3::zero());
+    test::expect_true(transform(hair).render_offset() == transform(hero).render_offset());
+    cc.enabled = false;
+    scene.update_render_transforms(0.5f);
+    test::expect_true(transform(hair).render_offset() == math::Vec3::zero());
+}};
+
 const test::TestRegistrar kSpringArmPreviewToPlay{"phase28", "spring_arm_preview_to_play", [] {
     Scene scene;
     physics::PhysicsWorld phys;
@@ -276,6 +336,7 @@ const test::TestRegistrar kPhase28SocketWeapon{"phase28", "phase28_bone_socket_w
     actor.render_offset_y = -0.1f;
     sync_bone_sockets(scene);
     test::expect_true(blade.world_matrix[3].xyz() == position);
+    test::expect_true(scene.world().get<TransformComponent>(tip).render_offset() == actor.render_offset());
     test::expect_near(math::length(blade.render_matrix()[3].xyz() - position - math::Vec3{0.04f,-0.1f,-0.03f}), 0.0, 1e-5);
     test::expect_true(max_moved > 0.25f, std::format("Attack 挥砍最大位移过小: {:.4f} m", max_moved));
 }};

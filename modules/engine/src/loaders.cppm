@@ -101,6 +101,7 @@ struct GltfMaterialData {
     math::Vec3 emissive_factor{0.0f, 0.0f, 0.0f};
     i32 base_color_image{-1};
     i32 normal_image{-1};
+    f32 normal_scale{1.0f};
     i32 metallic_roughness_image{-1};
     i32 emissive_image{-1};
     std::string alpha_mode{"OPAQUE"};
@@ -122,8 +123,11 @@ struct GltfSceneData {
     std::vector<GltfSubMeshData> submeshes{};
     // 仅供导入时兼容用全黑顶点色占位的多材质模型，原始解析保留源数据。
     bool repair_placeholder_colors();
+    bool self_contained{true};
     math::Aabb bounds{math::Aabb::empty()};
 };
+
+Result<GltfSceneData> parse_gltf_scene(const io::VirtualFileSystem& vfs, std::string_view virtual_path, std::span<const byte> file_bytes);
 
 // 纯 C++23 glTF 2.0 完整多部件场景加载器（支持选择性高速 JSON 扫描、节点层级变换、顶点压缩与内嵌贴图）
 Result<GltfSceneData> load_gltf_scene(const io::VirtualFileSystem& vfs, std::string_view virtual_path);

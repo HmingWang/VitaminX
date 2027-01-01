@@ -201,6 +201,7 @@ private:
     vx::audio::VoiceHandle preview_voice_{vx::audio::VoiceHandle::invalid()};
 
     vx::math::Vec2u desired_vp_size_{960, 540};
+    bool native_viewport_{true};
     bool viewport_hovered_{false};
     bool rmb_navigating_{false};
     bool mmb_panning_{false};
@@ -264,6 +265,7 @@ private:
     }
     std::string asset_dir_{std::string{kEditorRootDir}};
     AssetFilter asset_filter_{AssetFilter::All};
+    vx::engine::ModelImportUnit model_unit_{vx::engine::ModelImportUnit::Auto};
     std::string asset_search_{};
     std::vector<std::string> asset_entries_{};
 };

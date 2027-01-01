@@ -8,7 +8,7 @@
 //   kAssetDragDropPayload（资产浏览器拖放协议标识）
 //   EditorCamera（forward/right/up/view_matrix/projection_matrix/screen_point_to_ray/orbit_pan/focus_on）
 //   PickResult, pick_entity_by_ray(scene, ray)
-//   GizmoMode（Translate/Rotate/Scale）, GizmoAxis（None/X/Y/Z）
+//   GizmoMode（Translate/Rotate/Scale）, GizmoAxis（None/X/Y/Z/Uniform）
 //   project_world_to_viewport(), TransformGizmo（draw_and_interact/is_using/is_hovered）
 //   PlaySessionSnapshot（capture/restore/active/clear）
 //   EditorLogBuffer（attach_to_default_logger/records/clear）
@@ -90,7 +90,36 @@ enum class GizmoAxis : u8 {
     X,
     Y,
     Z,
+    Uniform,
 };
+
+inline constexpr f32 kMinEditorScale = 0.00001f;
+inline constexpr f32 kMaxEditorScale = 10000.0f;
+
+// 仅影响编辑器新建的模型根节点，原始网格及已保存的场景保持不变。
+enum class ModelImportUnit : u8 { Auto, Meter, Centimeter, Millimeter };
+
+inline f32 model_import_scale(const math::Aabb& bounds, ModelImportUnit unit) noexcept {
+    if (unit == ModelImportUnit::Centimeter) return 0.01f;
+    if (unit == ModelImportUnit::Millimeter) return 0.001f;
+    if (unit != ModelImportUnit::Auto || !bounds.is_valid()) return 1.0f;
+    const auto size = bounds.max - bounds.min;
+    // 只对高度及宽深比例都符合常见厘米制角色的模型推断单位。
+    return size.y >= 100 && size.y <= 250 && size.x > 0 && size.z > 0 &&
+           size.x <= size.y * 1.25f && size.z <= size.y * 0.65f ? 0.01f : 1.0f;
+}
+
+inline f32 editor_scale_magnitude(math::Vec3 s) noexcept {
+    return std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
+}
+
+// 整体缩放以最长轴为基准，保持原有轴比例和镜像方向。
+inline math::Vec3 rescale_proportionally(math::Vec3 s, f32 target) noexcept {
+    const f32 current = editor_scale_magnitude(s);
+    target = std::clamp(target, kMinEditorScale, kMaxEditorScale);
+    if (current == 0) return math::Vec3{target};
+    return s * (target / current);
+}
 
 // 世界坐标点投影到视口屏幕坐标（vp_mat 需包含 Vulkan Y 翻转；在相机后方时返回 nullopt）
 std::optional<math::Vec2> project_world_to_viewport(
@@ -104,7 +133,10 @@ class TransformGizmo {
 public:
     TransformGizmo() = default;
 
-    void set_mode(GizmoMode mode) noexcept { mode_ = mode; }
+    void set_mode(GizmoMode mode) noexcept {
+        if (mode != mode_) active_axis_ = hovered_axis_ = GizmoAxis::None;
+        mode_ = mode;
+    }
     GizmoMode mode() const noexcept { return mode_; }
     GizmoAxis hovered_axis() const noexcept { return hovered_axis_; }
     GizmoAxis active_axis() const noexcept { return active_axis_; }

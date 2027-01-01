@@ -256,14 +256,8 @@ void Application::register_builtin_systems() {
 
     // 后置变换传播系统：在逻辑更新后统一刷新世界矩阵
     schedule_.add_system(ecs::Stage::PostUpdate, "engine.propagate_transforms",
-                         [this](ecs::SystemContext& ctx) {
-                             scene_.update_transforms();
-                             const f32 alpha = static_cast<f32>(timer_.interpolation_alpha());
-                             ctx.world.view<TransformComponent, CharacterControllerComponent>().each(
-                                 [alpha](TransformComponent& tf, const CharacterControllerComponent& cc) {
-                                     tf.render_offset_y = cc.height_offset(tf.local.position.y, alpha);
-                                     tf.render_offset_xz = cc.horizontal_offset(tf.local.position, alpha);
-                                 });
+                         [this](ecs::SystemContext&) {
+                             scene_.update_render_transforms(static_cast<f32>(timer_.interpolation_alpha()));
                          })
         .exclusive();
 

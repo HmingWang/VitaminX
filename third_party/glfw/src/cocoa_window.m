@@ -566,7 +566,9 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 
     _glfwInputKey(window, key, [event keyCode], GLFW_PRESS, mods);
 
-    [self interpretKeyEvents:@[event]];
+    // 未请求字符输入时仅传递物理按键，避免移动键启动输入法组字。
+    if (window->callbacks.character || window->callbacks.charmods)
+        [self interpretKeyEvents:@[event]];
 }
 
 - (void)flagsChanged:(NSEvent *)event

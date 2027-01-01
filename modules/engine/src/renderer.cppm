@@ -408,6 +408,8 @@ private:
         u64 skin_ubo{0};
         u64 albedo{0};
         u64 normal{0};
+        u64 mr{0};
+        u64 emissive{0};
         bool operator==(const SkinnedBgKey&) const noexcept = default;
     };
 
@@ -416,6 +418,8 @@ private:
             usize h = static_cast<usize>(k.skin_ubo);
             h ^= static_cast<usize>(k.albedo) * 0x9E3779B97F4A7C15ull;
             h ^= static_cast<usize>(k.normal) * 0xBF58476D1CE4E5B9ull;
+            h ^= static_cast<usize>(k.mr) * 0x94D049BB133111EBull;
+            h ^= static_cast<usize>(k.emissive) * 0xD6E8FEB86659FD93ull;
             return h;
         }
     };
@@ -423,6 +427,8 @@ private:
     struct CachedSkinnedBindGroup {
         rhi::TextureHandle albedo_tex{rhi::TextureHandle::invalid()};
         rhi::TextureHandle normal_tex{rhi::TextureHandle::invalid()};
+        rhi::TextureHandle mr_tex{rhi::TextureHandle::invalid()};
+        rhi::TextureHandle emissive_tex{rhi::TextureHandle::invalid()};
         rhi::BindGroupHandle group{rhi::BindGroupHandle::invalid()};
     };
 
@@ -435,7 +441,9 @@ private:
         AssetManager& assets,
         rhi::BufferHandle skin_ubo,
         TextureAssetHandle albedo_handle,
-        TextureAssetHandle normal_handle);
+        TextureAssetHandle normal_handle,
+        TextureAssetHandle mr_handle = TextureAssetHandle::invalid(),
+        TextureAssetHandle emissive_handle = TextureAssetHandle::invalid());
 
     Result<rhi::BindGroupHandle> get_or_create_bind_group(
         rhi::IDevice& device,
@@ -517,6 +525,8 @@ private:
     rhi::PipelineHandle hdr_water_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle skinned_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle hdr_skinned_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle skinned_transparent_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle hdr_skinned_transparent_pipeline_{rhi::PipelineHandle::invalid()};
     f32 elapsed_time_sec_{0.0f};
     rhi::PipelineHandle skybox_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle hdr_skybox_pipeline_{rhi::PipelineHandle::invalid()};

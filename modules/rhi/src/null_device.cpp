@@ -86,10 +86,10 @@ public:
     }
 
     Result<TextureHandle> create_texture(const TextureDesc& desc) override {
-        if (desc.width == 0 || desc.height == 0) {
-            return err(ErrorCode::InvalidArgument, "纹理宽高必须大于 0");
+        if (!texture_upload_bytes(desc.width, desc.height, 1, desc.mip_levels)) {
+            return err(ErrorCode::InvalidArgument, "纹理尺寸或 Mipmap 层数无效");
         }
-        return textures_.emplace(TextureData{desc.width, desc.height, desc.format, {}});
+        return textures_.emplace(TextureData{desc.width, desc.height, desc.format, {}, desc.mip_levels});
     }
 
     void destroy_texture(TextureHandle handle) override {
@@ -105,8 +105,8 @@ public:
         if (bpp == 0) {
             return err(ErrorCode::Unsupported, "当前 write_texture 不支持该纹理格式");
         }
-        const usize expected = static_cast<usize>(tex->width) * static_cast<usize>(tex->height) * static_cast<usize>(bpp);
-        if (rgba_pixels.size() != expected) {
+        const usize expected = texture_upload_bytes(tex->width, tex->height, bpp, tex->mip_levels);
+        if (!expected || rgba_pixels.size() != expected) {
             return err(ErrorCode::InvalidArgument,
                        std::format("write_texture 字节数不匹配：期望 {}，实际 {}", expected, rgba_pixels.size()));
         }
@@ -195,6 +195,7 @@ private:
         u32 height{0};
         Format format{Format::R8G8B8A8_Srgb};
         std::vector<byte> pixels{};
+        u32 mip_levels{1};
     };
 
     DeviceInfo info_{};

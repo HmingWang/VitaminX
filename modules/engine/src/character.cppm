@@ -332,6 +332,9 @@ void apply_wow_camera_preset(SpringArmCameraComponent& arm) noexcept;
 // 生成 13 骨骼程序化人形演示角色（含站立、行走、跑动、跳跃、攻击、踩水和游泳动作）
 SkeletonAsset make_demo_skinned_humanoid();
 
+// 为可识别且尚无动画的人形骨架绑定默认动作。
+bool bind_default_humanoid_clips(SkeletonAsset& asset);
+
 // 生成 13 骨骼战斗人形演示角色（含 12 个动作，支持三段跳、战斗和游泳，可自定义铠甲主色）
 SkeletonAsset make_demo_combat_humanoid(math::Color armor_color = {0.22f, 0.62f, 0.90f, 1.0f});
 

@@ -65,6 +65,8 @@ target_sources(vx_engine
         src/assets.cpp
         src/loaders.cpp
         src/image_decode.cpp
+        src/mipmap.cpp
+        src/model_cache.cpp
         src/ibl.cpp
         src/scene.cpp
         src/debug_draw.cpp

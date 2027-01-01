@@ -296,6 +296,7 @@ struct VkTextureResource {
     Format format{Format::R8G8B8A8_Srgb};
     vk::ImageLayout current_layout{vk::ImageLayout::eUndefined};
     bool readable{false};
+    u32 mip_levels{1};
 };
 
 struct VkSamplerResource {
@@ -489,7 +490,7 @@ public:
         barrier.image = *tex->image;
         barrier.subresourceRange = {
             depth ? vk::ImageAspectFlagBits::eDepth : vk::ImageAspectFlagBits::eColor,
-            0, 1, 0, 1,
+            0, tex->mip_levels, 0, 1,
         };
         cmd_->pipelineBarrier2({{}, {}, {}, barrier});
         tex->current_layout = target;
@@ -698,8 +699,8 @@ public:
     }
 
     Result<TextureHandle> create_texture(const TextureDesc& desc) override {
-        if (desc.width == 0 || desc.height == 0) {
-            return err(ErrorCode::InvalidArgument, "纹理宽高必须大于 0");
+        if (!texture_upload_bytes(desc.width, desc.height, 1, desc.mip_levels)) {
+            return err(ErrorCode::InvalidArgument, "纹理尺寸或 Mipmap 层数无效");
         }
         try {
             const vk::Format vk_fmt = to_vk_format(desc.format);
@@ -748,6 +749,7 @@ public:
             res.view = std::move(view);
             res.width = desc.width;
             res.height = desc.height;
+            res.mip_levels = desc.mip_levels;
             res.format = desc.format;
             res.readable = desc.usage.has(TextureUsage::TransferSrc);
             res.current_layout = vk::ImageLayout::eUndefined;
@@ -773,8 +775,8 @@ public:
         if (is_depth_format(tex->format) || bpp == 0) {
             return err(ErrorCode::Unsupported, "当前 write_texture 不支持深度或未知纹理格式");
         }
-        const usize expected = static_cast<usize>(tex->width) * static_cast<usize>(tex->height) * static_cast<usize>(bpp);
-        if (rgba_pixels.size() != expected) {
+        const usize expected = texture_upload_bytes(tex->width, tex->height, bpp, tex->mip_levels);
+        if (!expected || rgba_pixels.size() != expected) {
             return err(ErrorCode::InvalidArgument,
                        std::format("write_texture 字节数不匹配：期望 {}，实际 {}", expected, rgba_pixels.size()));
         }
@@ -821,17 +823,21 @@ public:
             to_transfer.oldLayout = tex->current_layout;
             to_transfer.newLayout = vk::ImageLayout::eTransferDstOptimal;
             to_transfer.image = *tex->image;
-            to_transfer.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+            to_transfer.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, tex->mip_levels, 0, 1};
             cmd.pipelineBarrier2({{}, {}, {}, to_transfer});
 
-            vk::BufferImageCopy region{};
-            region.bufferOffset = 0;
-            region.bufferRowLength = 0;
-            region.bufferImageHeight = 0;
-            region.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
-            region.imageOffset = vk::Offset3D{0, 0, 0};
-            region.imageExtent = vk::Extent3D{tex->width, tex->height, 1};
-            cmd.copyBufferToImage(*staging_buf, *tex->image, vk::ImageLayout::eTransferDstOptimal, region);
+            std::vector<vk::BufferImageCopy> regions(tex->mip_levels);
+            vk::DeviceSize offset = 0;
+            for (u32 level = 0; level < tex->mip_levels; ++level) {
+                const auto w = std::max(1u, tex->width >> level);
+                const auto h = std::max(1u, tex->height >> level);
+                auto& region = regions[level];
+                region.bufferOffset = offset;
+                region.imageSubresource = {vk::ImageAspectFlagBits::eColor, level, 0, 1};
+                region.imageExtent = vk::Extent3D{w, h, 1};
+                offset += static_cast<vk::DeviceSize>(w) * h * bpp;
+            }
+            cmd.copyBufferToImage(*staging_buf, *tex->image, vk::ImageLayout::eTransferDstOptimal, regions);
 
             vk::ImageMemoryBarrier2 to_shader{};
             to_shader.srcStageMask = vk::PipelineStageFlagBits2::eTransfer;
@@ -841,7 +847,7 @@ public:
             to_shader.oldLayout = vk::ImageLayout::eTransferDstOptimal;
             to_shader.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
             to_shader.image = *tex->image;
-            to_shader.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+            to_shader.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, tex->mip_levels, 0, 1};
             cmd.pipelineBarrier2({{}, {}, {}, to_shader});
 
             cmd.end();
@@ -924,7 +930,10 @@ public:
             info.addressModeU = to_vk_address_mode(desc.address_u);
             info.addressModeV = to_vk_address_mode(desc.address_v);
             info.addressModeW = to_vk_address_mode(desc.address_w);
-            info.maxLod = 1.0f;
+            info.maxLod = 32.0f;
+            info.mipLodBias = std::clamp(desc.mip_lod_bias, -max_bias_, max_bias_);
+            info.maxAnisotropy = std::clamp(desc.max_anisotropy, 1.0f, max_anisotropy_);
+            info.anisotropyEnable = info.maxAnisotropy > 1.0f;
             info.borderColor = (desc.address_u == AddressMode::ClampToBorder ||
                                 desc.address_v == AddressMode::ClampToBorder ||
                                 desc.address_w == AddressMode::ClampToBorder)
@@ -1530,7 +1539,13 @@ private:
         features13.dynamicRendering = vk::True;
         features13.synchronization2 = vk::True;
 
+        vk::PhysicalDeviceFeatures features{};
+        features.samplerAnisotropy = physical_device_.getFeatures().samplerAnisotropy;
+        const auto limits = physical_device_.getProperties().limits;
+        max_anisotropy_ = features.samplerAnisotropy ? limits.maxSamplerAnisotropy : 1.0f;
+        max_bias_ = limits.maxSamplerLodBias;
         vk::DeviceCreateInfo device_info{};
+        device_info.pEnabledFeatures = &features;
         device_info.setPNext(&features13)
             .setQueueCreateInfos(queue_info)
             .setPEnabledExtensionNames(enabled_exts);
@@ -1544,11 +1559,11 @@ private:
         };
         command_pool_ = vk::raii::CommandPool{device_, pool_info};
 
-        // 为逐帧常量绑定预留各自的描述符集。
-        constexpr u32 capacity = 512 * kMaxFramesInFlight;
+        // 为逐帧常量绑定及多材质蒙皮角色预留足够的描述符集配额。
+        constexpr u32 capacity = 1024 * kMaxFramesInFlight;
         const std::array<vk::DescriptorPoolSize, 2> pool_sizes{
-            vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, capacity},
-            vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, capacity},
+            vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, capacity * 2u},
+            vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, capacity * 8u},
         };
         vk::DescriptorPoolCreateInfo desc_pool_info{};
         desc_pool_info.setFlags(vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet)
@@ -1722,6 +1737,7 @@ private:
     vk::raii::Instance instance_{nullptr};
     vk::raii::DebugUtilsMessengerEXT debug_messenger_{nullptr};
     vk::raii::SurfaceKHR surface_{nullptr};
+    f32 max_anisotropy_{1.0f}, max_bias_{0.0f};
     vk::raii::PhysicalDevice physical_device_{nullptr};
     vk::raii::Device device_{nullptr};
     vk::raii::Queue graphics_queue_{nullptr};

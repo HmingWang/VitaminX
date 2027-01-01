@@ -541,7 +541,16 @@ void VitaminXEditorApp::draw_viewport_panel(vx::ui::UiContext& ui_ctx) {
     const vx::math::Vec2 origin = ui_ctx.cursor_screen_pos();
     const vx::f32 vw = std::max(64.0f, avail.x);
     const vx::f32 vh = std::max(64.0f, avail.y);
-    desired_vp_size_ = {static_cast<vx::u32>(vw), static_cast<vx::u32>(vh)};
+    // 图像和鼠标仍以逻辑坐标定位，离屏缓冲按显示器的物理像素渲染。
+    vx::f32 density = 1.0f;
+    if (native_viewport_ && window()) {
+        const auto logical = window()->size();
+        const auto fb = window()->framebuffer_size();
+        if (logical.x && fb.x)
+            density = std::clamp(static_cast<vx::f32>(fb.x) / static_cast<vx::f32>(logical.x), 1.0f, 3.0f);
+    }
+    desired_vp_size_ = {static_cast<vx::u32>(std::round(vw * density)),
+                        static_cast<vx::u32>(std::round(vh * density))};
 
     if (renderer().has_viewport_target()) {
         ui_ctx.image(renderer().viewport_texture_id(), {vw, vh});
@@ -829,6 +838,7 @@ void VitaminXEditorApp::draw_environment_panel(vx::ui::UiContext& ui_ctx) {
         ui_ctx.slider_float("体积雾密度", pp.fog_density, 0.0f, 0.025f);
         ui_ctx.slider_float("云量", pp.cloud_cover, 0.0f, 1.0f);
         ui_ctx.slider_float("日照周期（秒，零为固定）", pp.sun_cycle_seconds, 0.0f, 1200.0f);
+        ui_ctx.toggle_switch("视口使用原生分辨率", native_viewport_);
         ui_ctx.slider_float("对焦距离（米）", pp.focus_distance, 0.5f, 150.0f);
         ui_ctx.slider_float("景深强度", pp.aperture, 0.0f, 1.0f);
         ui_ctx.slider_float("饱和度", pp.saturation, 0.0f, 2.0f);
@@ -1016,6 +1026,17 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
                  {0.62f, 0.78f, 0.92f, 1.0f});
     ui_ctx.separator();
 
+    if (asset_filter_ == AssetFilter::Model) {
+        constexpr const char* units[] = {"自动", "米（原尺寸）", "厘米", "毫米"};
+        ui_ctx.set_next_item_width(150.0f);
+        if (ui_ctx.begin_combo("glTF 导入单位", units[static_cast<vx::usize>(model_unit_)])) {
+            for (vx::usize i = 0; i < std::size(units); ++i) {
+                const auto unit = static_cast<vx::engine::ModelImportUnit>(i);
+                if (ui_ctx.selectable(units[i], unit == model_unit_)) model_unit_ = unit;
+            }
+            ui_ctx.end_combo();
+        }
+    }
     if (!import_status_.empty()) ui_ctx.label_wrapped(import_status_);
     // 资产卡片网格（支持拖拽至 3D 视口 / 层级树 / 检查器）
     if (ui_ctx.begin_child("assets_grid", {0.0f, 0.0f}, false)) {

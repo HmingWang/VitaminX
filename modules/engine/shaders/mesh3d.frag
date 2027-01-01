@@ -113,9 +113,14 @@ vec3 perturb_normal(vec3 world_pos, vec3 N, vec2 uv, float normal_scale) {
     if (abs(det) < 1e-8) {
         return N;
     }
-    vec3 T = normalize(q1 * st2.y - q2 * st1.y);
-    T = normalize(T - N * dot(N, T));
-    vec3 B = normalize(cross(N, T));
+    // 按实际 UV 导数恢复切线方向和镜像手性，避免对称脸部与反向发片的凹凸翻转。
+    vec3 tangent = (q1 * st2.y - q2 * st1.y) / det;
+    vec3 bitangent = (q2 * st1.x - q1 * st2.x) / det;
+    tangent -= N * dot(N, tangent);
+    if (dot(tangent, tangent) < 1e-12) return N;
+    vec3 T = normalize(tangent);
+    vec3 B = cross(N, T);
+    if (dot(B, bitangent) < 0.0) B = -B;
     mat3 TBN = mat3(T, B, N);
     return normalize(TBN * normalize(map_n));
 }
@@ -256,13 +261,21 @@ void main() {
     vec4 tex = in_extra_params.y > 1.5 ? vec4(1) : texture(u_albedo, in_uv);
     vec3 albedo = tex.rgb * in_color.rgb;
     float alpha = tex.a * in_color.a;
-    if (alpha < 0.02) {
-        discard;
-    }
+    // 透明边缘与致密区域使用互斥覆盖，避免相同发丝二次上色。
+    bool core = in_extra_params.y < -1.5 && in_extra_params.y > -2.5;
+    bool fringe = in_extra_params.y <= -2.5;
+    bool masked = in_extra_params.y <= 0.5 && in_extra_params.w == 0.0 && in_extra_params.z > 0.0;
+    const float solid = 0.90;
+    float cutoff = masked ? in_extra_params.z : 0.02;
+    if (alpha < cutoff || (core && alpha < solid) || (fringe && alpha >= solid)) discard;
+    if (masked || core) alpha = 1.0;
+    if (fringe) alpha = mix(alpha, 1.0, smoothstep(0.72, solid, alpha));
 
     vec4 mr_sample = texture(u_mr_map, in_uv);
     float metallic = clamp(in_pbr_params.x * mr_sample.b, 0.0, 1.0);
     float roughness = clamp(in_pbr_params.y * mr_sample.g, 0.04, 1.0);
+    // 薄片的高光随视角急剧变化，限制过亮的针状反射。
+    if (core || fringe) roughness = max(roughness, 0.52);
     float ao = clamp(in_pbr_params.z, 0.0, 1.0);
     float emissive = max(in_pbr_params.w, 0.0);
     vec3 emissive_col = texture(u_emissive_map, in_uv).rgb * albedo * emissive;

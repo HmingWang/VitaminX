@@ -63,6 +63,13 @@ MeshData make_uv_sphere(
     u32 rings = 16,
     math::Color color = math::Color::white());
 
+// glTF / PBR 材质透明混合模式
+enum class AlphaMode : u8 {
+    Opaque = 0,
+    Mask = 1,
+    Blend = 2,
+};
+
 // GPU 网格资产描述
 struct GpuMesh {
     std::string name{};
@@ -73,7 +80,11 @@ struct GpuMesh {
     math::Aabb bounds{math::Aabb::empty()};
     bool grass_instances{false};
     bool double_sided{false};
+    bool alpha_mask{false};
+    f32 alpha_cutoff{0.5f};
     bool alpha_blend{false};
+    // 有接近不透明的主体和透明间隙的双面贴图，例如发片和睫毛。
+    TextureAssetHandle layered_albedo{TextureAssetHandle::invalid()};
 };
 
 // GPU 纹理资产描述
@@ -82,7 +93,14 @@ struct GpuTexture {
     rhi::TextureHandle texture{rhi::TextureHandle::invalid()};
     u32 width{0};
     u32 height{0};
+    u32 mip_levels{1};
+    usize byte_size{0};
 };
+
+enum class MipKind : u8 { Color, Normal, Coverage, Linear };
+
+// 按连续层级生成 RGBA8 数据，底层颜色使用线性空间滤波。
+std::vector<byte> build_mip_chain(u32 width, u32 height, std::span<const byte> rgba, MipKind kind);
 
 // 已上传 GPU 的 glTF 2.0 多部件子项
 struct LoadedGltfPart {
@@ -93,6 +111,7 @@ struct LoadedGltfPart {
     std::string albedo_key{};
     TextureAssetHandle normal_texture{TextureAssetHandle::invalid()};
     std::string normal_key{};
+    f32 normal_scale{1.0f};
     math::Color base_color{math::Color::white()};
     f32 metallic{0.0f};
     f32 roughness{0.65f};
@@ -107,6 +126,9 @@ struct LoadedGltfScene {
     u32 total_vertices{0};
     u32 total_triangles{0};
     usize texture_count{0};
+    usize texture_bytes{0}, mesh_bytes{0}, cache_bytes{0};
+    f64 load_ms{0};
+    bool disk_hit{false}, memory_hit{false};
 };
 
 // 资产管理器：集中托管 GPU 网格、纹理、采样器与通过 VFS 加载的 SPIR-V 着色器
@@ -114,6 +136,12 @@ class AssetManager : public NonMovable {
 public:
     AssetManager(rhi::IDevice& device, io::VirtualFileSystem& vfs) noexcept;
     ~AssetManager();
+    void set_model_cache_dir(std::string dir) { model_cache_dir_ = std::move(dir); }
+    // 在首次创建默认采样器前设置，实际倍率由设备能力限制。
+    void set_texture_sampling(f32 anisotropy, f32 bias) noexcept {
+        anisotropy_ = std::clamp(anisotropy, 1.0f, 16.0f);
+        lod_bias_ = std::clamp(bias, -2.0f, 2.0f);
+    }
 
     // 网格资产管理
     Result<MeshHandle> create_mesh(std::string name, const MeshData& data, bool grass_instances = false);
@@ -141,6 +169,10 @@ public:
         std::span<const byte> rgba_pixels,
         rhi::Format format = rhi::Format::R8G8B8A8_Srgb);
     Result<TextureAssetHandle> load_texture(std::string_view virtual_path);
+    Result<TextureAssetHandle> get_or_create_normal(std::string name, u32 width, u32 height,
+        std::span<const byte> rgba_pixels);
+    Result<TextureAssetHandle> get_or_create_coverage_texture(std::string name, u32 width, u32 height,
+        std::span<const byte> rgba_pixels);
     // 原位热重载纹理（保留既有 TextureAssetHandle；同尺寸原地上传，变尺寸重建底层纹理）
     Result<TextureAssetHandle> reload_texture(std::string_view virtual_path);
     const GpuTexture* get_texture(TextureAssetHandle handle) const noexcept;
@@ -170,6 +202,10 @@ public:
     void clear();
 
 private:
+    std::string model_cache_dir_;
+    f32 anisotropy_{8.0f}, lod_bias_{0.0f};
+    Result<TextureAssetHandle> upload_texture(std::string name, u32 width, u32 height,
+        std::span<const byte> pixels, rhi::Format format, u32 levels);
     rhi::IDevice* device_{nullptr};
     io::VirtualFileSystem* vfs_{nullptr};
     SlotMap<GpuMesh, MeshAssetTag> meshes_{};

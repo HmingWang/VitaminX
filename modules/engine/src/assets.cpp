@@ -307,111 +307,6 @@ Result<MeshHandle> AssetManager::load_gltf_mesh(std::string_view virtual_path) {
     return create_mesh(std::string{virtual_path}, *data_res);
 }
 
-Result<LoadedGltfScene> AssetManager::load_gltf_scene(std::string_view virtual_path) {
-    const std::string cache_key{virtual_path};
-    if (auto it = gltf_scene_cache_.find(cache_key); it != gltf_scene_cache_.end()) {
-        return it->second;
-    }
-
-    auto scene_data_res = vx::engine::load_gltf_scene(*vfs_, virtual_path);
-    if (!scene_data_res) {
-        return std::unexpected(scene_data_res.error());
-    }
-    if (scene_data_res->repair_placeholder_colors()) {
-        log::info("[glTF] 已修正全模型的黑色顶点占位色，保留贴图及顶点透明度 {}", virtual_path);
-    }
-    const auto& sd = *scene_data_res;
-
-    LoadedGltfScene loaded{};
-    loaded.bounds = sd.bounds;
-
-    // 1. 按索引上传已解码的内嵌/外链贴图（按 <path>#img<i> 缓存，复用同一 GPU 纹理）
-    std::vector<TextureAssetHandle> base_tex_handles(sd.images.size(), TextureAssetHandle::invalid());
-    std::vector<std::string> base_tex_keys(sd.images.size());
-    std::vector<TextureAssetHandle> norm_tex_handles(sd.images.size(), TextureAssetHandle::invalid());
-    std::vector<std::string> norm_tex_keys(sd.images.size());
-
-    std::unordered_set<i32> albedo_img_set;
-    std::unordered_set<i32> normal_img_set;
-    for (const auto& mat : sd.materials) {
-        if (mat.base_color_image >= 0) albedo_img_set.insert(mat.base_color_image);
-        if (mat.normal_image >= 0) normal_img_set.insert(mat.normal_image);
-    }
-
-    for (usize i = 0; i < sd.images.size(); ++i) {
-        if (!sd.images[i].is_valid()) {
-            continue;
-        }
-        const i32 ii = static_cast<i32>(i);
-        if (albedo_img_set.contains(ii)) {
-            const std::string tkey = std::format("{}#img{}", virtual_path, i);
-            auto th = get_or_create_texture(
-                tkey, sd.images[i].width, sd.images[i].height, sd.images[i].as_bytes(),
-                rhi::Format::R8G8B8A8_Srgb);
-            if (th) {
-                base_tex_handles[i] = *th;
-                base_tex_keys[i] = tkey;
-                ++loaded.texture_count;
-            }
-        }
-        if (normal_img_set.contains(ii)) {
-            const std::string nkey = std::format("{}#img{}_n", virtual_path, i);
-            auto nh = get_or_create_texture(
-                nkey, sd.images[i].width, sd.images[i].height, sd.images[i].as_bytes(),
-                rhi::Format::R8G8B8A8_Unorm);
-            if (nh) {
-                norm_tex_handles[i] = *nh;
-                norm_tex_keys[i] = nkey;
-                ++loaded.texture_count;
-            }
-        }
-    }
-
-    // 2. 上传每个子网格（按 <path>#sub<i> 缓存）
-    loaded.parts.reserve(sd.submeshes.size());
-    for (usize i = 0; i < sd.submeshes.size(); ++i) {
-        const auto& sub = sd.submeshes[i];
-        const std::string mkey = std::format("{}#sub{}", virtual_path, i);
-        auto mh = get_or_create_mesh(mkey, sub.mesh);
-        if (!mh) {
-            return std::unexpected(mh.error());
-        }
-
-        LoadedGltfPart part{};
-        part.name = sub.name;
-        part.mesh = *mh;
-        part.mesh_key = mkey;
-        part.bounds = sub.mesh.bounds;
-
-        if (sub.material_index >= 0 && static_cast<usize>(sub.material_index) < sd.materials.size()) {
-            const auto& mat = sd.materials[static_cast<usize>(sub.material_index)];
-            if (auto* mesh = meshes_.get(*mh)) {
-                mesh->double_sided = mat.double_sided;
-                mesh->alpha_blend = mat.alpha_mode == "BLEND";
-            }
-            part.base_color = mat.base_color_factor;
-            part.metallic = mat.metallic_factor;
-            part.roughness = mat.roughness_factor;
-            part.emissive_strength = std::max({mat.emissive_factor.x, mat.emissive_factor.y, mat.emissive_factor.z});
-            if (mat.base_color_image >= 0 && static_cast<usize>(mat.base_color_image) < base_tex_handles.size()) {
-                part.albedo_texture = base_tex_handles[static_cast<usize>(mat.base_color_image)];
-                part.albedo_key = base_tex_keys[static_cast<usize>(mat.base_color_image)];
-            }
-            if (mat.normal_image >= 0 && static_cast<usize>(mat.normal_image) < norm_tex_handles.size()) {
-                part.normal_texture = norm_tex_handles[static_cast<usize>(mat.normal_image)];
-                part.normal_key = norm_tex_keys[static_cast<usize>(mat.normal_image)];
-            }
-        }
-
-        loaded.total_vertices += static_cast<u32>(sub.mesh.vertices.size());
-        loaded.total_triangles += static_cast<u32>(sub.mesh.indices.size() / 3u);
-        loaded.parts.push_back(std::move(part));
-    }
-
-    gltf_scene_cache_.insert_or_assign(cache_key, loaded);
-    return loaded;
-}
-
 Result<MeshHandle> AssetManager::reload_gltf_mesh(std::string_view virtual_path) {
     const MeshHandle existing = find_mesh(virtual_path);
     if (!existing.is_valid()) {
@@ -523,10 +418,37 @@ Result<TextureAssetHandle> AssetManager::create_texture(
     u32 height,
     std::span<const byte> rgba_pixels,
     rhi::Format format) {
+    if (format == rhi::Format::R8G8B8A8_Srgb || format == rhi::Format::R8G8B8A8_Unorm) {
+        auto data = build_mip_chain(width, height, rgba_pixels,
+            format == rhi::Format::R8G8B8A8_Srgb ? MipKind::Color : MipKind::Linear);
+        return upload_texture(std::move(name), width, height, data, format, std::bit_width(std::max(width, height)));
+    }
+    return upload_texture(std::move(name), width, height, rgba_pixels, format, 1);
+}
+
+Result<TextureAssetHandle> AssetManager::get_or_create_normal(std::string name, u32 width, u32 height,
+                                                             std::span<const byte> pixels) {
+    if (auto h = find_texture(name); h.is_valid()) return h;
+    auto data = build_mip_chain(width, height, pixels, MipKind::Normal);
+    return upload_texture(std::move(name), width, height, data, rhi::Format::R8G8B8A8_Unorm,
+                          std::bit_width(std::max(width, height)));
+}
+
+Result<TextureAssetHandle> AssetManager::get_or_create_coverage_texture(std::string name, u32 width, u32 height,
+                                                                       std::span<const byte> pixels) {
+    if (auto h = find_texture(name); h.is_valid()) return h;
+    auto data = build_mip_chain(width, height, pixels, MipKind::Coverage);
+    return upload_texture(std::move(name), width, height, data, rhi::Format::R8G8B8A8_Srgb,
+                          std::bit_width(std::max(width, height)));
+}
+
+Result<TextureAssetHandle> AssetManager::upload_texture(std::string name, u32 width, u32 height,
+    std::span<const byte> rgba_pixels, rhi::Format format, u32 levels) {
+    if (rgba_pixels.empty()) return err(ErrorCode::InvalidArgument, "纹理尺寸或数据长度无效");
     auto tex_res = device_->create_texture({
         .width = width,
         .height = height,
-        .mip_levels = 1,
+        .mip_levels = levels,
         .format = format,
         .usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::Sampled},
         .debug_name = name,
@@ -544,6 +466,8 @@ Result<TextureAssetHandle> AssetManager::create_texture(
     gpu.texture = *tex_res;
     gpu.width = width;
     gpu.height = height;
+    gpu.mip_levels = levels;
+    gpu.byte_size = rgba_pixels.size();
 
     const TextureAssetHandle handle = textures_.emplace(std::move(gpu));
     if (!name.empty()) {
@@ -605,8 +529,10 @@ Result<TextureAssetHandle> AssetManager::reload_texture(std::string_view virtual
     }
 
     device_->wait_idle();
-    if (gpu->width == img_res->width && gpu->height == img_res->height && gpu->texture.is_valid()) {
-        if (auto st = device_->write_texture(gpu->texture, img_res->as_bytes()); !st) {
+    const auto pixels = build_mip_chain(img_res->width, img_res->height, img_res->as_bytes(), MipKind::Color);
+    const u32 levels = std::bit_width(std::max(img_res->width, img_res->height));
+    if (gpu->mip_levels == levels && gpu->width == img_res->width && gpu->height == img_res->height && gpu->texture.is_valid()) {
+        if (auto st = device_->write_texture(gpu->texture, pixels); !st) {
             return std::unexpected(st.error());
         }
         return existing;
@@ -615,7 +541,7 @@ Result<TextureAssetHandle> AssetManager::reload_texture(std::string_view virtual
     auto new_tex = device_->create_texture({
         .width = img_res->width,
         .height = img_res->height,
-        .mip_levels = 1,
+        .mip_levels = levels,
         .format = rhi::Format::R8G8B8A8_Srgb,
         .usage = Flags<rhi::TextureUsage>{rhi::TextureUsage::Sampled},
         .debug_name = std::string{virtual_path},
@@ -623,7 +549,7 @@ Result<TextureAssetHandle> AssetManager::reload_texture(std::string_view virtual
     if (!new_tex) {
         return std::unexpected(new_tex.error());
     }
-    if (auto st = device_->write_texture(*new_tex, img_res->as_bytes()); !st) {
+    if (auto st = device_->write_texture(*new_tex, pixels); !st) {
         device_->destroy_texture(*new_tex);
         return std::unexpected(st.error());
     }
@@ -633,6 +559,8 @@ Result<TextureAssetHandle> AssetManager::reload_texture(std::string_view virtual
     gpu->texture = *new_tex;
     gpu->width = img_res->width;
     gpu->height = img_res->height;
+    gpu->mip_levels = levels;
+    gpu->byte_size = pixels.size();
     return existing;
 }
 
@@ -679,6 +607,8 @@ Result<rhi::SamplerHandle> AssetManager::default_sampler() {
         .address_u = rhi::AddressMode::Repeat,
         .address_v = rhi::AddressMode::Repeat,
         .address_w = rhi::AddressMode::Repeat,
+        .max_anisotropy = anisotropy_,
+        .mip_lod_bias = lod_bias_,
         .debug_name = "engine_default_sampler",
     });
     if (!res) {

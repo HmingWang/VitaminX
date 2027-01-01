@@ -87,18 +87,20 @@ const vx::test::TestRegistrar t_vk_headless{"vulkan", "cpp_raii_device_buffer_pi
     auto tex = dev->create_texture({
         .width = 4,
         .height = 4,
+        .mip_levels = 3,
         .format = vx::rhi::Format::R8G8B8A8_Srgb,
         .usage = vx::Flags<vx::rhi::TextureUsage>{vx::rhi::TextureUsage::Sampled},
         .debug_name = "test_tex",
     });
     vx::test::expect_ok(tex);
-    std::array<vx::byte, 4 * 4 * 4> tex_pixels{};
+    std::array<vx::byte, (16 + 4 + 1) * 4> tex_pixels{};
     tex_pixels.fill(vx::byte{0xFF});
     vx::test::expect_ok(dev->write_texture(*tex, tex_pixels));
 
     auto smp = dev->create_sampler({
         .min_filter = vx::rhi::FilterMode::Linear,
         .mag_filter = vx::rhi::FilterMode::Linear,
+        .max_anisotropy = 8.0f,
     });
     vx::test::expect_ok(smp);
 
