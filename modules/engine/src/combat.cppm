@@ -7,13 +7,13 @@
 // 核心接口：
 //   CombatFaction, is_hostile(), SkillType, SkillDefinition
 //   BattleSettings、BattleInput、BattleRuntime、ActionProfile、HudWidget
-//   make_default_wow_skills(), make_default_enemy_skills()
+//   SlashTrailSegment, make_default_wow_skills(), make_default_enemy_skills()
 //   CombatantComponent, CombatProjectileComponent, CombatVfxLifetimeComponent
 //   EnemyAiState, CombatEnemyAiComponent, CombatDamageEvent, FloatingCombatText
 //   CombatSystemState
 //   resolve_combat_target(), cycle_combat_target(), pick_combat_target_by_ray(), clear_combat_target()
 //   apply_combat_damage(), try_cast_skill(), step_combat_system()
-//   draw_combat_debug_gizmos()
+//   record_weapon_slash_trail(), draw_combat_slash_trails(), draw_combat_debug_gizmos()
 // 依赖：vx.core, vx.math, vx.ecs, vx.audio, vx.ai, vx.ui, :components, :animation,
 //       :character, :particles, :scene, :debug_draw
 // 用法：
@@ -237,6 +237,26 @@ struct CombatantComponent {
     BattleRuntime action{};
     std::string cast_skill_id{};
 
+    // 打击感状态（韧性破防、方向击退、受击角与连击评级）
+    f32 poise{100.0f};
+    f32 max_poise{100.0f};
+    f32 poise_regen{24.0f};
+    math::Vec3 knockback_velocity{math::Vec3::zero()};
+    f32 hit_direction_angle_deg{0.0f};
+    u32 combo_hit_count{0};
+    f32 combo_decay_timer{0.0f};
+
+    std::string_view combo_rank() const noexcept {
+        if (combo_hit_count >= 40u) return "SSS";
+        if (combo_hit_count >= 25u) return "SS";
+        if (combo_hit_count >= 16u) return "S";
+        if (combo_hit_count >= 11u) return "A";
+        if (combo_hit_count >= 7u)  return "B";
+        if (combo_hit_count >= 4u)  return "C";
+        if (combo_hit_count >= 2u)  return "D";
+        return {};
+    }
+
     bool greatsword() const noexcept { return battle.start_greatsword != action.swapped; }
 
     usize resolve_slot(usize slot) const noexcept {
@@ -336,7 +356,16 @@ struct FloatingCombatText {
     bool is_heal{false};
 };
 
-// 战斗子系统运行时全局状态（托管飘字队列、镜头微震与统计）
+// 武器挥砍刀光拖尾段
+struct SlashTrailSegment {
+    math::Vec3 base_pos{math::Vec3::zero()};
+    math::Vec3 tip_pos{math::Vec3::zero()};
+    math::Color color{1.0f, 0.78f, 0.32f, 1.0f};
+    f32 age{0.0f};
+    f32 lifetime{0.22f};
+};
+
+// 战斗子系统运行时全局状态（托管飘字队列、顿帧/子弹时间、刀光拖尾、镜头微震与统计）
 struct CombatSystemState {
     std::vector<FloatingCombatText> floating_texts{};
     f32 camera_shake_trauma{0.0f};
@@ -345,10 +374,28 @@ struct CombatSystemState {
     u64 total_kills{0};
     math::Rng rng{0xC0BA72026ull};
 
+    // 顿帧（Hitstop）、子弹时间与武器刀光拖尾
+    bool enable_hitstop{true};
+    f32 hitstop_remaining{0.0f};
+    f32 slowmo_remaining{0.0f};
+    f32 slowmo_scale{0.35f};
+    f32 time_scale{1.0f};
+    std::vector<SlashTrailSegment> slash_trails{};
+
+    f32 effective_time_scale() const noexcept {
+        if (enable_hitstop && hitstop_remaining > 0.0f) return 0.05f;
+        if (slowmo_remaining > 0.0f) return std::clamp(slowmo_scale, 0.1f, 1.0f);
+        return 1.0f;
+    }
+
     void clear() noexcept {
         floating_texts.clear();
+        slash_trails.clear();
         camera_shake_trauma = 0.0f;
         camera_shake_timer = 0.0f;
+        hitstop_remaining = 0.0f;
+        slowmo_remaining = 0.0f;
+        time_scale = 1.0f;
         total_hits = 0;
         total_kills = 0;
     }
@@ -406,5 +453,18 @@ void draw_combat_debug_gizmos(
     DebugDraw& dbg,
     const ecs::World& world,
     ecs::Entity player_entity);
+
+// 记录一段武器挥砍刀光拖尾（供近战/弹反等动作生成渐变刃光）
+void record_weapon_slash_trail(
+    CombatSystemState& state,
+    math::Vec3 base_pos,
+    math::Vec3 tip_pos,
+    math::Color color = {1.0f, 0.80f, 0.34f, 1.0f},
+    f32 lifetime = 0.22f);
+
+// 将全部有效刀光拖尾提交至 DebugDraw 线框渲染
+void draw_combat_slash_trails(
+    DebugDraw& dbg,
+    const CombatSystemState& state);
 
 } // namespace vx::engine

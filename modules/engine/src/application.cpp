@@ -406,7 +406,10 @@ void Application::register_builtin_systems() {
                                              set_facial_preset(anim.facial, FacialPreset::Focused, 0.30f);
                                          }
                                      }
-                                     advance_animator(anim, dt);
+                                     const f32 anim_dt = ctx.world.has<CombatantComponent>(e)
+                                                             ? (dt * combat_state_.effective_time_scale())
+                                                             : dt;
+                                     advance_animator(anim, anim_dt);
                                      apply_character_ik(anim, tf, physics_.get(), dt, e, grounded, landing_drop);
                                      if (audio_ != nullptr && !anim.fired_events.empty()) {
                                          for (const auto& ev : anim.fired_events) {
@@ -436,9 +439,12 @@ void Application::register_builtin_systems() {
                                      }
                                  });
                              ctx.world.view<AnimatorComponent>().each(
-                                 [&ctx, dt](ecs::Entity e, AnimatorComponent& anim) {
+                                 [this, &ctx, dt](ecs::Entity e, AnimatorComponent& anim) {
                                      if (!ctx.world.has<TransformComponent>(e)) {
-                                         advance_animator(anim, dt);
+                                         const f32 anim_dt = ctx.world.has<CombatantComponent>(e)
+                                                                 ? (dt * combat_state_.effective_time_scale())
+                                                                 : dt;
+                                         advance_animator(anim, anim_dt);
                                      }
                                  });
                          })
@@ -928,6 +934,11 @@ Status Application::step_frame() {
     }
 
     on_pre_render();
+
+    // 若存在挥砍刀光拖尾则自动提交渲染
+    if (!combat_state_.slash_trails.empty()) {
+        draw_combat_slash_trails(renderer_.debug_draw(), combat_state_);
+    }
 
     // 记录帧耗时并按需绘制内置调试覆盖层（性能/Profiler/反射检查器）
     overlay_.record_frame_time_ms(static_cast<f32>(dt * 1000.0));

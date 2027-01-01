@@ -460,6 +460,37 @@ GameHudStats render_wow_combat_hud(
         }
     }
 
+    // 8d. 连击评级徽章（2 连击及以上显示，随评级变色并附带剩余时间进度条）
+    if (player_cc && player_cc->combo_hit_count >= 2u) {
+        const std::string_view rank = player_cc->combo_rank();
+        math::Color rank_col{0.78f, 0.84f, 0.92f, 1.0f};
+        if (rank == "SSS" || rank == "SS") rank_col = {1.0f, 0.32f, 0.28f, 1.0f};
+        else if (rank == "S") rank_col = {1.0f, 0.78f, 0.18f, 1.0f};
+        else if (rank == "A") rank_col = {0.98f, 0.56f, 0.20f, 1.0f};
+        else if (rank == "B") rank_col = {0.36f, 0.86f, 1.0f, 1.0f};
+        else if (rank == "C") rank_col = {0.42f, 0.92f, 0.56f, 1.0f};
+
+        const f32 cw = 152.0f;
+        const f32 ch = 54.0f;
+        const math::Vec2 cmin{vp_origin.x + vp_size.x - cw - 18.0f, vp_origin.y + 112.0f};
+        const math::Vec2 cmax{cmin.x + cw, cmin.y + ch};
+        ui.draw_rect_filled(cmin, cmax, {0.06f, 0.08f, 0.12f, 0.86f}, 6.0f);
+        ui.draw_rect(cmin, cmax, rank_col, 6.0f, 2.0f);
+        ui.draw_text_at({cmin.x + 12.0f, cmin.y + 8.0f},
+                        std::format("{} HITS", player_cc->combo_hit_count),
+                        {0.98f, 0.98f, 1.0f, 1.0f});
+        ui.draw_text_at({cmax.x - 38.0f, cmin.y + 8.0f},
+                        std::format("[{}]", rank),
+                        rank_col);
+        const f32 dr = std::clamp(player_cc->combo_decay_timer / 4.0f, 0.0f, 1.0f);
+        ui.draw_rect_filled({cmin.x + 10.0f, cmax.y - 12.0f}, {cmax.x - 10.0f, cmax.y - 6.0f}, {0.14f, 0.16f, 0.20f, 1.0f}, 2.0f);
+        if (dr > 0.001f) {
+            ui.draw_rect_filled({cmin.x + 10.0f, cmax.y - 12.0f},
+                                {cmin.x + 10.0f + (cw - 20.0f) * dr, cmax.y - 6.0f},
+                                rank_col, 2.0f);
+        }
+    }
+
     // 后绘制的控件优先接收鼠标，按技能标识绑定，调整槽位顺序时不会串招。
     if (player_cc) {
         const auto mouse = ui.mouse_pos();

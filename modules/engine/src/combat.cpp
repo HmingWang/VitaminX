@@ -497,17 +497,50 @@ f32 apply_combat_damage(
     } else {
         auto& guard = target_cc->action;
         if (guard.dodge_left > 0) {
-            set_status_msg(*target_cc, "闪避", 0.4f);
+            target_cc->resource = std::min(target_cc->max_resource, target_cc->resource + 20.0f);
+            set_status_msg(*target_cc, "完美闪避!", 0.8f);
+            if (state) {
+                state->slowmo_remaining = std::max(state->slowmo_remaining, 0.45f);
+                state->time_scale = state->effective_time_scale();
+                FloatingCombatText fct{};
+                fct.world_pos = hit_pos + math::Vec3{0.0f, 0.55f, 0.0f};
+                fct.text = "完美闪避!";
+                fct.color = {0.42f, 0.92f, 1.0f, 1.0f};
+                fct.lifetime = 0.9f;
+                fct.rise_speed = 1.4f;
+                fct.is_crit = true;
+                state->floating_texts.push_back(std::move(fct));
+            }
             return 0;
         }
         if (guard.move == BattleMove::Guard && world.alive(attacker) &&
             math::dot(entity_forward_xz(world, target), entity_world_pos(world, attacker) -
                       entity_world_pos(world, target)) > 0) {
             if (guard.frame < target_cc->battle.parry_frames) {
-                if (auto* source = world.try_get<CombatantComponent>(attacker)) source->action.stagger = 0.65f;
+                const math::Vec3 parry_dir = math::normalize_safe(
+                    (entity_world_pos(world, attacker) - entity_world_pos(world, target)) * math::Vec3{1.0f, 0.0f, 1.0f},
+                    entity_forward_xz(world, target));
+                if (auto* source = world.try_get<CombatantComponent>(attacker)) {
+                    source->action.stagger = 0.65f;
+                    // 只有传入 state 时（实时打击感路径）才施加弹性击退，保持既有纯格挡弹反距离语义
+                    if (state) {
+                        source->knockback_velocity += parry_dir * 6.5f;
+                    }
+                }
+                if (auto* src_anim = world.try_get<AnimatorComponent>(attacker)) {
+                    trigger_animator_hit_flash(*src_anim, {1.0f, 0.92f, 0.45f, 1.0f}, 0.95f);
+                }
                 guard.counter_left = 1.0f;
                 guard.flash = 0.16f;
                 set_status_msg(*target_cc, "完美格挡 · 反击", 1.0f);
+                if (state) {
+                    if (state->enable_hitstop) {
+                        state->hitstop_remaining = std::max(state->hitstop_remaining, 0.095f);
+                    }
+                    state->slowmo_remaining = std::max(state->slowmo_remaining, 0.35f);
+                    state->camera_shake_trauma = std::min(1.0f, state->camera_shake_trauma + 0.45f);
+                    state->time_scale = state->effective_time_scale();
+                }
                 return 0;
             }
             const f32 cost = std::max(1.0f, raw_damage * 0.5f);
@@ -529,10 +562,49 @@ f32 apply_combat_damage(
         target_cc->out_of_combat_timer = 0.0f;
 
         if (attacker.is_valid() && world.alive(attacker)) {
+            const math::Vec3 att_pos = entity_world_pos(world, attacker);
+            const math::Vec3 tgt_pos = entity_world_pos(world, target);
+            const math::Vec3 tgt_fwd = entity_forward_xz(world, target);
+            const math::Vec3 dir_xz = math::normalize_safe(
+                (tgt_pos - att_pos) * math::Vec3{1.0f, 0.0f, 1.0f},
+                -tgt_fwd);
+            const math::Vec3 to_att = -dir_xz;
+            const math::Vec3 tgt_right{-tgt_fwd.z, 0.0f, tgt_fwd.x};
+            target_cc->hit_direction_angle_deg = math::to_degrees(
+                std::atan2(math::dot(to_att, tgt_right), math::dot(to_att, tgt_fwd)));
+            target_cc->knockback_velocity += dir_xz * (is_crit ? 7.5f : 4.2f);
+
+            const f32 poise_dmg = std::max(12.0f, final_amount * (is_crit ? 1.8f : 1.1f));
+            target_cc->poise = std::max(0.0f, target_cc->poise - poise_dmg);
+            if (target_cc->poise <= 0.0f && target_cc->hp > 0.0f) {
+                target_cc->action.stagger = std::max(target_cc->action.stagger, 0.55f);
+                target_cc->poise = target_cc->max_poise;
+                set_status_msg(*target_cc, "破韧硬直", 0.55f);
+            }
+
             if (auto* att_cc = world.try_get<CombatantComponent>(attacker)) {
                 att_cc->in_combat = true;
                 att_cc->out_of_combat_timer = 0.0f;
                 att_cc->total_damage_dealt += final_amount;
+                ++att_cc->combo_hit_count;
+                att_cc->combo_decay_timer = 4.0f;
+            }
+            if (auto* t_anim = world.try_get<AnimatorComponent>(target)) {
+                t_anim->state_machine.set_float("hit_dir", target_cc->hit_direction_angle_deg);
+                trigger_animator_hit_flash(
+                    *t_anim,
+                    is_crit ? math::Color{1.0f, 0.90f, 0.40f, 1.0f} : math::Color{1.0f, 0.36f, 0.28f, 1.0f},
+                    is_crit ? 1.0f : 0.72f);
+                if (const auto* t_tf = world.try_get<TransformComponent>(target)) {
+                    add_spring_impulse(*t_anim, t_tf->world_matrix, dir_xz * (is_crit ? 14.0f : 8.0f));
+                }
+            }
+            if (state) {
+                const math::Vec3 swing_side{-dir_xz.z, 0.0f, dir_xz.x};
+                const math::Color tr_col = is_crit
+                                               ? math::Color{1.0f, 0.88f, 0.25f, 1.0f}
+                                               : math::Color{1.0f, 0.58f, 0.24f, 1.0f};
+                record_weapon_slash_trail(*state, hit_pos - swing_side * 0.45f, hit_pos + swing_side * 0.85f + math::Vec3{0.0f, 0.35f, 0.0f}, tr_col, 0.22f);
             }
             // 拉取敌怪仇恨
             if (auto* ai = world.try_get<CombatEnemyAiComponent>(target); ai && ai->enabled) {
@@ -590,6 +662,10 @@ f32 apply_combat_damage(
             ++state->total_hits;
             state->camera_shake_trauma = std::min(1.0f, state->camera_shake_trauma + (is_crit ? 0.35f : 0.14f));
             state->camera_shake_timer = 0.18f;
+            if (state->enable_hitstop) {
+                state->hitstop_remaining = std::max(state->hitstop_remaining, is_crit ? 0.075f : 0.035f);
+            }
+            state->time_scale = state->effective_time_scale();
         }
         FloatingCombatText fct{};
         fct.world_pos = entity_world_pos(world, target) +
@@ -892,10 +968,60 @@ void step_combat_system(
     std::vector<ecs::Entity> to_destroy;
 
     // 先收集实体，避免结算命中时创建特效导致遍历失效。
+    if (state.hitstop_remaining > 0.0f) {
+        state.hitstop_remaining = std::max(0.0f, state.hitstop_remaining - dt);
+    }
+    if (state.slowmo_remaining > 0.0f) {
+        state.slowmo_remaining = std::max(0.0f, state.slowmo_remaining - dt);
+    }
+    state.time_scale = state.effective_time_scale();
+
     std::vector<ecs::Entity> fighters;
     world.view<CombatantComponent>().each([&](ecs::Entity e, CombatantComponent& unit) {
         unit.action.stagger = std::max(0.0f, unit.action.stagger - dt);
         unit.action.flash = std::max(0.0f, unit.action.flash - dt);
+        if (unit.combo_decay_timer > 0.0f) {
+            unit.combo_decay_timer = std::max(0.0f, unit.combo_decay_timer - dt);
+            if (unit.combo_decay_timer <= 0.0f) {
+                unit.combo_hit_count = 0;
+            }
+        }
+        if (!unit.dead && unit.action.stagger <= 0.0f && unit.poise < unit.max_poise) {
+            unit.poise = std::min(unit.max_poise, unit.poise + unit.poise_regen * dt);
+        }
+        if (math::length_sq(unit.knockback_velocity) > 1e-4f) {
+            constexpr f32 kKnockbackDamp = 11.0f;
+            const f32 decay = std::exp(-kKnockbackDamp * dt);
+            const f32 eff_dt = (1.0f - decay) / kKnockbackDamp;
+            if (auto* tf = world.try_get<TransformComponent>(e)) {
+                if (physics != nullptr) {
+                    if (const auto* cc = world.try_get<CharacterControllerComponent>(e)) {
+                        const math::Vec3 off{0.0f, cc->capsule_center_offset_y(), 0.0f};
+                        const auto res = physics->move_capsule_character(
+                            tf->local.position + off,
+                            {0.0f, 0.0f, 0.0f},
+                            unit.knockback_velocity,
+                            cc->capsule_radius,
+                            cc->capsule_half_height,
+                            eff_dt,
+                            cc->collision_layer_mask,
+                            cc->max_slope_cos,
+                            e,
+                            0.0f,
+                            cc->step_height);
+                        tf->set_position(res.position - off);
+                    } else {
+                        tf->set_position(tf->local.position + unit.knockback_velocity * eff_dt);
+                    }
+                } else {
+                    tf->set_position(tf->local.position + unit.knockback_velocity * eff_dt);
+                }
+            }
+            unit.knockback_velocity *= decay;
+            if (math::length_sq(unit.knockback_velocity) < 1e-3f) {
+                unit.knockback_velocity = math::Vec3::zero();
+            }
+        }
         if (unit.faction == CombatFaction::Player) fighters.push_back(e);
     });
     for (const auto e : fighters) advance_battle(scene, e, dt, state, audio);
@@ -1257,6 +1383,53 @@ void step_combat_system(
         state.camera_shake_timer = std::max(0.0f, state.camera_shake_timer - dt);
     }
     state.camera_shake_trauma = std::max(0.0f, state.camera_shake_trauma - dt * 1.8f);
+
+    // 6. 老化并清理过期刀光拖尾段
+    for (usize i = 0; i < state.slash_trails.size();) {
+        auto& seg = state.slash_trails[i];
+        seg.age += dt;
+        if (seg.age >= seg.lifetime) {
+            state.slash_trails.erase(state.slash_trails.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+}
+
+void record_weapon_slash_trail(
+    CombatSystemState& state,
+    math::Vec3 base_pos,
+    math::Vec3 tip_pos,
+    math::Color color,
+    f32 lifetime) {
+    if (state.slash_trails.size() >= 128u) {
+        state.slash_trails.erase(state.slash_trails.begin());
+    }
+    state.slash_trails.push_back(SlashTrailSegment{
+        .base_pos = base_pos,
+        .tip_pos = tip_pos,
+        .color = color,
+        .age = 0.0f,
+        .lifetime = std::max(0.04f, lifetime),
+    });
+}
+
+void draw_combat_slash_trails(
+    DebugDraw& dbg,
+    const CombatSystemState& state) {
+    for (usize i = 0; i < state.slash_trails.size(); ++i) {
+        const auto& seg = state.slash_trails[i];
+        const f32 fade = math::saturate(1.0f - seg.age / std::max(seg.lifetime, 1e-4f));
+        const math::Color col{seg.color.r, seg.color.g, seg.color.b, seg.color.a * fade};
+        dbg.line(seg.base_pos, seg.tip_pos, col);
+        if (i > 0u) {
+            const auto& prev = state.slash_trails[i - 1u];
+            if (prev.age < prev.lifetime && math::length_sq(seg.tip_pos - prev.tip_pos) < 16.0f) {
+                dbg.line(prev.tip_pos, seg.tip_pos, {1.0f, 0.96f, 0.80f, fade});
+                dbg.line(prev.base_pos, seg.base_pos, col);
+            }
+        }
+    }
 }
 
 void draw_combat_debug_gizmos(
