@@ -237,8 +237,19 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
 
     // 编辑态下也持续预览骨骼摆动、状态机混合、骨骼挂点与粒子火花，所见即所得
     if (editor_state_ == EditorState::Edit) {
-        scene().world().view<vx::engine::AnimatorComponent>().each([fdt](vx::engine::AnimatorComponent& anim) {
-            vx::engine::advance_animator(anim, fdt);
+        scene().world().view<vx::engine::TransformComponent, vx::engine::AnimatorComponent>().each(
+            [this, fdt](vx::ecs::Entity e, const vx::engine::TransformComponent& tf, vx::engine::AnimatorComponent& anim) {
+                vx::engine::advance_animator(anim, fdt);
+                bool grounded = true;
+                if (const auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(e)) {
+                    grounded = cc->grounded;
+                }
+                vx::engine::apply_character_ik(anim, tf, &physics(), fdt, e, grounded);
+            });
+        scene().world().view<vx::engine::AnimatorComponent>().each([this, fdt](vx::ecs::Entity e, vx::engine::AnimatorComponent& anim) {
+            if (!scene().world().has<vx::engine::TransformComponent>(e)) {
+                vx::engine::advance_animator(anim, fdt);
+            }
         });
         // 拖动时间线时仅覆盖当前帧蒙皮姿态，不修改动画播放状态和存档。
         if (workspace_ == 3 && preview_pose_) {

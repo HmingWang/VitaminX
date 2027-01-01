@@ -12,12 +12,14 @@
 //   SpringArmCameraComponent（add_look_delta/add_zoom_delta/yaw_rad/forward）
 //   apply_wow_character_preset(), apply_action_character_preset(), apply_wow_camera_preset()
 //   make_demo_skinned_humanoid(), make_demo_combat_humanoid()
+//   RetargetOptions, retarget_humanoid_clips(), retarget_gltf_clips_into()
+//   apply_character_ik()
 //   resolve_locomotion_clips(), resolve_socket_bone_name()
 //   configure_locomotion_state_machine(), apply_character_locomotion()
 //   fit_capsule_to_bounds(), estimate_model_yaw_offset_deg(), apply_character_rotation()
 //   resolve_spring_arm_target(), preview_spring_arm_camera()
 //   step_character_controller(), step_spring_arm_camera()
-// 依赖：vx.core, vx.math, vx.ecs, vx.physics, vx.platform, :components, :animation
+// 依赖：vx.core, vx.math, vx.io, vx.ecs, vx.physics, vx.platform, :components, :animation
 // 用法：
 //   import vx.engine;
 //   auto asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_humanoid());
@@ -31,6 +33,7 @@ export module vx.engine:character;
 import std;
 import vx.core;
 import vx.math;
+import vx.io;
 import vx.ecs;
 import vx.physics;
 import vx.platform;
@@ -332,8 +335,37 @@ void apply_wow_camera_preset(SpringArmCameraComponent& arm) noexcept;
 // 生成 13 骨骼程序化人形演示角色（含站立、行走、跑动、跳跃、攻击、踩水和游泳动作）
 SkeletonAsset make_demo_skinned_humanoid();
 
+// 外部动作重定向选项
+struct RetargetOptions {
+    bool overwrite_existing{false};
+    bool scale_root_translation{true};
+    std::string name_prefix{};
+};
+
 // 为可识别且尚无动画的人形骨架绑定默认动作。
 bool bind_default_humanoid_clips(SkeletonAsset& asset);
+
+// 将源人形骨架资产中的动画剪辑重定向到目标人形骨架
+usize retarget_humanoid_clips(
+    const SkeletonAsset& source,
+    SkeletonAsset& target,
+    const RetargetOptions& options = {});
+
+// 加载外部 glTF/GLB 动捕动画库并重定向到目标人形骨架
+Result<usize> retarget_gltf_clips_into(
+    const io::VirtualFileSystem& vfs,
+    std::string_view motion_gltf_path,
+    SkeletonAsset& target,
+    const RetargetOptions& options = {});
+
+// 应用双骨骼足部贴地 IK（Two-Bone Foot IK）与头部/颈部/眼球注视 IK（Look-At IK）
+void apply_character_ik(
+    AnimatorComponent& anim,
+    const TransformComponent& tf,
+    const physics::PhysicsWorld* physics,
+    f32 dt,
+    ecs::Entity ignore_entity = ecs::Entity::invalid(),
+    bool is_grounded = true);
 
 // 生成 13 骨骼战斗人形演示角色（含 12 个动作，支持三段跳、战斗和游泳，可自定义铠甲主色）
 SkeletonAsset make_demo_combat_humanoid(math::Color armor_color = {0.22f, 0.62f, 0.90f, 1.0f});

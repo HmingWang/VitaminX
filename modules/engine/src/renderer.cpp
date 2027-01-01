@@ -1493,6 +1493,21 @@ Result<RenderStats> SceneRenderer::render_scene(
                 }
             }
             if (anim.gpu_mesh.index_count > 0 && anim.gpu_mesh.vertex_buffer.is_valid()) {
+                if (anim.facial.gpu_dirty &&
+                    !anim.facial.morphed_vertices.empty() &&
+                    anim.facial.dirty_vertex_begin < anim.facial.dirty_vertex_end &&
+                    anim.facial.dirty_vertex_end <= anim.facial.morphed_vertices.size()) {
+                    const usize begin = anim.facial.dirty_vertex_begin;
+                    const usize count = anim.facial.dirty_vertex_end - begin;
+                    const std::span<const SkinnedVertex3D> slice{anim.facial.morphed_vertices.data() + begin, count};
+                    (void)device.write_buffer(
+                        anim.gpu_mesh.vertex_buffer,
+                        std::as_bytes(slice),
+                        begin * sizeof(SkinnedVertex3D));
+                    anim.facial.dirty_vertex_begin = 0;
+                    anim.facial.dirty_vertex_end = 0;
+                    anim.facial.gpu_dirty = false;
+                }
                 skinned_list.push_back({e.raw(), &anim, tf.render_matrix()});
             }
         });

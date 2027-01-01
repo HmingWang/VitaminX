@@ -997,4 +997,312 @@ const test::TestRegistrar kPhase28WowMmo{"phase28", "phase28_wow_mmo_controller_
     test::expect_near(dst_arm.zoom_smooth_speed, 14.0, 1e-4);
 }};
 
+// 辅助：构建最小化 GLB 文件（JSON + BIN）
+std::vector<byte> pack_test_glb(std::string json_str, std::vector<byte> bin_data) {
+    while (json_str.size() % 4u != 0u) json_str.push_back(' ');
+    while (bin_data.size() % 4u != 0u) bin_data.push_back(byte{0});
+    const u32 total_len = static_cast<u32>(12u + 8u + json_str.size() + 8u + bin_data.size());
+    std::vector<byte> out;
+    out.reserve(total_len);
+    auto push_u32 = [&](u32 v) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<byte>((v >> (i * 8)) & 0xFFu));
+    };
+    push_u32(0x46546C67u);
+    push_u32(2u);
+    push_u32(total_len);
+    push_u32(static_cast<u32>(json_str.size()));
+    push_u32(0x4E4F534Au);
+    for (char c : json_str) out.push_back(static_cast<byte>(c));
+    push_u32(static_cast<u32>(bin_data.size()));
+    push_u32(0x004E4942u);
+    out.insert(out.end(), bin_data.begin(), bin_data.end());
+    return out;
+}
+
+const test::TestRegistrar kExternalMocapRetarget{"phase28", "external_mocap_retarget_and_library", [] {
+    // 构造无 mesh、仅含人形节点与 1.0s 动画（刻意放大 2 倍身高并旋转朝向）的合成动捕 GLB
+    std::vector<byte> bin;
+    auto push_f32 = [&](f32 v) {
+        u32 u = std::bit_cast<u32>(v);
+        for (int i = 0; i < 4; ++i) bin.push_back(static_cast<byte>((u >> (i * 8)) & 0xFFu));
+    };
+    // acc0: times [0.0, 0.5, 1.0] (offset 0, len 12)
+    push_f32(0.0f); push_f32(0.5f); push_f32(1.0f);
+    // acc1: hips positions (offset 12, len 36) -> 垂直弹跳 +0.2m（2 倍身高）
+    push_f32(0.0f); push_f32(1.84f); push_f32(0.0f);
+    push_f32(0.0f); push_f32(2.04f); push_f32(0.0f);
+    push_f32(0.0f); push_f32(1.84f); push_f32(0.0f);
+    // acc2: left_upper_arm rotations (offset 48, len 48) -> 绕 X 摆动 30°
+    const math::Quat q0 = math::Quat::identity();
+    const math::Quat q1 = math::Quat::from_axis_angle({1.0f, 0.0f, 0.0f}, math::to_radians(30.0f));
+    for (const auto& q : {q0, q1, q0}) {
+        push_f32(q.x); push_f32(q.y); push_f32(q.z); push_f32(q.w);
+    }
+
+    const std::string json = std::format(R"({{
+        "asset": {{"version": "2.0"}},
+        "buffers": [{{"byteLength": {}}}],
+        "bufferViews": [
+            {{"buffer": 0, "byteOffset": 0, "byteLength": 12}},
+            {{"buffer": 0, "byteOffset": 12, "byteLength": 36}},
+            {{"buffer": 0, "byteOffset": 48, "byteLength": 48}}
+        ],
+        "accessors": [
+            {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "SCALAR", "min": [0.0], "max": [1.0]}},
+            {{"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}},
+            {{"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4"}}
+        ],
+        "nodes": [
+            {{"name": "mixamorig:Hips", "translation": [0, 1.84, 0], "children": [1, 4, 5]}},
+            {{"name": "mixamorig:Spine", "translation": [0, 0.4, 0], "children": [2, 3]}},
+            {{"name": "mixamorig:LeftArm", "translation": [-0.36, 0.8, 0]}},
+            {{"name": "mixamorig:RightArm", "translation": [0.36, 0.8, 0]}},
+            {{"name": "mixamorig:LeftUpLeg", "translation": [-0.2, 0, 0]}},
+            {{"name": "mixamorig:RightUpLeg", "translation": [0.2, 0, 0]}}
+        ],
+        "animations": [{{
+            "name": "MocapStep",
+            "samplers": [
+                {{"input": 0, "output": 1}},
+                {{"input": 0, "output": 2}}
+            ],
+            "channels": [
+                {{"sampler": 0, "target": {{"node": 0, "path": "translation"}}}},
+                {{"sampler": 1, "target": {{"node": 2, "path": "rotation"}}}}
+            ]
+        }}]
+    }})", bin.size());
+
+    io::VirtualFileSystem vfs;
+    vfs.mount("/assets", std::make_unique<io::MemoryMount>());
+    test::expect_ok(vfs.write_bytes("/assets/mocap.glb", pack_test_glb(json, bin)));
+
+    auto lib_res = load_gltf_animation_library(vfs, "/assets/mocap.glb");
+    test::require_true(lib_res.has_value());
+    test::expect_eq(lib_res->clips.size(), 1u);
+    test::expect_eq(lib_res->clips[0].name, std::string{"MocapStep"});
+
+    SkeletonAsset target = make_demo_skinned_humanoid();
+    const usize orig_clips = target.clips.size();
+    const usize added = retarget_humanoid_clips(*lib_res, target);
+    test::expect_eq(added, 1u);
+    test::expect_eq(target.clips.size(), orig_clips + 1u);
+
+    // overwrite_existing=false 时不得重复覆盖
+    const usize added_again = retarget_humanoid_clips(*lib_res, target, {.overwrite_existing = false});
+    test::expect_eq(added_again, 0u);
+    const usize overwritten = retarget_humanoid_clips(*lib_res, target, {.overwrite_existing = true});
+    test::expect_eq(overwritten, 1u);
+
+    // 目标 Hips 垂直弹跳应按身高比 (~0.92 / 1.84 = 0.5) 缩放到 ~+0.10m
+    std::array<math::Mat4, kMaxSkinJoints> pal{}, poses{};
+    evaluate_animation_ex(target.skeleton, target.clips.back(), 0.5f, pal, &poses);
+    test::expect_near(poses[1].cols[3].y - 0.92f, 0.10, 0.02);
+    for (usize i = 0; i < target.skeleton.joints.size(); ++i) {
+        test::expect_true(std::isfinite(poses[i].cols[3].x) &&
+                          std::isfinite(poses[i].cols[3].y) &&
+                          std::isfinite(poses[i].cols[3].z));
+    }
+
+    // 验证 retarget_gltf_clips_into 便捷入口
+    auto via_path = retarget_gltf_clips_into(vfs, "/assets/mocap.glb", target, {.name_prefix = "Ext_"});
+    test::require_true(via_path.has_value());
+    test::expect_eq(*via_path, 1u);
+    test::expect_eq(target.clips.back().name, std::string{"Ext_MocapStep"});
+}};
+
+const test::TestRegistrar kCharacterIk{"phase28", "character_foot_and_look_at_ik", [] {
+    // 构造包含小腿/脚踝/颈部/眼球的人形骨架以完整测试 Foot IK 与 Look-At IK
+    auto asset = std::make_shared<SkeletonAsset>();
+    auto add_j = [&](std::string name, i32 parent, math::Vec3 pos) {
+        Joint j{};
+        j.name = std::move(name);
+        j.parent_index = parent;
+        j.rest_local.position = pos;
+        const i32 id = static_cast<i32>(asset->skeleton.joints.size());
+        asset->skeleton.joints.push_back(std::move(j));
+        return id;
+    };
+    const i32 hips = add_j("Hips", -1, {0.0f, 0.95f, 0.0f});
+    const i32 spine = add_j("Spine", hips, {0.0f, 0.25f, 0.0f});
+    const i32 neck = add_j("Neck", spine, {0.0f, 0.30f, 0.0f});
+    const i32 head = add_j("Head", neck, {0.0f, 0.12f, 0.0f});
+    const i32 eye_l = add_j("eye.L", head, {-0.03f, 0.05f, 0.08f});
+    const i32 eye_r = add_j("eye.R", head, {0.03f, 0.05f, 0.08f});
+    add_j("LeftUpperArm", spine, {-0.20f, 0.22f, 0.0f});
+    add_j("RightUpperArm", spine, {0.20f, 0.22f, 0.0f});
+    const i32 th_l = add_j("thigh.L", hips, {-0.10f, 0.0f, 0.0f});
+    const i32 sh_l = add_j("shin.L", th_l, {0.0f, -0.45f, 0.0f});
+    const i32 ft_l = add_j("foot.L", sh_l, {0.0f, -0.45f, 0.0f});
+    const i32 th_r = add_j("thigh.R", hips, {0.10f, 0.0f, 0.0f});
+    const i32 sh_r = add_j("shin.R", th_r, {0.0f, -0.45f, 0.0f});
+    const i32 ft_r = add_j("foot.R", sh_r, {0.0f, -0.45f, 0.0f});
+    asset->bounds = {.min = {-0.3f, 0.0f, -0.2f}, .max = {0.3f, 1.75f, 0.2f}};
+    asset->clips.push_back(AnimationClip{.name = "Idle", .duration = 1.0f});
+
+    // 左右台阶高度不同：左脚高 (y=+0.08)，右脚低 (y=-0.12)
+    physics::PhysicsWorld phys;
+    phys.create_body({
+        .type = physics::BodyType::Static,
+        .shape = physics::ColliderShape::make_box({0.25f, 0.5f, 0.5f}),
+        .position = {-0.25f, -0.42f, 0.0f}, // 顶面 y = +0.08
+    });
+    phys.create_body({
+        .type = physics::BodyType::Static,
+        .shape = physics::ColliderShape::make_box({0.25f, 0.5f, 0.5f}),
+        .position = {0.25f, -0.62f, 0.0f}, // 顶面 y = -0.12
+    });
+
+    TransformComponent tf{};
+    tf.world_matrix = math::Mat4::identity();
+    AnimatorComponent anim{};
+    anim.asset = asset;
+    anim.foot_ik.enabled = true;
+    anim.foot_ik.foot_height_offset = 0.05f;
+    anim.foot_ik.smooth_speed = 40.0f;
+    anim.look_at_ik.enabled = true;
+    anim.look_at_ik.target_world = {1.5f, 2.0f, -2.0f}; // 右前上方目标（该合成骨架面向 -Z）
+    anim.look_at_ik.max_yaw_deg = 45.0f;
+    anim.look_at_ik.max_pitch_deg = 30.0f;
+    anim.look_at_ik.smooth_speed = 40.0f;
+
+    for (int i = 0; i < 30; ++i) {
+        advance_animator(anim, 1.0f / 60.0f);
+        apply_character_ik(anim, tf, &phys, 1.0f / 60.0f, ecs::Entity::invalid(), true);
+    }
+
+    test::expect_true(anim.foot_ik.left_grounded);
+    test::expect_true(anim.foot_ik.right_grounded);
+    test::expect_true(anim.foot_ik.smoothed_pelvis_offset < -0.05f);
+    test::expect_true(anim.global_bone_poses[ft_l].cols[3].y > anim.global_bone_poses[ft_r].cols[3].y + 0.12f);
+
+    // 验证头部与左右眼球均朝右前上方目标偏转，且不超过最大偏航/俯仰角
+    const math::Vec3 head_fwd = math::normalize_safe(-anim.global_bone_poses[head].cols[2].xyz(), {0.0f, 0.0f, -1.0f});
+    test::expect_true(head_fwd.x > 0.15f);
+    test::expect_true(head_fwd.y > 0.05f);
+    test::expect_true(std::abs(math::to_degrees(std::atan2(head_fwd.x, -head_fwd.z))) <= 46.0f);
+    test::expect_true(std::isfinite(anim.global_bone_poses[eye_l].cols[2].x));
+    test::expect_true(std::isfinite(anim.global_bone_poses[eye_r].cols[2].x));
+
+    // 目标移至正后方时权重衰减回正
+    anim.look_at_ik.target_world = {0.0f, 1.6f, 4.0f};
+    anim.look_at_ik.has_smoothed = false;
+    advance_animator(anim, 1.0f / 60.0f);
+    apply_character_ik(anim, tf, &phys, 1.0f / 60.0f, ecs::Entity::invalid(), true);
+    const math::Vec3 head_back = math::normalize_safe(-anim.global_bone_poses[head].cols[2].xyz(), {0.0f, 0.0f, -1.0f});
+    test::expect_near(head_back.z, -1.0, 0.05);
+}};
+
+const test::TestRegistrar kDynamicFacialMorph{"phase28", "dynamic_facial_morph_blink_and_expression", [] {
+    // 构造带稀疏 BlinkL/BlinkR/SmileL 形态键的最小蒙皮 GLB
+    std::vector<byte> bin;
+    auto push_f32 = [&](f32 v) {
+        u32 u = std::bit_cast<u32>(v);
+        for (int i = 0; i < 4; ++i) bin.push_back(static_cast<byte>((u >> (i * 8)) & 0xFFu));
+    };
+    auto push_u16 = [&](u16 v) {
+        bin.push_back(static_cast<byte>(v & 0xFFu));
+        bin.push_back(static_cast<byte>((v >> 8) & 0xFFu));
+    };
+    // acc0: pos 3 verts (offset 0, len 36)
+    push_f32(0.0f); push_f32(0.0f); push_f32(0.0f);
+    push_f32(1.0f); push_f32(0.0f); push_f32(0.0f);
+    push_f32(0.0f); push_f32(1.0f); push_f32(0.0f);
+    // acc1: norm 3 verts (offset 36, len 36)
+    for (int i = 0; i < 3; ++i) { push_f32(0.0f); push_f32(0.0f); push_f32(1.0f); }
+    // acc2: indices u16 x3 (offset 72, len 6, pad to 78 -> 80)
+    push_u16(0); push_u16(1); push_u16(2); push_u16(0);
+    // acc3: joints u8 x4 x3 (offset 80, len 12)
+    for (int i = 0; i < 12; ++i) bin.push_back(byte{0});
+    // acc4: weights f32 x4 x3 (offset 92, len 48)
+    for (int i = 0; i < 3; ++i) { push_f32(1.0f); push_f32(0.0f); push_f32(0.0f); push_f32(0.0f); }
+    // acc5: sparse idx u16 [1] (offset 140, len 4)
+    push_u16(1); push_u16(0);
+    // acc6: blink delta vec3 (0, -0.1, 0) (offset 144, len 12)
+    push_f32(0.0f); push_f32(-0.1f); push_f32(0.0f);
+    // acc7: smile delta vec3 (0, 0.2, 0) (offset 156, len 12)
+    push_f32(0.0f); push_f32(0.2f); push_f32(0.0f);
+
+    const std::string json = std::format(R"({{
+        "asset": {{"version": "2.0"}},
+        "scene": 0,
+        "scenes": [{{"nodes": [0, 1]}}],
+        "buffers": [{{"byteLength": {}}}],
+        "bufferViews": [
+            {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+            {{"buffer": 0, "byteOffset": 36, "byteLength": 36}},
+            {{"buffer": 0, "byteOffset": 72, "byteLength": 6}},
+            {{"buffer": 0, "byteOffset": 80, "byteLength": 12}},
+            {{"buffer": 0, "byteOffset": 92, "byteLength": 48}},
+            {{"buffer": 0, "byteOffset": 140, "byteLength": 2}},
+            {{"buffer": 0, "byteOffset": 144, "byteLength": 12}},
+            {{"buffer": 0, "byteOffset": 156, "byteLength": 12}}
+        ],
+        "accessors": [
+            {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}},
+            {{"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}},
+            {{"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"}},
+            {{"bufferView": 3, "componentType": 5121, "count": 3, "type": "VEC4"}},
+            {{"bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC4"}},
+            {{"componentType": 5126, "count": 3, "type": "VEC3", "sparse": {{"count": 1, "indices": {{"bufferView": 5, "componentType": 5123}}, "values": {{"bufferView": 6}}}}}},
+            {{"componentType": 5126, "count": 3, "type": "VEC3", "sparse": {{"count": 1, "indices": {{"bufferView": 5, "componentType": 5123}}, "values": {{"bufferView": 6}}}}}},
+            {{"componentType": 5126, "count": 3, "type": "VEC3", "sparse": {{"count": 1, "indices": {{"bufferView": 5, "componentType": 5123}}, "values": {{"bufferView": 7}}}}}}
+        ],
+        "skins": [{{"joints": [0]}}],
+        "meshes": [{{
+            "name": "Face",
+            "extras": {{"targetNames": ["facs_bs_EyeBlinkLeft", "facs_bs_EyeBlinkRight", "facs_bs_MouthSmileLeft"]}},
+            "primitives": [{{
+                "attributes": {{"POSITION": 0, "NORMAL": 1, "JOINTS_0": 3, "WEIGHTS_0": 4}},
+                "indices": 2,
+                "targets": [{{"POSITION": 5}}, {{"POSITION": 6}}, {{"POSITION": 7}}]
+            }}]
+        }}],
+        "nodes": [
+            {{"name": "Head"}},
+            {{"name": "FaceMesh", "mesh": 0, "skin": 0}}
+        ]
+    }})", bin.size());
+
+    io::VirtualFileSystem vfs;
+    vfs.mount("/assets", std::make_unique<io::MemoryMount>());
+    test::expect_ok(vfs.write_bytes("/assets/face.glb", pack_test_glb(json, bin)));
+
+    auto sk_res = load_gltf_skinned_asset(vfs, "/assets/face.glb");
+    test::require_true(sk_res.has_value());
+    test::expect_eq(sk_res->morph_targets.size(), 3u);
+
+    AnimatorComponent anim{};
+    anim.asset = std::make_shared<SkeletonAsset>(*sk_res);
+    anim.facial.auto_blink = true;
+    anim.facial.blink_timer = 0.05f;
+    anim.facial.blink_duration = 0.20f;
+
+    // 触发眨眼峰值
+    advance_animator(anim, 0.06f);
+    advance_animator(anim, 0.08f);
+    test::expect_true(anim.facial.current_blink_weight > 0.5f);
+    test::expect_true(anim.facial.gpu_dirty);
+    test::require_true(anim.facial.morphed_vertices.size() >= 3u);
+    test::expect_true(anim.facial.morphed_vertices[1].position.y < -0.05f);
+
+    // 眨眼结束回到 0
+    anim.facial.gpu_dirty = false;
+    advance_animator(anim, 0.20f);
+    test::expect_near(anim.facial.current_blink_weight, 0.0, 1e-4);
+    test::expect_near(anim.facial.morphed_vertices[1].position.y, 0.0, 1e-4);
+
+    // 微笑表情位移验证与零变化帧不置脏
+    anim.facial.auto_blink = false;
+    anim.facial.gpu_dirty = false;
+    anim.facial.smile = 1.0f;
+    update_facial_morphs(anim, 0.016f);
+    test::expect_true(anim.facial.gpu_dirty);
+    test::expect_near(anim.facial.morphed_vertices[1].position.y, 0.2, 1e-4);
+
+    anim.facial.gpu_dirty = false;
+    update_facial_morphs(anim, 0.016f);
+    test::expect_false(anim.facial.gpu_dirty);
+}};
+
 } // namespace

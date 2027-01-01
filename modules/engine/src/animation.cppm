@@ -6,10 +6,14 @@
 //       多材质子网格蒙皮资产与完整 glTF 2.0 骨骼动画加载接口。
 // 核心接口：
 //   kMaxSkinJoints (1024), SkinnedVertex3D（128B）, Joint, Skeleton
-//   SkinnedSubMesh, GpuSkinnedSubMesh, AnimationEvent, AnimationChannel, AnimationClip
-//   SkeletonAsset, GpuSkinnedMesh, AnimationStateMachine, AnimatorComponent
-//   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation(), advance_animator()
-//   has_gltf_skin(), load_gltf_skinned_asset(), make_demo_skinned_beacon()
+//   SkinnedSubMesh, GpuSkinnedSubMesh, MorphDelta, MorphTargetChannel
+//   AnimationEvent, AnimationChannel, AnimationClip
+//   SkeletonAsset, GpuSkinnedMesh, AnimationStateMachine
+//   LookAtIkConfig, FootIkConfig, FacialExpressionState, AnimatorComponent
+//   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation()
+//   update_facial_morphs(), advance_animator()
+//   has_gltf_skin(), load_gltf_skinned_asset(), load_gltf_animation_library()
+//   make_demo_skinned_beacon()
 //   create_gpu_skinned_mesh(), destroy_gpu_skinned_mesh()
 // 依赖：vx.core, vx.math, vx.io, vx.rhi
 // 用法：
@@ -132,6 +136,20 @@ struct GpuSkinnedSubMesh {
     SurfaceShadingModel shading_model{SurfaceShadingModel::Standard};
 };
 
+// 紧凑稀疏形态键顶点增量
+struct MorphDelta {
+    u32 vertex_index{0};
+    math::Vec3 position_delta{math::Vec3::zero()};
+    math::Vec3 normal_delta{math::Vec3::zero()};
+};
+
+// 单个运行时动态形态键通道（跨同角色多子网格合并）
+struct MorphTargetChannel {
+    std::string name{};
+    f32 default_weight{0.0f};
+    std::vector<MorphDelta> deltas{};
+};
+
 // 完整 CPU 蒙皮资产（网格 + 骨架 + 动画片段 + 可选多材质子网格与贴图）
 struct SkeletonAsset {
     std::vector<SkinnedVertex3D> vertices{};
@@ -141,6 +159,7 @@ struct SkeletonAsset {
     std::vector<AnimationClip> clips{};
     std::vector<SkinnedSubMesh> submeshes{};
     std::vector<ImageData> images{};
+    std::vector<MorphTargetChannel> morph_targets{};
     usize default_clip_index{0};
 };
 
@@ -202,6 +221,67 @@ struct AnimationStateMachine {
     std::string_view current_state_name() const noexcept;
 };
 
+// 头部、颈部与眼球注视 IK 运行时配置（不进入场景序列化）
+struct LookAtIkConfig {
+    bool enabled{false};
+    math::Vec3 target_world{0.0f, 1.5f, 2.0f};
+    f32 weight{1.0f};
+    f32 head_weight{0.65f};
+    f32 neck_weight{0.25f};
+    f32 eye_weight{0.85f};
+    f32 max_yaw_deg{55.0f};
+    f32 max_pitch_deg{35.0f};
+    f32 eye_max_angle_deg{22.0f};
+    f32 smooth_speed{10.0f};
+
+    // 运行态
+    math::Vec3 smoothed_target_local{0.0f, 0.0f, 1.0f};
+    bool has_smoothed{false};
+};
+
+// 双骨骼足部贴地 IK 运行时配置（不进入场景序列化）
+struct FootIkConfig {
+    bool enabled{false};
+    f32 weight{1.0f};
+    f32 foot_height_offset{0.0f}; // <= 0 时自动从静息姿态估算
+    f32 raycast_up{0.55f};
+    f32 raycast_down{0.65f};
+    f32 max_pelvis_drop{0.35f};
+    f32 smooth_speed{16.0f};
+    u32 collision_layer_mask{0xFFFFFFFFu};
+
+    // 运行态
+    f32 smoothed_pelvis_offset{0.0f};
+    f32 smoothed_left_offset{0.0f};
+    f32 smoothed_right_offset{0.0f};
+    bool left_grounded{false};
+    bool right_grounded{false};
+};
+
+// 动态面部表情与自动眨眼运行时状态（不进入场景序列化）
+struct FacialExpressionState {
+    bool auto_blink{true};
+    f32 blink_interval_min{2.6f};
+    f32 blink_interval_max{5.4f};
+    f32 blink_duration{0.22f};
+    f32 blink_timer{1.8f};
+    f32 blink_phase{-1.0f};
+    f32 current_blink_weight{0.0f};
+    f32 smile{0.0f};
+    f32 jaw_open{0.0f};
+    f32 brow_up{0.0f};
+    f32 brow_down{0.0f};
+    f32 squint{0.0f};
+    std::unordered_map<std::string, f32> custom_weights{};
+
+    // 运行态缓存
+    std::vector<f32> applied_weights{};
+    std::vector<SkinnedVertex3D> morphed_vertices{};
+    u32 dirty_vertex_begin{0};
+    u32 dirty_vertex_end{0};
+    bool gpu_dirty{false};
+};
+
 // 骨骼动画播放器 ECS 组件（支持交叉淡入淡出、状态机、事件与骨骼挂点姿态）
 struct AnimatorComponent {
     std::shared_ptr<SkeletonAsset> asset{};
@@ -258,6 +338,9 @@ struct AnimatorComponent {
     std::vector<Spring> springs{};
     std::vector<SpringCollider> spring_colliders{};
     const SkeletonAsset* spring_source{nullptr};
+    LookAtIkConfig look_at_ik{};
+    FootIkConfig foot_ik{};
+    FacialExpressionState facial{};
     std::array<math::Mat4, kMaxSkinJoints> bone_palette{};
     std::array<math::Mat4, kMaxSkinJoints> global_bone_poses{};
 
@@ -296,6 +379,9 @@ void evaluate_blended_animation(
     std::array<math::Mat4, kMaxSkinJoints>& out_palette,
     std::array<math::Mat4, kMaxSkinJoints>* out_global_poses = nullptr);
 
+// 推进单个 AnimatorComponent 的动态面部 Morph Targets 与自动眨眼
+void update_facial_morphs(AnimatorComponent& anim, f32 dt);
+
 // 推进单个 AnimatorComponent（处理状态机转移、混合计时、事件触发与骨骼求解）
 void advance_animator(AnimatorComponent& anim, f32 dt);
 
@@ -315,6 +401,11 @@ bool has_gltf_skin(const io::VirtualFileSystem& vfs, std::string_view virtual_pa
 
 // 完整 glTF 2.0 骨骼动画加载器（支持最多 1024 骨骼、中间 Pivot 父节点、多材质贴图与流式动画解析）
 Result<SkeletonAsset> load_gltf_skinned_asset(
+    const io::VirtualFileSystem& vfs,
+    std::string_view virtual_path);
+
+// 轻量 glTF/GLB 动画库加载器（仅解析骨架与动画片段，跳过网格与贴图）
+Result<SkeletonAsset> load_gltf_animation_library(
     const io::VirtualFileSystem& vfs,
     std::string_view virtual_path);
 

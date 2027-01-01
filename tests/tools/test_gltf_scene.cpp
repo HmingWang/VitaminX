@@ -1165,6 +1165,48 @@ const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regr
     test::expect_true(min_skirt_r_dist > 0.095f);
     test::expect_true(max_skirt_l_push > 0.120f);
     test::expect_true(max_hair_penetration < 0.005f);
+
+    // 验证 Tifa_Test.glb 动态面部 Morph Targets 提取与微笑表情驱动
+    test::expect_true(sk.morph_targets.size() >= 6u);
+    bool has_blink_morph = false, has_smile_morph = false;
+    for (const auto& mt : sk.morph_targets) {
+        if (mt.name.find("EyeBlink") != std::string::npos) has_blink_morph = true;
+        if (mt.name.find("MouthSmile") != std::string::npos) has_smile_morph = true;
+    }
+    test::expect_true(has_blink_morph && has_smile_morph);
+
+    anim->facial.auto_blink = false;
+    anim->facial.gpu_dirty = false;
+    anim->facial.smile = 0.8f;
+    update_facial_morphs(*anim, 0.016f);
+    test::expect_true(anim->facial.gpu_dirty);
+    test::expect_true(anim->facial.dirty_vertex_end > anim->facial.dirty_vertex_begin);
+    f32 max_face_disp = 0.0f;
+    for (u32 vi = anim->facial.dirty_vertex_begin; vi < anim->facial.dirty_vertex_end; ++vi) {
+        const auto& p = anim->facial.morphed_vertices[vi].position;
+        test::expect_true(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z));
+        max_face_disp = std::max(max_face_disp, math::length(p - sk.vertices[vi].position));
+    }
+    test::expect_true(max_face_disp > 1e-4f && max_face_disp < 0.08f);
+
+    // 验证 Look-At IK 驱动 Tifa_Test.glb 头部与左右眼球追视且无 NaN
+    const usize j_head = find_joint("head");
+    const usize j_eye_l = find_joint("eye.L");
+    const usize j_eye_r = find_joint("eye.R");
+    test::require_true(j_head < sk.skeleton.joints.size() &&
+                       j_eye_l < sk.skeleton.joints.size() &&
+                       j_eye_r < sk.skeleton.joints.size());
+    const math::Vec3 head_fwd_before = anim->global_bone_poses[j_head].cols[2].xyz();
+    TransformComponent tifa_tf{};
+    tifa_tf.world_matrix = math::Mat4::identity();
+    anim->look_at_ik.enabled = true;
+    anim->look_at_ik.target_world = {-1.2f, 1.9f, 2.0f};
+    anim->look_at_ik.smooth_speed = 60.0f;
+    apply_character_ik(*anim, tifa_tf, nullptr, 0.1f, {}, true);
+    const math::Vec3 head_fwd_after = anim->global_bone_poses[j_head].cols[2].xyz();
+    test::expect_true(math::length(head_fwd_after - head_fwd_before) > 0.05f);
+    test::expect_true(std::isfinite(anim->global_bone_poses[j_eye_l].cols[2].x));
+    test::expect_true(std::isfinite(anim->global_bone_poses[j_eye_r].cols[2].x));
 }};
 
 const test::TestRegistrar kSpringChainCollision{"tools", "spring_chain_cloth_capsule_collision", [] {

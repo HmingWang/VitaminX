@@ -361,15 +361,27 @@ void Application::register_builtin_systems() {
                          })
         .exclusive();
 
-    // 骨骼动画推进系统（含交叉融合、状态机转移与时间轴事件）
+    // 骨骼动画推进系统（含交叉融合、状态机转移、动态面部表情与时间轴事件）
     schedule_.add_system(ecs::Stage::Update, "engine.animation_update",
-                         [](ecs::SystemContext& ctx) {
+                         [this](ecs::SystemContext& ctx) {
                              const f32 dt = static_cast<f32>(ctx.dt);
-                             ctx.world.view<AnimatorComponent>().each([dt](AnimatorComponent& anim) {
-                                 advance_animator(anim, dt);
-                             });
+                             ctx.world.view<TransformComponent, AnimatorComponent>().each(
+                                 [this, &ctx, dt](ecs::Entity e, const TransformComponent& tf, AnimatorComponent& anim) {
+                                     advance_animator(anim, dt);
+                                     bool grounded = true;
+                                     if (const auto* cc = ctx.world.try_get<CharacterControllerComponent>(e)) {
+                                         grounded = cc->grounded;
+                                     }
+                                     apply_character_ik(anim, tf, physics_.get(), dt, e, grounded);
+                                 });
+                             ctx.world.view<AnimatorComponent>().each(
+                                 [&ctx, dt](ecs::Entity e, AnimatorComponent& anim) {
+                                     if (!ctx.world.has<TransformComponent>(e)) {
+                                         advance_animator(anim, dt);
+                                     }
+                                 });
                          })
-        .writes<AnimatorComponent>();
+        .exclusive();
 
     // 骨骼挂点同步系统（将 Socket 实体吸附到目标骨骼节点）
     schedule_.add_system(ecs::Stage::PostUpdate, "engine.bone_socket_sync",

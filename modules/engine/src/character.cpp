@@ -3,6 +3,7 @@ module vx.engine;
 import std;
 import vx.core;
 import vx.math;
+import vx.io;
 import vx.ecs;
 import vx.physics;
 import vx.platform;
@@ -780,16 +781,41 @@ SkeletonAsset make_demo_skinned_humanoid() {
     return asset;
 }
 
-bool bind_default_humanoid_clips(SkeletonAsset& asset) {
-    auto& joints = asset.skeleton.joints;
+namespace {
+
+// 人形 20 槽位映射与辅助眼球骨骼索引
+struct HumanoidRig {
+    std::array<usize, kHumanoidSlotCount> map{};
+    usize left_eye{0};
+    usize right_eye{0};
+    usize count{0};
+
+    bool has(usize slot) const noexcept { return slot < kHumanoidSlotCount && map[slot] < count; }
+    bool is_core_valid() const noexcept {
+        for (auto i : {kSlotHips, kSlotSpine, kSlotLeftUpperArm, kSlotRightUpperArm, kSlotLeftUpperLeg, kSlotRightUpperLeg}) {
+            if (map[i] >= count) return false;
+        }
+        return true;
+    }
+};
+
+HumanoidRig resolve_humanoid_rig(const Skeleton& skeleton) {
+    const auto& joints = skeleton.joints;
     const usize n = joints.size();
-    if (!asset.clips.empty() || n < 6 || n > kMaxSkinJoints) return false;
+    HumanoidRig rig{};
+    rig.count = n;
+    rig.map.fill(n);
+    rig.left_eye = n;
+    rig.right_eye = n;
+    if (n < 6 || n > kMaxSkinJoints) return rig;
 
     // 只接受完整别名，避免把辅助骨、扭转骨或小腿当成大腿。
     std::unordered_map<std::string, usize> names;
     for (usize i = 0; i < n; ++i) {
         auto name = to_lower_ascii(joints[i].name);
-        name.erase(0, name.find_last_of(':') + 1);
+        if (const auto pos = name.find_last_of(':'); pos != std::string::npos) {
+            name.erase(0, pos + 1u);
+        }
         std::erase_if(name, [](char c) { return c == '_' || c == '.' || c == '-' || c == ' '; });
         for (std::string_view prefix : {"mixamorig", "bip001", "bip01", "jbip", "def"}) {
             if (name.starts_with(prefix)) name.erase(0, prefix.size());
@@ -821,7 +847,6 @@ bool bind_default_humanoid_clips(SkeletonAsset& asset) {
         return false;
     };
 
-    // 下标沿用 20 槽位人形表，n 表示目标骨架没有对应骨骼。
     const usize spine_id = find({"spine","spine01","cspine"});
     // 若同时存在 hip 与叶节点 pelvis，优先选择作为 spine 祖先的髋部骨骼。
     usize hips_id = n;
@@ -847,16 +872,16 @@ bool bind_default_humanoid_clips(SkeletonAsset& asset) {
     const usize left_clavicle_id = find({"claviclel","lclavicle","leftshoulder","shoulderl","lshoulder"});
     const usize right_clavicle_id = find({"clavicler","rclavicle","rightshoulder","shoulderr","rshoulder"});
 
-    const std::array<usize, kHumanoidSlotCount> map{
+    rig.map = {
         n, hips_id, spine_id,
         find({"chest","upperchest","spine2","spine02","cchest"}),
         find({"head","chead"}),
         find({"leftupperarm","leftarm","upperarml","lupperarm","larm"}),
         find({"leftforearm","leftlowerarm","forearml","lowerarml","lforearm","llowerarm"}),
-        n,
+        left_hand_id,
         find({"rightupperarm","rightarm","upperarmr","rupperarm","rarm"}),
         find({"rightforearm","rightlowerarm","forearmr","lowerarmr","rforearm","rlowerarm"}),
-        n,
+        right_hand_id,
         left_thigh_id,
         right_thigh_id,
         left_lower_leg_id,
@@ -867,19 +892,35 @@ bool bind_default_humanoid_clips(SkeletonAsset& asset) {
         left_clavicle_id,
         right_clavicle_id,
     };
-    for (auto i : {kSlotHips, kSlotSpine, kSlotLeftUpperArm, kSlotRightUpperArm, kSlotLeftUpperLeg, kSlotRightUpperLeg}) {
-        if (map[i] == n) return false;
-    }
+    rig.left_eye = find({"eyel","lefteye","leye"});
+    rig.right_eye = find({"eyer","righteye","reye"});
+    return rig;
+}
 
-    std::array<math::Mat4, kMaxSkinJoints> palette{}, global{};
-    evaluate_animation_ex(asset.skeleton, {}, 0, palette, &global);
-
-    // 修复 DAZ/Rigify 风格 arm_parent 直接挂在 hip/root 下导致胸腔旋转时手臂脱节的问题：
-    // 若上臂祖先链不包含 chest/spine，则将最高的专属手臂祖先重挂到 clavicle/chest/spine，
-    // 并补偿 pre_transform 以保持静息全局矩阵与 inverse_bind_matrix 零误差。
+// 修复 DAZ/Rigify 风格 arm_parent 直接挂在 hip/root 下导致胸腔旋转时手臂脱节的问题
+bool reparent_detached_arms(
+    Skeleton& skeleton,
+    const HumanoidRig& rig,
+    std::array<math::Mat4, kMaxSkinJoints>& global) {
+    auto& joints = skeleton.joints;
+    const usize n = joints.size();
+    auto is_ancestor = [&](usize anc, usize node) -> bool {
+        if (anc >= n || node >= n) return false;
+        i32 cur = joints[node].parent_index;
+        u32 guard = 0;
+        while (cur >= 0 && static_cast<usize>(cur) < n && guard++ < n) {
+            if (static_cast<usize>(cur) == anc) return true;
+            cur = joints[static_cast<usize>(cur)].parent_index;
+        }
+        return false;
+    };
     bool reparented = false;
+    const usize hips_id = rig.map[kSlotHips];
+    const usize spine_id = rig.map[kSlotSpine];
+    const usize chest_id = rig.map[kSlotChest];
+    const usize left_thigh_id = rig.map[kSlotLeftUpperLeg];
+    const usize right_thigh_id = rig.map[kSlotRightUpperLeg];
     auto try_reparent_arm = [&](usize ua_id, usize other_ua_id, usize clavicle_id) {
-        const usize chest_id = map[kSlotChest];
         if ((chest_id != n && is_ancestor(chest_id, ua_id)) || is_ancestor(spine_id, ua_id)) {
             return;
         }
@@ -893,7 +934,6 @@ bool bind_default_humanoid_clips(SkeletonAsset& asset) {
             new_parent = spine_id;
         }
         if (new_parent == n) return;
-
         usize arm_root = ua_id;
         u32 guard = 0;
         while (guard++ < n) {
@@ -913,7 +953,6 @@ bool bind_default_humanoid_clips(SkeletonAsset& asset) {
             arm_root = pu;
         }
         if (arm_root == new_parent || is_ancestor(arm_root, new_parent)) return;
-
         const i32 old_p = joints[arm_root].parent_index;
         const math::Mat4 g_old_parent =
             (old_p >= 0 && static_cast<usize>(old_p) < n) ? global[static_cast<usize>(old_p)] : math::Mat4::identity();
@@ -923,9 +962,115 @@ bool bind_default_humanoid_clips(SkeletonAsset& asset) {
             reparented = true;
         }
     };
-    try_reparent_arm(map[kSlotLeftUpperArm], map[kSlotRightUpperArm], left_clavicle_id);
-    try_reparent_arm(map[kSlotRightUpperArm], map[kSlotLeftUpperArm], right_clavicle_id);
-    if (reparented) {
+    try_reparent_arm(rig.map[kSlotLeftUpperArm], rig.map[kSlotRightUpperArm], rig.map[kSlotLeftClavicle]);
+    try_reparent_arm(rig.map[kSlotRightUpperArm], rig.map[kSlotLeftUpperArm], rig.map[kSlotRightClavicle]);
+    return reparented;
+}
+
+math::Quat mat4_rot_to_quat(const math::Mat4& m) noexcept {
+    const math::Vec3 c0 = math::normalize_safe(m.cols[0].xyz(), math::Vec3::right());
+    const math::Vec3 c1 = math::normalize_safe(m.cols[1].xyz(), math::Vec3::up());
+    const math::Vec3 c2 = math::normalize_safe(m.cols[2].xyz(), math::Vec3{0.0f, 0.0f, 1.0f});
+    const f32 m00 = c0.x, m10 = c0.y, m20 = c0.z;
+    const f32 m01 = c1.x, m11 = c1.y, m21 = c1.z;
+    const f32 m02 = c2.x, m12 = c2.y, m22 = c2.z;
+    const f32 trace = m00 + m11 + m22;
+    math::Quat q{};
+    if (trace > 0.0f) {
+        const f32 s = std::sqrt(trace + 1.0f) * 2.0f;
+        q.w = 0.25f * s;
+        q.x = (m21 - m12) / s;
+        q.y = (m02 - m20) / s;
+        q.z = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const f32 s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        q.w = (m21 - m12) / s;
+        q.x = 0.25f * s;
+        q.y = (m01 + m10) / s;
+        q.z = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const f32 s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        q.w = (m02 - m20) / s;
+        q.x = (m01 + m10) / s;
+        q.y = 0.25f * s;
+        q.z = (m12 + m21) / s;
+    } else {
+        const f32 s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        q.w = (m10 - m01) / s;
+        q.x = (m02 + m20) / s;
+        q.y = (m12 + m21) / s;
+        q.z = 0.25f * s;
+    }
+    return q.normalize();
+}
+
+math::Quat shortest_arc_quat(math::Vec3 from, math::Vec3 to) noexcept {
+    const math::Vec3 f = math::normalize_safe(from, math::Vec3::down());
+    const math::Vec3 t = math::normalize_safe(to, math::Vec3::down());
+    const f32 d = std::clamp(math::dot(f, t), -1.0f, 1.0f);
+    const math::Vec3 axis = math::cross(f, t);
+    if (math::length_sq(axis) < 1e-8f) {
+        if (d < 0.0f) {
+            const math::Vec3 ortho = (std::abs(f.x) < 0.9f) ? math::Vec3::right() : math::Vec3::forward();
+            return math::Quat::from_axis_angle(math::normalize_safe(math::cross(f, ortho), math::Vec3::up()), math::kPi);
+        }
+        return math::Quat::identity();
+    }
+    return math::Quat{axis.x, axis.y, axis.z, 1.0f + d}.normalize();
+}
+
+bool is_descendant_of(const Skeleton& skeleton, usize root, usize node) noexcept {
+    const usize n = skeleton.joints.size();
+    if (node >= n || root >= n) return false;
+    i32 cur = skeleton.joints[node].parent_index;
+    u32 guard = 0;
+    while (cur >= 0 && static_cast<usize>(cur) < n && guard++ < n) {
+        if (static_cast<usize>(cur) == root) return true;
+        cur = skeleton.joints[static_cast<usize>(cur)].parent_index;
+    }
+    return false;
+}
+
+void apply_subtree_world_delta(AnimatorComponent& anim, usize root_joint, const math::Mat4& delta) {
+    if (!anim.asset) return;
+    const auto& sk = anim.asset->skeleton;
+    const usize n = std::min(sk.joints.size(), kMaxSkinJoints);
+    if (root_joint >= n) return;
+    anim.global_bone_poses[root_joint] = delta * anim.global_bone_poses[root_joint];
+    anim.bone_palette[root_joint] = anim.global_bone_poses[root_joint] * sk.joints[root_joint].inverse_bind_matrix;
+    for (usize i = 0; i < n; ++i) {
+        if (i == root_joint) continue;
+        if (is_descendant_of(sk, root_joint, i)) {
+            anim.global_bone_poses[i] = delta * anim.global_bone_poses[i];
+            anim.bone_palette[i] = anim.global_bone_poses[i] * sk.joints[i].inverse_bind_matrix;
+        }
+    }
+}
+
+void apply_subtree_rotation_at(AnimatorComponent& anim, usize root_joint, const math::Quat& rot) {
+    if (!anim.asset || root_joint >= anim.asset->skeleton.joints.size()) return;
+    const math::Vec3 pivot = anim.global_bone_poses[root_joint].cols[3].xyz();
+    const math::Mat4 delta = math::Mat4::translation(pivot) * rot.to_mat4() * math::Mat4::translation(-pivot);
+    apply_subtree_world_delta(anim, root_joint, delta);
+}
+
+} // namespace
+
+bool bind_default_humanoid_clips(SkeletonAsset& asset) {
+    auto& joints = asset.skeleton.joints;
+    const usize n = joints.size();
+    if (!asset.clips.empty() || n < 6 || n > kMaxSkinJoints) return false;
+
+    const HumanoidRig rig = resolve_humanoid_rig(asset.skeleton);
+    if (!rig.is_core_valid()) return false;
+    const auto& map = rig.map;
+    const usize left_hand_id = map[kSlotLeftHand];
+    const usize right_hand_id = map[kSlotRightHand];
+
+    std::array<math::Mat4, kMaxSkinJoints> palette{}, global{};
+    evaluate_animation_ex(asset.skeleton, {}, 0, palette, &global);
+
+    if (reparent_detached_arms(asset.skeleton, rig, global)) {
         evaluate_animation_ex(asset.skeleton, {}, 0, palette, &global);
     }
 
@@ -1031,6 +1176,406 @@ bool bind_default_humanoid_clips(SkeletonAsset& asset) {
     asset.clips = std::move(source.clips);
     asset.default_clip_index = 0;
     return true;
+}
+
+usize retarget_humanoid_clips(
+    const SkeletonAsset& source,
+    SkeletonAsset& target,
+    const RetargetOptions& options) {
+    if (source.clips.empty()) return 0;
+    const HumanoidRig src_rig = resolve_humanoid_rig(source.skeleton);
+    const HumanoidRig dst_rig = resolve_humanoid_rig(target.skeleton);
+    if (!src_rig.is_core_valid() || !dst_rig.is_core_valid()) {
+        return 0;
+    }
+
+    std::array<math::Mat4, kMaxSkinJoints> tmp_pal{}, src_global{}, dst_global{};
+    evaluate_animation_ex(source.skeleton, {}, 0.0f, tmp_pal, &src_global);
+    evaluate_animation_ex(target.skeleton, {}, 0.0f, tmp_pal, &dst_global);
+    if (reparent_detached_arms(target.skeleton, dst_rig, dst_global)) {
+        evaluate_animation_ex(target.skeleton, {}, 0.0f, tmp_pal, &dst_global);
+    }
+
+    auto calc_right = [&](const HumanoidRig& rig, const std::array<math::Mat4, kMaxSkinJoints>& g) {
+        const math::Vec3 l_leg = g[rig.map[kSlotLeftUpperLeg]].cols[3].xyz();
+        const math::Vec3 r_leg = g[rig.map[kSlotRightUpperLeg]].cols[3].xyz();
+        return math::normalize_safe((r_leg - l_leg) * math::Vec3{1.0f, 0.0f, 1.0f}, math::Vec3::right());
+    };
+    const math::Vec3 up = math::Vec3::up();
+    const math::Vec3 src_right = calc_right(src_rig, src_global);
+    const math::Vec3 src_z = math::normalize_safe(math::cross(src_right, up), math::Vec3{0.0f, 0.0f, 1.0f});
+    const math::Vec3 dst_right = calc_right(dst_rig, dst_global);
+    const math::Vec3 dst_z = math::normalize_safe(math::cross(dst_right, up), math::Vec3{0.0f, 0.0f, 1.0f});
+
+    math::Mat4 src_basis = math::Mat4::identity();
+    src_basis.cols[0] = {src_right.x, src_right.y, src_right.z, 0.0f};
+    src_basis.cols[1] = {up.x, up.y, up.z, 0.0f};
+    src_basis.cols[2] = {src_z.x, src_z.y, src_z.z, 0.0f};
+    math::Mat4 dst_basis = math::Mat4::identity();
+    dst_basis.cols[0] = {dst_right.x, dst_right.y, dst_right.z, 0.0f};
+    dst_basis.cols[1] = {up.x, up.y, up.z, 0.0f};
+    dst_basis.cols[2] = {dst_z.x, dst_z.y, dst_z.z, 0.0f};
+    const math::Quat q_align = (mat4_rot_to_quat(dst_basis) * mat4_rot_to_quat(src_basis).conjugate()).normalize();
+
+    const f32 src_hips_y = src_global[src_rig.map[kSlotHips]].cols[3].y;
+    const f32 dst_hips_y = dst_global[dst_rig.map[kSlotHips]].cols[3].y;
+    f32 height_ratio = 1.0f;
+    if (options.scale_root_translation) {
+        if (src_hips_y > 0.05f && dst_hips_y > 0.05f) {
+            height_ratio = dst_hips_y / src_hips_y;
+        } else {
+            const f32 src_torso = math::length(
+                (src_global[src_rig.map[kSlotLeftUpperArm]].cols[3].xyz() +
+                 src_global[src_rig.map[kSlotRightUpperArm]].cols[3].xyz()) * 0.5f -
+                src_global[src_rig.map[kSlotHips]].cols[3].xyz());
+            const f32 dst_torso = math::length(
+                (dst_global[dst_rig.map[kSlotLeftUpperArm]].cols[3].xyz() +
+                 dst_global[dst_rig.map[kSlotRightUpperArm]].cols[3].xyz()) * 0.5f -
+                dst_global[dst_rig.map[kSlotHips]].cols[3].xyz());
+            if (src_torso > 0.05f && dst_torso > 0.05f) {
+                height_ratio = dst_torso / src_torso;
+            }
+        }
+    }
+
+    std::unordered_map<u32, usize> src_joint_to_slot;
+    for (usize s = 0; s < kHumanoidSlotCount; ++s) {
+        if (src_rig.has(s)) {
+            src_joint_to_slot.emplace(static_cast<u32>(src_rig.map[s]), s);
+        }
+    }
+
+    // T-Pose <-> A-Pose 上臂静息姿态差补偿（仅当夹角 > 12° 时启用）
+    std::array<math::Quat, 2> arm_rest_comp{math::Quat::identity(), math::Quat::identity()};
+    const std::array<usize, 2> ua_slots{kSlotLeftUpperArm, kSlotRightUpperArm};
+    const std::array<usize, 2> fa_slots{kSlotLeftForeArm, kSlotRightForeArm};
+    for (usize side = 0; side < 2; ++side) {
+        if (src_rig.has(ua_slots[side]) && src_rig.has(fa_slots[side]) &&
+            dst_rig.has(ua_slots[side]) && dst_rig.has(fa_slots[side])) {
+            const math::Vec3 src_dir = math::normalize_safe(
+                src_global[src_rig.map[fa_slots[side]]].cols[3].xyz() -
+                src_global[src_rig.map[ua_slots[side]]].cols[3].xyz(), -up);
+            const math::Vec3 dst_dir = math::normalize_safe(
+                dst_global[dst_rig.map[fa_slots[side]]].cols[3].xyz() -
+                dst_global[dst_rig.map[ua_slots[side]]].cols[3].xyz(), -up);
+            const math::Vec3 src_aligned_dir = q_align.rotate(src_dir);
+            const f32 cos_ang = std::clamp(math::dot(src_aligned_dir, dst_dir), -1.0f, 1.0f);
+            if (cos_ang < std::cos(math::to_radians(12.0f))) {
+                arm_rest_comp[side] = shortest_arc_quat(dst_dir, src_aligned_dir);
+            }
+        }
+    }
+
+    usize added = 0;
+    for (const auto& src_clip : source.clips) {
+        const std::string dst_name = options.name_prefix + src_clip.name;
+        usize existing_idx = target.clips.size();
+        for (usize i = 0; i < target.clips.size(); ++i) {
+            if (target.clips[i].name == dst_name) {
+                existing_idx = i;
+                break;
+            }
+        }
+        if (existing_idx < target.clips.size() && !options.overwrite_existing) {
+            continue;
+        }
+
+        AnimationClip dst_clip{};
+        dst_clip.name = dst_name;
+        dst_clip.duration = src_clip.duration;
+        dst_clip.events = src_clip.events;
+
+        for (const auto& src_ch : src_clip.channels) {
+            const auto sit = src_joint_to_slot.find(src_ch.joint_index);
+            if (sit == src_joint_to_slot.end()) continue;
+            const usize slot = sit->second;
+            if (!dst_rig.has(slot)) continue;
+
+            const usize src_j = src_rig.map[slot];
+            const usize dst_j = dst_rig.map[slot];
+            const auto& src_rest = source.skeleton.joints[src_j].rest_local;
+            const auto& dst_rest = target.skeleton.joints[dst_j].rest_local;
+            const math::Quat r_src_g = mat4_rot_to_quat(src_global[src_j]);
+            const math::Quat r_dst_g = mat4_rot_to_quat(dst_global[dst_j]);
+
+            AnimationChannel dst_ch{};
+            dst_ch.joint_index = static_cast<u32>(dst_j);
+
+            if (!src_ch.rotations.empty() && !src_ch.rot_times.empty()) {
+                dst_ch.rot_times = src_ch.rot_times;
+                dst_ch.rotations.reserve(src_ch.rotations.size());
+                math::Quat comp = math::Quat::identity();
+                if (slot == kSlotLeftUpperArm) comp = arm_rest_comp[0];
+                else if (slot == kSlotRightUpperArm) comp = arm_rest_comp[1];
+                for (const auto& q_src : src_ch.rotations) {
+                    const math::Quat dq_local = (src_rest.rotation.conjugate() * q_src).normalize();
+                    const math::Quat dq_src_world = (r_src_g * dq_local * r_src_g.conjugate()).normalize();
+                    const math::Quat dq_dst_world = (q_align * dq_src_world * q_align.conjugate()).normalize();
+                    const math::Quat dq_dst_local = (r_dst_g.conjugate() * dq_dst_world * r_dst_g).normalize();
+                    const math::Quat q_comp = (r_dst_g.conjugate() * comp * r_dst_g).normalize();
+                    dst_ch.rotations.push_back((dst_rest.rotation * dq_dst_local * q_comp).normalize());
+                }
+            }
+
+            if (slot == kSlotHips && !src_ch.positions.empty() && !src_ch.pos_times.empty()) {
+                dst_ch.pos_times = src_ch.pos_times;
+                dst_ch.positions.reserve(src_ch.positions.size());
+                const auto& dst_g = dst_global[dst_j].cols;
+                auto to_dst_local = [&](math::Vec3 v) {
+                    auto proj = [&](usize k) {
+                        const f32 len = std::max(1e-6f, math::length(dst_g[k].xyz()));
+                        return math::dot(dst_g[k].xyz() / len, v) * (dst_rest.scale[k] / len);
+                    };
+                    return math::Vec3{proj(0), proj(1), proj(2)};
+                };
+                for (const auto& p_src : src_ch.positions) {
+                    const math::Vec3 dp_local = p_src - src_rest.position;
+                    const math::Vec3 dp_src_world = r_src_g.rotate(dp_local * src_rest.scale);
+                    const math::Vec3 dp_dst_world = q_align.rotate(dp_src_world) * height_ratio;
+                    dst_ch.positions.push_back(
+                        dst_rest.position + dst_rest.rotation.rotate(to_dst_local(dp_dst_world)));
+                }
+            }
+
+            if (!dst_ch.rotations.empty() || !dst_ch.positions.empty()) {
+                dst_clip.channels.push_back(std::move(dst_ch));
+            }
+        }
+
+        if (dst_clip.channels.empty()) continue;
+        if (existing_idx < target.clips.size()) {
+            target.clips[existing_idx] = std::move(dst_clip);
+        } else {
+            target.clips.push_back(std::move(dst_clip));
+        }
+        ++added;
+    }
+    return added;
+}
+
+Result<usize> retarget_gltf_clips_into(
+    const io::VirtualFileSystem& vfs,
+    std::string_view motion_gltf_path,
+    SkeletonAsset& target,
+    const RetargetOptions& options) {
+    auto lib_res = load_gltf_animation_library(vfs, motion_gltf_path);
+    if (!lib_res) {
+        return std::unexpected(lib_res.error());
+    }
+    return retarget_humanoid_clips(*lib_res, target, options);
+}
+
+void apply_character_ik(
+    AnimatorComponent& anim,
+    const TransformComponent& tf,
+    const physics::PhysicsWorld* physics,
+    f32 dt,
+    ecs::Entity ignore_entity,
+    bool is_grounded) {
+    if (!anim.asset) return;
+    const bool do_foot = anim.foot_ik.enabled && anim.foot_ik.weight > 1e-3f;
+    const bool do_look = anim.look_at_ik.enabled && anim.look_at_ik.weight > 1e-3f;
+    if (!do_foot && !do_look) return;
+
+    const auto& sk = anim.asset->skeleton;
+    const HumanoidRig rig = resolve_humanoid_rig(sk);
+    if (!rig.is_core_valid()) return;
+
+    const math::Mat4 world_mat = tf.world_matrix;
+    const auto world_inv_opt = world_mat.inverse();
+    if (!world_inv_opt) return;
+    const math::Mat4 world_inv = *world_inv_opt;
+
+    const f32 scale_y = std::max(1e-3f, math::length(world_mat.cols[1].xyz()));
+    const f32 foot_alpha = (dt > 0.0f) ? (1.0f - std::exp(-std::max(1.0f, anim.foot_ik.smooth_speed) * dt)) : 1.0f;
+    const f32 look_alpha = (dt > 0.0f) ? (1.0f - std::exp(-std::max(1.0f, anim.look_at_ik.smooth_speed) * dt)) : 1.0f;
+
+    const math::Vec3 up = math::Vec3::up();
+    const math::Vec3 leg_right = math::normalize_safe(
+        (anim.global_bone_poses[rig.map[kSlotRightUpperLeg]].cols[3].xyz() -
+         anim.global_bone_poses[rig.map[kSlotLeftUpperLeg]].cols[3].xyz()) * math::Vec3{1.0f, 0.0f, 1.0f},
+        math::Vec3::right());
+    const math::Vec3 model_fwd = math::normalize_safe(-math::cross(leg_right, up), math::Vec3{0.0f, 0.0f, 1.0f});
+
+    // 1. 双骨骼足部贴地 IK（Two-Bone Analytical Foot IK）
+    if (do_foot && physics != nullptr &&
+        rig.has(kSlotLeftLowerLeg) && rig.has(kSlotRightLowerLeg) &&
+        rig.has(kSlotLeftFoot) && rig.has(kSlotRightFoot)) {
+        auto& fik = anim.foot_ik;
+        const f32 w = math::saturate(fik.weight);
+
+        if (!is_grounded) {
+            fik.smoothed_pelvis_offset = math::lerp(fik.smoothed_pelvis_offset, 0.0f, foot_alpha);
+            fik.smoothed_left_offset = math::lerp(fik.smoothed_left_offset, 0.0f, foot_alpha);
+            fik.smoothed_right_offset = math::lerp(fik.smoothed_right_offset, 0.0f, foot_alpha);
+            fik.left_grounded = false;
+            fik.right_grounded = false;
+        } else {
+            f32 sole_offset = fik.foot_height_offset;
+            if (sole_offset <= 0.0f) {
+                std::array<math::Mat4, kMaxSkinJoints> tp{}, rg{};
+                evaluate_animation_ex(sk, {}, 0.0f, tp, &rg);
+                const f32 rest_ankle_y = 0.5f * (
+                    rg[rig.map[kSlotLeftFoot]].cols[3].y +
+                    rg[rig.map[kSlotRightFoot]].cols[3].y);
+                const f32 min_y = anim.asset->bounds.is_valid() ? anim.asset->bounds.min.y : 0.0f;
+                sole_offset = std::clamp((rest_ankle_y - min_y) * scale_y, 0.03f, 0.16f);
+            }
+
+            auto trace_foot = [&](usize foot_j, f32& out_dh, math::Vec3& out_normal) -> bool {
+                const math::Vec3 foot_w = world_mat.transform_point(anim.global_bone_poses[foot_j].cols[3].xyz());
+                const math::Vec3 origin = foot_w + math::Vec3{0.0f, fik.raycast_up, 0.0f};
+                const f32 max_d = std::max(0.05f, fik.raycast_up + fik.raycast_down);
+                const auto hits = physics->raycast_all({origin, -math::Vec3::up()}, max_d, fik.collision_layer_mask, false);
+                for (const auto& h : hits) {
+                    if (ignore_entity.is_valid() && h.entity == ignore_entity) continue;
+                    const f32 target_y = h.point.y + sole_offset;
+                    out_dh = std::clamp(target_y - foot_w.y, -fik.max_pelvis_drop, fik.max_pelvis_drop);
+                    out_normal = h.normal;
+                    return true;
+                }
+                out_dh = 0.0f;
+                out_normal = math::Vec3::up();
+                return false;
+            };
+
+            f32 dh_l = 0.0f, dh_r = 0.0f;
+            math::Vec3 n_l = math::Vec3::up(), n_r = math::Vec3::up();
+            fik.left_grounded = trace_foot(rig.map[kSlotLeftFoot], dh_l, n_l);
+            fik.right_grounded = trace_foot(rig.map[kSlotRightFoot], dh_r, n_r);
+
+            const f32 target_pelvis = std::clamp(std::min(0.0f, std::min(dh_l, dh_r)), -fik.max_pelvis_drop, 0.0f) * w;
+            fik.smoothed_pelvis_offset = math::lerp(fik.smoothed_pelvis_offset, target_pelvis, foot_alpha);
+            fik.smoothed_left_offset = math::lerp(fik.smoothed_left_offset, dh_l * w, foot_alpha);
+            fik.smoothed_right_offset = math::lerp(fik.smoothed_right_offset, dh_r * w, foot_alpha);
+
+            if (std::abs(fik.smoothed_pelvis_offset) > 1e-4f) {
+                const f32 local_dy = fik.smoothed_pelvis_offset / scale_y;
+                apply_subtree_world_delta(anim, rig.map[kSlotHips], math::Mat4::translation({0.0f, local_dy, 0.0f}));
+            }
+
+            auto solve_two_bone_leg = [&](usize thigh_j, usize shin_j, usize foot_j, f32 target_dh_world, const math::Vec3& hit_normal_w, bool hit) {
+                const math::Vec3 hip_p = anim.global_bone_poses[thigh_j].cols[3].xyz();
+                const math::Vec3 knee_p = anim.global_bone_poses[shin_j].cols[3].xyz();
+                const math::Vec3 ankle_p = anim.global_bone_poses[foot_j].cols[3].xyz();
+                const f32 world_shift = target_dh_world - fik.smoothed_pelvis_offset;
+                const math::Vec3 target_ankle = ankle_p + math::Vec3{0.0f, world_shift / scale_y, 0.0f};
+                if (std::abs(world_shift) > 1e-4f) {
+                    const f32 l1 = math::length(knee_p - hip_p);
+                    const f32 l2 = math::length(ankle_p - knee_p);
+                    if (l1 > 1e-3f && l2 > 1e-3f) {
+                        const math::Vec3 hip_to_tgt = target_ankle - hip_p;
+                        const f32 min_d = std::abs(l1 - l2) + 1e-3f;
+                        const f32 max_d = l1 + l2 - 1e-3f;
+                        const f32 d = std::clamp(math::length(hip_to_tgt), min_d, max_d);
+                        const math::Vec3 dir_ht = math::normalize_safe(hip_to_tgt, -up);
+
+                        math::Vec3 pole = knee_p - (hip_p + dir_ht * math::dot(knee_p - hip_p, dir_ht));
+                        if (math::length_sq(pole) < 1e-5f) {
+                            pole = model_fwd - dir_ht * math::dot(model_fwd, dir_ht);
+                        }
+                        pole = math::normalize_safe(pole, model_fwd);
+
+                        const f32 cos_a = std::clamp((l1 * l1 + d * d - l2 * l2) / (2.0f * l1 * d), -1.0f, 1.0f);
+                        const f32 sin_a = std::sqrt(std::max(0.0f, 1.0f - cos_a * cos_a));
+                        const math::Vec3 new_knee = hip_p + dir_ht * (l1 * cos_a) + pole * (l1 * sin_a);
+
+                        const math::Quat q_thigh = shortest_arc_quat(knee_p - hip_p, new_knee - hip_p);
+                        apply_subtree_rotation_at(anim, thigh_j, q_thigh);
+
+                        const math::Vec3 updated_knee = anim.global_bone_poses[shin_j].cols[3].xyz();
+                        const math::Vec3 updated_ankle = anim.global_bone_poses[foot_j].cols[3].xyz();
+                        const math::Quat q_shin = shortest_arc_quat(updated_ankle - updated_knee, target_ankle - updated_knee);
+                        apply_subtree_rotation_at(anim, shin_j, q_shin);
+                    }
+                }
+                if (hit && math::length_sq(hit_normal_w) > 1e-4f) {
+                    const math::Vec3 local_n = math::normalize_safe(world_inv.transform_vector(hit_normal_w), up);
+                    const f32 cos_n = std::clamp(math::dot(up, local_n), -1.0f, 1.0f);
+                    const f32 ang = std::min(std::acos(cos_n), math::to_radians(25.0f)) * w;
+                    if (ang > 1e-3f) {
+                        const math::Vec3 axis = math::normalize_safe(math::cross(up, local_n), leg_right);
+                        apply_subtree_rotation_at(anim, foot_j, math::Quat::from_axis_angle(axis, ang));
+                    }
+                }
+            };
+
+            solve_two_bone_leg(rig.map[kSlotLeftUpperLeg], rig.map[kSlotLeftLowerLeg], rig.map[kSlotLeftFoot],
+                               fik.smoothed_left_offset, n_l, fik.left_grounded);
+            solve_two_bone_leg(rig.map[kSlotRightUpperLeg], rig.map[kSlotRightLowerLeg], rig.map[kSlotRightFoot],
+                               fik.smoothed_right_offset, n_r, fik.right_grounded);
+        }
+    }
+
+    // 2. 头部 / 颈部 / 眼球注视 IK（Look-At IK）
+    if (do_look && rig.has(kSlotHead)) {
+        auto& lik = anim.look_at_ik;
+        const math::Vec3 raw_target_local = world_inv.transform_point(lik.target_world);
+        if (!lik.has_smoothed) {
+            lik.smoothed_target_local = raw_target_local;
+            lik.has_smoothed = true;
+        } else {
+            lik.smoothed_target_local = math::lerp(lik.smoothed_target_local, raw_target_local, look_alpha);
+        }
+
+        const usize head_j = rig.map[kSlotHead];
+        const math::Vec3 head_pos = anim.global_bone_poses[head_j].cols[3].xyz();
+        const math::Vec3 to_tgt = math::normalize_safe(lik.smoothed_target_local - head_pos, model_fwd);
+
+        const f32 fwd_c = math::dot(to_tgt, model_fwd);
+        const f32 right_c = math::dot(to_tgt, leg_right);
+        const f32 up_c = math::dot(to_tgt, up);
+        const f32 raw_yaw = std::atan2(right_c, fwd_c);
+        const f32 raw_pitch = std::asin(std::clamp(up_c, -1.0f, 1.0f));
+
+        f32 eff_w = math::saturate(lik.weight);
+        const f32 abs_yaw_deg = math::to_degrees(std::abs(raw_yaw));
+        if (abs_yaw_deg > 110.0f) {
+            const f32 fade = math::saturate(1.0f - (abs_yaw_deg - 110.0f) / 35.0f);
+            eff_w *= fade;
+        }
+        if (eff_w > 1e-4f) {
+            const f32 max_yaw = math::to_radians(std::clamp(lik.max_yaw_deg, 5.0f, 85.0f));
+            const f32 max_pitch = math::to_radians(std::clamp(lik.max_pitch_deg, 5.0f, 65.0f));
+            const f32 cyaw = std::clamp(raw_yaw, -max_yaw, max_yaw);
+            const f32 cpitch = std::clamp(raw_pitch, -max_pitch, max_pitch);
+            const f32 cp = std::cos(cpitch);
+            const math::Vec3 clamped_dir = math::normalize_safe(
+                model_fwd * (std::cos(cyaw) * cp) + leg_right * (std::sin(cyaw) * cp) + up * std::sin(cpitch),
+                model_fwd);
+            const math::Quat q_total = shortest_arc_quat(model_fwd, clamped_dir);
+
+            if (rig.has(kSlotNeck) && lik.neck_weight > 1e-4f) {
+                const math::Quat q_neck = math::slerp(
+                    math::Quat::identity(), q_total, math::saturate(eff_w * lik.neck_weight));
+                apply_subtree_rotation_at(anim, rig.map[kSlotNeck], q_neck);
+            }
+            if (lik.head_weight > 1e-4f) {
+                const math::Quat q_head = math::slerp(
+                    math::Quat::identity(), q_total, math::saturate(eff_w * lik.head_weight));
+                apply_subtree_rotation_at(anim, head_j, q_head);
+            }
+            if (lik.eye_weight > 1e-4f) {
+                const f32 eye_max = math::to_radians(std::clamp(lik.eye_max_angle_deg, 2.0f, 35.0f));
+                for (usize eye_j : {rig.left_eye, rig.right_eye}) {
+                    if (eye_j >= rig.count) continue;
+                    const math::Vec3 eye_pos = anim.global_bone_poses[eye_j].cols[3].xyz();
+                    const math::Vec3 eye_to = math::normalize_safe(lik.smoothed_target_local - eye_pos, model_fwd);
+                    const f32 eyaw = std::clamp(std::atan2(math::dot(eye_to, leg_right), math::dot(eye_to, model_fwd)), -eye_max, eye_max);
+                    const f32 epitch = std::clamp(std::asin(std::clamp(math::dot(eye_to, up), -1.0f, 1.0f)), -eye_max, eye_max);
+                    const f32 ecp = std::cos(epitch);
+                    const math::Vec3 eye_dir = math::normalize_safe(
+                        model_fwd * (std::cos(eyaw) * ecp) + leg_right * (std::sin(eyaw) * ecp) + up * std::sin(epitch),
+                        model_fwd);
+                    const math::Quat q_eye = math::slerp(
+                        math::Quat::identity(),
+                        shortest_arc_quat(model_fwd, eye_dir),
+                        math::saturate(eff_w * lik.eye_weight));
+                    apply_subtree_rotation_at(anim, eye_j, q_eye);
+                }
+            }
+        }
+    }
 }
 
 SkeletonAsset make_demo_combat_humanoid(math::Color armor_color) {

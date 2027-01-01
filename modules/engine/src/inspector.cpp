@@ -773,6 +773,40 @@ void draw_animator_panel(ui::UiContext& ui, AnimatorComponent& anim) {
     } else {
         ui.label("最近事件: (无)", {0.56f, 0.64f, 0.74f, 1.0f});
     }
+
+    if (anim.asset && !anim.asset->morph_targets.empty()) {
+        if (ui.collapsing_header(std::format("面部表情与自动眨眼 ({} 通道)", anim.asset->morph_targets.size()), false)) {
+            bool changed = false;
+            ui.checkbox("自动眨眼", anim.facial.auto_blink);
+            ui.same_line();
+            ui.label(std::format("眨眼权重: {:.2f}", anim.facial.current_blink_weight), {0.62f, 0.82f, 0.92f, 1.0f});
+            changed |= ui.slider_float("微笑 (Smile)", anim.facial.smile, 0.0f, 1.0f);
+            changed |= ui.slider_float("张嘴 (JawOpen)", anim.facial.jaw_open, 0.0f, 1.0f);
+            changed |= ui.slider_float("抬眉 (BrowUp)", anim.facial.brow_up, 0.0f, 1.0f);
+            changed |= ui.slider_float("皱眉 (BrowDown)", anim.facial.brow_down, 0.0f, 1.0f);
+            changed |= ui.slider_float("眯眼 (Squint)", anim.facial.squint, 0.0f, 1.0f);
+            if (changed) {
+                update_facial_morphs(anim, 0.0f);
+            }
+        }
+    }
+    if (ui.collapsing_header("注视 IK (Look-At)", false)) {
+        ui.checkbox("启用注视 IK", anim.look_at_ik.enabled);
+        ui.slider_float("注视权重", anim.look_at_ik.weight, 0.0f, 1.0f);
+        ui.drag_float3("注视目标", anim.look_at_ik.target_world, 0.05f);
+        ui.slider_float("最大偏航角 (度)", anim.look_at_ik.max_yaw_deg, 10.0f, 80.0f);
+        ui.slider_float("最大俯仰角 (度)", anim.look_at_ik.max_pitch_deg, 10.0f, 60.0f);
+    }
+    if (ui.collapsing_header("足部贴地 IK (Foot IK)", false)) {
+        ui.checkbox("启用足部 IK", anim.foot_ik.enabled);
+        ui.slider_float("贴地权重", anim.foot_ik.weight, 0.0f, 1.0f);
+        ui.slider_float("最大骨盆下沉 (m)", anim.foot_ik.max_pelvis_drop, 0.05f, 0.60f);
+        ui.label(std::format("左脚着地: {} | 右脚着地: {} | 骨盆偏移: {:.3f}m",
+                             anim.foot_ik.left_grounded ? "是" : "否",
+                             anim.foot_ik.right_grounded ? "是" : "否",
+                             anim.foot_ik.smoothed_pelvis_offset),
+                 {0.62f, 0.84f, 0.76f, 1.0f});
+    }
 }
 
 void draw_bone_socket_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selected_entity) {

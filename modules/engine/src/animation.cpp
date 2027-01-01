@@ -322,6 +322,167 @@ void evaluate_blended_animation(
     finalize_palette(skeleton, blended, out_palette, out_global_poses);
 }
 
+void update_facial_morphs(AnimatorComponent& anim, f32 dt) {
+    if (!anim.asset || anim.asset->morph_targets.empty()) {
+        return;
+    }
+    const auto& targets = anim.asset->morph_targets;
+    const usize tcount = targets.size();
+    auto& facial = anim.facial;
+
+    // 1. 驱动自动眨眼状态机（快速闭合 + 柔和睁开）
+    if (anim.playing && facial.auto_blink && dt > 0.0f) {
+        const f32 dur = std::max(0.08f, facial.blink_duration);
+        if (facial.blink_phase < 0.0f) {
+            facial.blink_timer -= dt;
+            if (facial.blink_timer <= 0.0f) {
+                facial.blink_phase = 0.0f;
+                const f32 seed_val = std::abs(std::sin(
+                    (anim.time_sec + 1.37f) * 12.9898f +
+                    static_cast<f32>(anim.event_count) * 78.233f) * 43758.5453f);
+                const f32 frac = seed_val - std::floor(seed_val);
+                const f32 lo = std::max(0.5f, std::min(facial.blink_interval_min, facial.blink_interval_max));
+                const f32 hi = std::max(lo, facial.blink_interval_max);
+                facial.blink_timer = lo + (hi - lo) * frac;
+            }
+            facial.current_blink_weight = 0.0f;
+        } else {
+            facial.blink_phase += dt;
+            if (facial.blink_phase >= dur) {
+                facial.blink_phase = -1.0f;
+                facial.current_blink_weight = 0.0f;
+            } else {
+                const f32 u = facial.blink_phase / dur;
+                constexpr f32 kCloseFrac = 0.42f;
+                if (u <= kCloseFrac) {
+                    const f32 s = u / kCloseFrac;
+                    facial.current_blink_weight = s * s * (3.0f - 2.0f * s);
+                } else {
+                    const f32 s = 1.0f - (u - kCloseFrac) / (1.0f - kCloseFrac);
+                    facial.current_blink_weight = s * s * (3.0f - 2.0f * s);
+                }
+            }
+        }
+    } else if (!facial.auto_blink) {
+        facial.blink_phase = -1.0f;
+        facial.current_blink_weight = 0.0f;
+    }
+
+    // 2. 首次初始化时以各通道默认权重作为基线（与顶点缓冲初始静态烘焙状态对齐）
+    if (facial.applied_weights.size() != tcount) {
+        facial.applied_weights.resize(tcount);
+        for (usize i = 0; i < tcount; ++i) {
+            facial.applied_weights[i] = targets[i].default_weight;
+        }
+        facial.morphed_vertices.clear();
+        facial.dirty_vertex_begin = 0;
+        facial.dirty_vertex_end = 0;
+        facial.gpu_dirty = false;
+    }
+
+    auto to_lower = [](std::string_view sv) {
+        std::string out;
+        out.reserve(sv.size());
+        for (char c : sv) {
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+        return out;
+    };
+
+    // 3. 计算各通道目标权重并与已应用权重求差
+    bool any_changed = false;
+    std::vector<f32> diffs(tcount, 0.0f);
+    std::vector<f32> desired(tcount, 0.0f);
+    for (usize i = 0; i < tcount; ++i) {
+        const auto& ch = targets[i];
+        f32 w = ch.default_weight;
+        if (auto it = facial.custom_weights.find(ch.name); it != facial.custom_weights.end()) {
+            w = it->second;
+        } else {
+            const std::string low = to_lower(ch.name);
+            const bool is_combo = (low.find("cbs_") != std::string::npos);
+            if (!is_combo) {
+                if (low.find("blink") != std::string::npos ||
+                    low.find("eyelidcloseupper") != std::string::npos) {
+                    w += facial.current_blink_weight;
+                }
+                if (low.find("mouthsmile") != std::string::npos ||
+                    low.find("smile") != std::string::npos) {
+                    w += facial.smile;
+                }
+                if (low.find("jawopen") != std::string::npos &&
+                    low.find("jawopenwide") == std::string::npos) {
+                    w += facial.jaw_open;
+                }
+                if (low.find("browinnerup") != std::string::npos ||
+                    low.find("browouterup") != std::string::npos ||
+                    low.find("browup") != std::string::npos) {
+                    w += facial.brow_up;
+                }
+                if (low.find("browdown") != std::string::npos) {
+                    w += facial.brow_down;
+                }
+                if (low.find("eyesquint") != std::string::npos ||
+                    low.find("cheeksquint") != std::string::npos ||
+                    low.find("squint") != std::string::npos) {
+                    w += facial.squint;
+                }
+            }
+        }
+        w = std::clamp(w, 0.0f, 1.0f);
+        desired[i] = w;
+        const f32 d = w - facial.applied_weights[i];
+        if (std::abs(d) >= 1e-4f) {
+            diffs[i] = d;
+            any_changed = true;
+        }
+    }
+    if (!any_changed) {
+        return;
+    }
+
+    // 4. 延迟克隆顶点缓冲并增量累加受影响顶点与法线，记录最小脏区间
+    const usize vcount = anim.asset->vertices.size();
+    if (facial.morphed_vertices.size() != vcount) {
+        facial.morphed_vertices = anim.asset->vertices;
+    }
+    u32 min_vi = static_cast<u32>(vcount);
+    u32 max_vi = 0;
+    std::vector<u32> touched_verts;
+    for (usize i = 0; i < tcount; ++i) {
+        const f32 d = diffs[i];
+        if (d == 0.0f) continue;
+        for (const auto& md : targets[i].deltas) {
+            if (md.vertex_index >= vcount) continue;
+            auto& v = facial.morphed_vertices[md.vertex_index];
+            v.position += md.position_delta * d;
+            if (math::length_sq(md.normal_delta) > 1e-12f) {
+                v.normal += md.normal_delta * d;
+                touched_verts.push_back(md.vertex_index);
+            }
+            min_vi = std::min(min_vi, md.vertex_index);
+            max_vi = std::max(max_vi, md.vertex_index);
+        }
+        facial.applied_weights[i] = desired[i];
+    }
+    for (const u32 vi : touched_verts) {
+        auto& v = facial.morphed_vertices[vi];
+        v.normal = math::normalize_safe(v.normal, anim.asset->vertices[vi].normal);
+    }
+    if (min_vi <= max_vi && min_vi < vcount) {
+        const u32 new_begin = min_vi;
+        const u32 new_end = std::min<u32>(max_vi + 1u, static_cast<u32>(vcount));
+        if (facial.gpu_dirty && facial.dirty_vertex_begin < facial.dirty_vertex_end) {
+            facial.dirty_vertex_begin = std::min(facial.dirty_vertex_begin, new_begin);
+            facial.dirty_vertex_end = std::max(facial.dirty_vertex_end, new_end);
+        } else {
+            facial.dirty_vertex_begin = new_begin;
+            facial.dirty_vertex_end = new_end;
+        }
+        facial.gpu_dirty = true;
+    }
+}
+
 void advance_animator(AnimatorComponent& anim, f32 dt) {
     anim.fired_events.clear();
     if (!anim.asset || anim.asset->clips.empty()) return;
@@ -951,6 +1112,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
     }
 
     if (anim.springs.empty()) {
+        update_facial_morphs(anim, dt);
         return;
     }
 
@@ -1160,6 +1322,9 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         anim.global_bone_poses[i] = new_pose;
         anim.bone_palette[i] = new_pose * joints[i].inverse_bind_matrix;
     }
+
+    // 3. 推进动态面部 Morph Targets 与自动眨眼
+    update_facial_morphs(anim, dt);
 }
 
 Result<GpuSkinnedMesh> create_gpu_skinned_mesh(
@@ -1900,6 +2065,86 @@ bool sk_is_layered_image(const ImageData& image) noexcept {
     }
     const usize minimum = std::max<usize>(1, image.rgba8.size() / 400);
     return solid >= minimum && clear >= minimum;
+}
+
+bool sk_should_keep_dynamic_morph(std::string_view name, f32 default_weight, usize total_target_count) {
+    std::string low;
+    low.reserve(name.size());
+    for (char c : name) {
+        low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (total_target_count <= 16u) {
+        if (default_weight >= 0.99f &&
+            (low == "key 1" || low.find("breasts") != std::string::npos ||
+             low.find("belly") != std::string::npos || low.find("clavicle") != std::string::npos)) {
+            return false;
+        }
+        return true;
+    }
+    if (low.find("cbs_") != std::string::npos) {
+        return false;
+    }
+    for (std::string_view kw : {
+             "blink", "eyelidclose", "mouthsmile", "jawopen",
+             "browinnerup", "browouterup", "browdown",
+             "eyesquint", "cheeksquint", "eyelook"}) {
+        if (low.find(kw) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 高效提取单个形态键 accessor 的稀疏或稠密 Vec3 非零增量（键为 primitive 局部顶点索引）
+void sk_extract_morph_vec3(
+    const std::vector<SkRawAccessor>& accessors,
+    const std::vector<SkRawBufferView>& views,
+    const std::vector<std::vector<byte>>& buffers,
+    usize acc_idx,
+    std::vector<std::pair<u32, math::Vec3>>& out_entries) {
+    out_entries.clear();
+    if (acc_idx >= accessors.size()) return;
+    const auto& acc = accessors[acc_idx];
+    if (acc.component_type != 5126 || acc.component_count != 3) return;
+    if (acc.sparse && acc.buffer_view < 0) {
+        const byte* ip = nullptr;
+        const byte* vp = nullptr;
+        usize is = 0;
+        usize vs = 0;
+        if (!sk_resolve_sparse(*acc.sparse, views, buffers, ip, is, vp, vs)) {
+            return;
+        }
+        out_entries.reserve(acc.sparse->count);
+        for (usize i = 0; i < acc.sparse->count; ++i) {
+            const u32 vi = sk_read_sparse_idx(ip + i * is, acc.sparse->indices_component_type);
+            if (vi >= acc.count) continue;
+            const byte* p = vp + i * vs;
+            const math::Vec3 d{sk_read_f32(p), sk_read_f32(p + 4), sk_read_f32(p + 8)};
+            if (math::length_sq(d) > 1e-10f) {
+                out_entries.emplace_back(vi, d);
+            }
+        }
+        return;
+    }
+    if (acc.sparse) {
+        std::vector<math::Vec3> tmp;
+        if (!sk_materialize_vec3(accessors, views, buffers, acc_idx, tmp)) return;
+        for (usize i = 0; i < tmp.size(); ++i) {
+            if (math::length_sq(tmp[i]) > 1e-10f) {
+                out_entries.emplace_back(static_cast<u32>(i), tmp[i]);
+            }
+        }
+        return;
+    }
+    if (auto v = sk_resolve_accessor(accessors, views, buffers, acc_idx)) {
+        for (usize i = 0; i < v->count; ++i) {
+            const byte* p = v->base_ptr + i * v->stride;
+            const math::Vec3 d{sk_read_f32(p), sk_read_f32(p + 4), sk_read_f32(p + 8)};
+            if (math::length_sq(d) > 1e-10f) {
+                out_entries.emplace_back(static_cast<u32>(i), d);
+            }
+        }
+    }
 }
 
 f32 sk_read_scalar(const byte* p, i32 ct, bool norm) noexcept {
@@ -2757,6 +3002,9 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
     std::vector<i32> mat_order;
     std::unordered_map<i32, std::vector<u32>> indices_by_mat;
     std::unordered_set<i32> used_images;
+    std::unordered_map<std::string, usize> morph_channel_map;
+    std::vector<std::pair<u32, math::Vec3>> tmp_pos_deltas;
+    std::vector<std::pair<u32, math::Vec3>> tmp_nrm_deltas;
     asset.bounds = math::Aabb::empty();
 
     for (const auto& ref : draw_refs) {
@@ -2807,6 +3055,16 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                 mesh_weights.push_back(static_cast<f32>(item.as_f64().value_or(0.0)));
             }
             weights_ptr = &mesh_weights;
+        }
+
+        std::vector<std::string> mesh_target_names;
+        if (const auto* extras = mesh_obj.find("extras"); extras && extras->is_object()) {
+            if (const auto* tnames = extras->find("targetNames"); tnames && tnames->is_array()) {
+                mesh_target_names.reserve(tnames->as_array()->size());
+                for (const auto& tn : *tnames->as_array()) {
+                    mesh_target_names.push_back(std::string{tn.as_string().value_or("")});
+                }
+            }
         }
 
         const u32 joint_offset = ref.skin_index >= 0 ? skin_joint_offsets[static_cast<usize>(ref.skin_index)] : 0u;
@@ -3091,13 +3349,14 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
 
             const usize prim_vert_begin = asset.vertices.size();
             const usize prim_idx_begin = mat_indices.size();
+            constexpr u32 kUnmapped = std::numeric_limits<u32>::max();
+            std::vector<u32> local_to_global;
             if (const auto* idx_val = prim.find("indices")) {
                 auto iidx = idx_val->as_i64();
                 if (!iidx || *iidx < 0) continue;
                 auto iv = sk_resolve_accessor(accessors, views, buffers, static_cast<usize>(*iidx));
                 if (!iv) continue;
-                constexpr u32 kUnmapped = std::numeric_limits<u32>::max();
-                std::vector<u32> remap(vertex_count, kUnmapped);
+                local_to_global.assign(vertex_count, kUnmapped);
                 mat_indices.reserve(mat_indices.size() + iv->count);
                 for (usize i = 0; i < iv->count; ++i) {
                     const byte* ip = iv->base_ptr + i * iv->stride;
@@ -3107,19 +3366,87 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                     else if (iv->component_type == 5125) src_vi = sk_read_u32(ip);
                     else continue;
                     if (src_vi >= vertex_count) continue;
-                    if (remap[src_vi] == kUnmapped) {
-                        remap[src_vi] = static_cast<u32>(asset.vertices.size());
+                    if (local_to_global[src_vi] == kUnmapped) {
+                        local_to_global[src_vi] = static_cast<u32>(asset.vertices.size());
                         asset.vertices.push_back(read_sk_vert(src_vi));
                     }
-                    mat_indices.push_back(remap[src_vi]);
+                    mat_indices.push_back(local_to_global[src_vi]);
                 }
             } else {
                 const auto base_v = static_cast<u32>(asset.vertices.size());
+                local_to_global.resize(vertex_count);
                 asset.vertices.reserve(asset.vertices.size() + vertex_count);
                 mat_indices.reserve(mat_indices.size() + vertex_count);
                 for (usize i = 0; i < vertex_count; ++i) {
+                    local_to_global[i] = base_v + static_cast<u32>(i);
                     asset.vertices.push_back(read_sk_vert(i));
                     mat_indices.push_back(base_v + static_cast<u32>(i));
+                }
+            }
+
+            // 提取运行时动态面部 Morph Targets（稀疏存储并跨 Mesh 同名合并）
+            if (const auto* targets_val = prim.find("targets"); targets_val && targets_val->is_array()) {
+                const auto& targets_arr = *targets_val->as_array();
+                const usize tcount = targets_arr.size();
+                for (usize ti = 0; ti < tcount; ++ti) {
+                    if (!targets_arr[ti].is_object()) continue;
+                    const std::string tname =
+                        (ti < mesh_target_names.size() && !mesh_target_names[ti].empty())
+                            ? mesh_target_names[ti]
+                            : std::format("target_{}", ti);
+                    const f32 def_w = (weights_ptr && ti < weights_ptr->size()) ? (*weights_ptr)[ti] : 0.0f;
+                    if (!sk_should_keep_dynamic_morph(tname, def_w, tcount)) continue;
+
+                    tmp_pos_deltas.clear();
+                    tmp_nrm_deltas.clear();
+                    if (const auto* tp = targets_arr[ti].find("POSITION")) {
+                        if (auto ai = tp->as_i64(); ai && *ai >= 0) {
+                            sk_extract_morph_vec3(accessors, views, buffers, static_cast<usize>(*ai), tmp_pos_deltas);
+                        }
+                    }
+                    if (tmp_pos_deltas.empty()) continue;
+                    if (has_norm) {
+                        if (const auto* tn = targets_arr[ti].find("NORMAL")) {
+                            if (auto ai = tn->as_i64(); ai && *ai >= 0) {
+                                sk_extract_morph_vec3(accessors, views, buffers, static_cast<usize>(*ai), tmp_nrm_deltas);
+                            }
+                        }
+                    }
+                    std::unordered_map<u32, math::Vec3> nrm_lookup;
+                    if (!tmp_nrm_deltas.empty()) {
+                        nrm_lookup.reserve(tmp_nrm_deltas.size());
+                        for (const auto& [lvi, nd] : tmp_nrm_deltas) {
+                            nrm_lookup.emplace(lvi, nd);
+                        }
+                    }
+
+                    usize ch_idx = 0;
+                    if (auto it = morph_channel_map.find(tname); it != morph_channel_map.end()) {
+                        ch_idx = it->second;
+                    } else {
+                        ch_idx = asset.morph_targets.size();
+                        morph_channel_map.emplace(tname, ch_idx);
+                        asset.morph_targets.push_back(MorphTargetChannel{
+                            .name = tname,
+                            .default_weight = std::clamp(def_w, 0.0f, 1.0f),
+                            .deltas = {},
+                        });
+                    }
+                    auto& ch = asset.morph_targets[ch_idx];
+                    ch.deltas.reserve(ch.deltas.size() + tmp_pos_deltas.size());
+                    for (const auto& [lvi, pd] : tmp_pos_deltas) {
+                        if (lvi >= local_to_global.size() || local_to_global[lvi] == kUnmapped) continue;
+                        const math::Vec3 world_pd = (ref.skin_index >= 0) ? pd : rigid_pos_mat.transform_vector(pd);
+                        math::Vec3 world_nd = math::Vec3::zero();
+                        if (auto nit = nrm_lookup.find(lvi); nit != nrm_lookup.end()) {
+                            world_nd = (ref.skin_index >= 0) ? nit->second : rigid_nrm_mat.transform_vector(nit->second);
+                        }
+                        ch.deltas.push_back(MorphDelta{
+                            .vertex_index = local_to_global[lvi],
+                            .position_delta = world_pd,
+                            .normal_delta = world_nd,
+                        });
+                    }
                 }
             }
 
@@ -3277,6 +3604,7 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
     // 6. 拼接材质分组索引缓冲区并生成 SkinnedSubMesh（超 256 骨骼时按三角形自动拆分）
     const usize final_joint_count = asset.skeleton.joints.size();
     std::vector<bool> mapped(asset.vertices.size());
+    std::unordered_map<u32, std::vector<u32>> duplicated_verts;
     for (i32 mat_idx : mat_order) {
         const auto& grp = indices_by_mat[mat_idx];
         if (grp.empty()) continue;
@@ -3402,6 +3730,8 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                 const u32 src_vi = grp[t + c];
                 auto [vit, inserted] = chunk_vmap.emplace(src_vi, static_cast<u32>(asset.vertices.size()));
                 if (inserted) {
+                    const u32 dst_vi = vit->second;
+                    duplicated_verts[src_vi].push_back(dst_vi);
                     SkinnedVertex3D nv = asset.vertices[src_vi];
                     for (usize k = 0; k < 8; ++k) {
                         auto& j = k < 4 ? nv.joint_indices[k] : nv.extra_indices[k - 4];
@@ -3418,6 +3748,25 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
             }
         }
         flush_chunk();
+    }
+
+    // 超 256 骨骼分块产生复制顶点时，同步将对应 MorphDelta 复制到新顶点索引
+    if (!duplicated_verts.empty() && !asset.morph_targets.empty()) {
+        for (auto& ch : asset.morph_targets) {
+            const usize orig_count = ch.deltas.size();
+            for (usize di = 0; di < orig_count; ++di) {
+                const MorphDelta md = ch.deltas[di];
+                if (auto it = duplicated_verts.find(md.vertex_index); it != duplicated_verts.end()) {
+                    for (const u32 dst_vi : it->second) {
+                        ch.deltas.push_back(MorphDelta{
+                            .vertex_index = dst_vi,
+                            .position_delta = md.position_delta,
+                            .normal_delta = md.normal_delta,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     // 7. 高速扁平解析全部动画片段
@@ -3574,6 +3923,184 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
         }
     }
 
+    return asset;
+}
+
+Result<SkeletonAsset> load_gltf_animation_library(
+    const io::VirtualFileSystem& vfs,
+    std::string_view virtual_path) {
+    auto file_bytes_res = vfs.read_bytes(virtual_path);
+    if (!file_bytes_res) {
+        return std::unexpected(file_bytes_res.error());
+    }
+    auto jb_res = sk_extract_gltf_json_and_bin(*file_bytes_res);
+    if (!jb_res) {
+        return std::unexpected(jb_res.error());
+    }
+    auto slices_res = sk_extract_top_slices(jb_res->first);
+    if (!slices_res) {
+        return std::unexpected(slices_res.error());
+    }
+    const auto& slices = *slices_res;
+    if (!slices.contains("animations")) {
+        return err(ErrorCode::InvalidArgument, "glTF 动画库不包含 animations 数据");
+    }
+
+    auto parse_slice = [&](std::string_view key) -> std::optional<io::JsonValue> {
+        const auto it = slices.find(std::string{key});
+        if (it == slices.end()) return std::nullopt;
+        auto doc = io::parse_json(it->second);
+        return doc ? std::optional<io::JsonValue>{std::move(*doc)} : std::nullopt;
+    };
+
+    const auto views = slices.contains("bufferViews")
+                           ? sk_parse_buffer_views(slices.at("bufferViews"))
+                           : std::vector<SkRawBufferView>{};
+    const auto accessors = slices.contains("accessors")
+                               ? sk_parse_accessors(slices.at("accessors"))
+                               : std::vector<SkRawAccessor>{};
+
+    const auto buffers_opt = parse_slice("buffers");
+    const auto nodes_opt = parse_slice("nodes");
+    const auto skins_opt = parse_slice("skins");
+    if (!nodes_opt || !nodes_opt->is_array() || nodes_opt->as_array()->empty()) {
+        return err(ErrorCode::InvalidArgument, "glTF 动画库缺少有效 nodes");
+    }
+
+    std::vector<std::vector<byte>> buffers;
+    const std::string base_dir = sk_parent_dir(virtual_path);
+    if (buffers_opt && buffers_opt->is_array()) {
+        const auto& ba = *buffers_opt->as_array();
+        buffers.reserve(ba.size());
+        for (usize i = 0; i < ba.size(); ++i) {
+            const auto* uv = ba[i].find("uri");
+            if (!uv) {
+                if (i == 0 && !jb_res->second.empty()) {
+                    buffers.push_back(std::move(jb_res->second));
+                } else {
+                    return err(ErrorCode::InvalidArgument, "glTF 动画库 buffer 缺少 uri 且无内嵌 BIN 块");
+                }
+            } else if (auto us = uv->as_string()) {
+                if (us->starts_with("data:")) {
+                    const usize comma = us->find(',');
+                    if (comma == std::string_view::npos) return err(ErrorCode::InvalidArgument, "非法 data URI");
+                    auto dec = sk_decode_base64(us->substr(comma + 1));
+                    if (!dec) return std::unexpected(dec.error());
+                    buffers.push_back(std::move(*dec));
+                } else {
+                    auto br = vfs.read_bytes(sk_join_path(base_dir, *us));
+                    if (!br) return std::unexpected(br.error());
+                    buffers.push_back(std::move(*br));
+                }
+            }
+        }
+    }
+
+    const auto& nodes_arr = *nodes_opt->as_array();
+    std::vector<i32> parent_of(nodes_arr.size(), -1);
+    for (usize ni = 0; ni < nodes_arr.size(); ++ni) {
+        if (const auto* ch = nodes_arr[ni].find("children"); ch && ch->is_array()) {
+            for (const auto& c : *ch->as_array()) {
+                if (auto ci = c.as_i64(); ci && *ci >= 0 && static_cast<usize>(*ci) < nodes_arr.size()) {
+                    parent_of[static_cast<usize>(*ci)] = static_cast<i32>(ni);
+                }
+            }
+        }
+    }
+
+    SkeletonAsset asset{};
+    std::unordered_map<i32, std::vector<u32>> node_to_joints;
+    if (skins_opt && skins_opt->is_array() && !skins_opt->as_array()->empty()) {
+        const auto& skins_arr = *skins_opt->as_array();
+        std::vector<i32> joint_nodes;
+        std::vector<i32> joint_skin_owner;
+        std::vector<std::unordered_map<i32, u32>> skin_node_to_joint(skins_arr.size());
+        usize total_joints = 0;
+        for (usize si = 0; si < skins_arr.size(); ++si) {
+            const auto* jv = skins_arr[si].find("joints");
+            if (!jv || !jv->is_array()) continue;
+            for (const auto& jitem : *jv->as_array()) {
+                if (total_joints >= kMaxSkinJoints) break;
+                const i32 ni = static_cast<i32>(jitem.as_i64().value_or(-1));
+                const u32 gj = static_cast<u32>(total_joints++);
+                joint_nodes.push_back(ni);
+                joint_skin_owner.push_back(static_cast<i32>(si));
+                if (ni >= 0) {
+                    skin_node_to_joint[si].emplace(ni, gj);
+                    node_to_joints[ni].push_back(gj);
+                }
+            }
+        }
+        asset.skeleton.joints.resize(total_joints);
+        for (usize gi = 0; gi < total_joints; ++gi) {
+            const i32 ni = joint_nodes[gi];
+            const usize si = static_cast<usize>(joint_skin_owner[gi]);
+            Joint j{};
+            if (ni >= 0 && static_cast<usize>(ni) < nodes_arr.size()) {
+                const auto& jnode = nodes_arr[static_cast<usize>(ni)];
+                if (const auto* nv = jnode.find("name")) {
+                    if (auto s = nv->as_string()) j.name = std::string{*s};
+                }
+                math::Mat4 node_pre = math::Mat4::identity();
+                if (jnode.find("matrix") != nullptr) {
+                    node_pre = sk_read_node_local_matrix(jnode);
+                    j.rest_local = math::Transform::identity();
+                } else {
+                    j.rest_local = sk_read_node_trs(jnode);
+                }
+                std::vector<i32> pivots;
+                i32 cur_p = parent_of[static_cast<usize>(ni)];
+                u32 guard = 0;
+                while (cur_p >= 0 && static_cast<usize>(cur_p) < nodes_arr.size() && guard++ < 256u) {
+                    if (const auto pit = skin_node_to_joint[si].find(cur_p); pit != skin_node_to_joint[si].end()) {
+                        j.parent_index = static_cast<i32>(pit->second);
+                        break;
+                    }
+                    if (const auto git = node_to_joints.find(cur_p); git != node_to_joints.end() && !git->second.empty()) {
+                        j.parent_index = static_cast<i32>(git->second.front());
+                        break;
+                    }
+                    pivots.push_back(cur_p);
+                    cur_p = parent_of[static_cast<usize>(cur_p)];
+                }
+                math::Mat4 pre = math::Mat4::identity();
+                for (auto it = pivots.rbegin(); it != pivots.rend(); ++it) {
+                    pre = pre * sk_read_node_local_matrix(nodes_arr[static_cast<usize>(*it)]);
+                }
+                j.pre_transform = pre * node_pre;
+            }
+            asset.skeleton.joints[gi] = std::move(j);
+        }
+    } else {
+        // 无 skins 的纯节点动画库：直接将全部节点构建为层级骨架
+        const usize ncount = std::min<usize>(nodes_arr.size(), kMaxSkinJoints);
+        asset.skeleton.joints.resize(ncount);
+        for (usize ni = 0; ni < ncount; ++ni) {
+            const auto& jnode = nodes_arr[ni];
+            Joint j{};
+            if (const auto* nv = jnode.find("name")) {
+                if (auto s = nv->as_string()) j.name = std::string{*s};
+            }
+            if (parent_of[ni] >= 0 && static_cast<usize>(parent_of[ni]) < ncount) {
+                j.parent_index = parent_of[ni];
+            }
+            if (jnode.find("matrix") != nullptr) {
+                j.pre_transform = sk_read_node_local_matrix(jnode);
+                j.rest_local = math::Transform::identity();
+            } else {
+                j.rest_local = sk_read_node_trs(jnode);
+            }
+            node_to_joints[static_cast<i32>(ni)].push_back(static_cast<u32>(ni));
+            asset.skeleton.joints[ni] = std::move(j);
+        }
+    }
+
+    if (const auto ait = slices.find("animations"); ait != slices.end()) {
+        sk_parse_animations(ait->second, node_to_joints, accessors, views, buffers, asset.clips);
+    }
+    if (asset.clips.empty()) {
+        return err(ErrorCode::InvalidArgument, "glTF 动画库未解析到任何有效动画片段");
+    }
     return asset;
 }
 
