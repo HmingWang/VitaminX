@@ -85,6 +85,19 @@ SurfaceShadingModel classify_character_shading_model(
         }
     }
 
+    // 4. 织物 / 丝绒 / 披风 / 长裙（低金属度且排除护甲/金属/皮革/鞋靴/发带/口腔等）
+    const bool excluded_non_cloth = has_any({
+        "metal", "armor", "iron", "steel", "gold", "leather", "boot", "shoe",
+        "nail", "teeth", "tooth", "mouth", "tongue", "hair", "eye", "ribbon",
+        "jewel", "weapon", "sword", "wood", "stone",
+    });
+    if (!excluded_non_cloth && metallic_factor < 0.35f &&
+        has_any({"cloth", "fabric", "velvet", "silk", "skirt", "dress", "cape",
+                 "coat", "robe", "tunic", "scarf", "shirt", "pants", "trouser",
+                 "stocking", "sweater", "jacket", "cloak"})) {
+        return SurfaceShadingModel::Cloth;
+    }
+
     return SurfaceShadingModel::Standard;
 }
 

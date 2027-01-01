@@ -389,6 +389,23 @@ void Application::register_builtin_systems() {
                                              add_spring_impulse(anim, tf.world_matrix, {0.0f, -cc->landing_impact * 6.0f, 0.0f});
                                          }
                                      }
+                                     if (const auto* combat = ctx.world.try_get<CombatantComponent>(e)) {
+                                         if (combat->action.flash > 0.01f) {
+                                             trigger_animator_hit_flash(
+                                                 anim,
+                                                 {1.0f, 0.36f, 0.28f, 1.0f},
+                                                 std::min(1.0f, combat->action.flash * 5.0f));
+                                             if (anim.facial.auto_combat_expression) {
+                                                 set_facial_preset(anim.facial, FacialPreset::Pain, 0.45f);
+                                             }
+                                         } else if (anim.facial.auto_combat_expression &&
+                                                    anim.facial.expression_hold_timer <= 0.0f &&
+                                                    (combat->is_casting ||
+                                                     combat->action.move == BattleMove::Light ||
+                                                     combat->action.move == BattleMove::Heavy)) {
+                                             set_facial_preset(anim.facial, FacialPreset::Focused, 0.30f);
+                                         }
+                                     }
                                      advance_animator(anim, dt);
                                      apply_character_ik(anim, tf, physics_.get(), dt, e, grounded, landing_drop);
                                      if (audio_ != nullptr && !anim.fired_events.empty()) {

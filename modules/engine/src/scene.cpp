@@ -599,6 +599,26 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             an_obj.set("metallic", static_cast<f64>(anim->metallic));
             an_obj.set("roughness", static_cast<f64>(anim->roughness));
             an_obj.set("emissive_strength", static_cast<f64>(anim->emissive_strength));
+            an_obj.set("rim_light_strength", static_cast<f64>(anim->rim_light_strength));
+            {
+                auto facial_preset_to_str = [](FacialPreset p) -> std::string_view {
+                    switch (p) {
+                    case FacialPreset::Happy: return "happy";
+                    case FacialPreset::Angry: return "angry";
+                    case FacialPreset::Surprised: return "surprised";
+                    case FacialPreset::Pain: return "pain";
+                    case FacialPreset::Focused: return "focused";
+                    case FacialPreset::Exhausted: return "exhausted";
+                    case FacialPreset::Neutral:
+                    default: return "neutral";
+                    }
+                };
+                auto fobj = io::JsonValue::object();
+                fobj.set("auto_blink", anim->facial.auto_blink);
+                fobj.set("auto_combat_expression", anim->facial.auto_combat_expression);
+                fobj.set("preset", facial_preset_to_str(anim->facial.active_preset));
+                an_obj.set("facial", std::move(fobj));
+            }
             {
                 const auto& sp = anim->spring_config;
                 auto sp_obj = io::JsonValue::object();
@@ -1523,6 +1543,26 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                         }
                     }
                     anim.layers.push_back(std::move(layer));
+                }
+            }
+            if (const auto* rl = an_val->find("rim_light_strength"); rl && rl->as_f64()) {
+                anim.rim_light_strength = static_cast<f32>(*rl->as_f64());
+            }
+            if (const auto* fv = an_val->find("facial"); fv && fv->is_object()) {
+                if (const auto* ab = fv->find("auto_blink"); ab && ab->as_bool()) anim.facial.auto_blink = *ab->as_bool();
+                if (const auto* ac = fv->find("auto_combat_expression"); ac && ac->as_bool()) {
+                    anim.facial.auto_combat_expression = *ac->as_bool();
+                }
+                if (const auto* ps = fv->find("preset"); ps && ps->as_string()) {
+                    const auto sv = *ps->as_string();
+                    FacialPreset p = FacialPreset::Neutral;
+                    if (sv == "happy") p = FacialPreset::Happy;
+                    else if (sv == "angry") p = FacialPreset::Angry;
+                    else if (sv == "surprised") p = FacialPreset::Surprised;
+                    else if (sv == "pain") p = FacialPreset::Pain;
+                    else if (sv == "focused") p = FacialPreset::Focused;
+                    else if (sv == "exhausted") p = FacialPreset::Exhausted;
+                    set_facial_preset(anim.facial, p, 0.0f);
                 }
             }
             if (const auto* sp_val = an_val->find("spring_physics"); sp_val && sp_val->is_object()) {

@@ -12,13 +12,14 @@
 //   BlendSpaceType, BlendSpaceSample, BlendSpaceWeight, BlendSpace
 //   TransitionCompare, TransitionCondition, AnimationState, AnimationTransition
 //   BoneMaskPreset, BoneMask, LayerBlendMode, AnimationLayer
-//   LookAtIkConfig, FootIkConfig, FacialExpressionState, SpringPhysicsConfig
+//   LookAtIkConfig, FootIkConfig, FacialPreset, FacialExpressionState, SpringPhysicsConfig
 //   SpringMaterialPreset, SpringCategory
 //   SkinnedLoadResult, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation()
 //   compute_blend_space_weights(), evaluate_multi_blended_animation(), evaluate_blend_space_step()
 //   find_root_motion_joint(), resolve_bone_mask_weights()
 //   apply_spring_material_preset(), inject_spring_motion_and_wind(), add_spring_impulse()
+//   set_facial_preset(), trigger_animator_hit_flash()
 //   clip_stable_id(), ensure_clip_ids(), clone_animation_asset()
 //   find_clip_by_id(), find_clip_by_display_name(), find_clip_index()
 //   apply_animator_clip_overrides(), rename_animator_clip(), delete_animator_clip()
@@ -406,7 +407,18 @@ struct FootIkConfig {
     const SkeletonAsset* cached_sole_source{nullptr};
 };
 
-// 动态面部表情与自动眨眼运行时状态（不进入场景序列化）
+// 面部表情预设枚举
+enum class FacialPreset : u8 {
+    Neutral = 0,
+    Happy = 1,
+    Angry = 2,
+    Surprised = 3,
+    Pain = 4,
+    Focused = 5,
+    Exhausted = 6,
+};
+
+// 动态面部表情与自动眨眼运行时状态
 struct FacialExpressionState {
     bool auto_blink{true};
     f32 blink_interval_min{2.6f};
@@ -428,6 +440,18 @@ struct FacialExpressionState {
     u32 dirty_vertex_begin{0};
     u32 dirty_vertex_end{0};
     bool gpu_dirty{false};
+
+    // 表情预设与平滑情绪过渡
+    FacialPreset active_preset{FacialPreset::Neutral};
+    bool auto_combat_expression{true};
+    bool use_preset_smoothing{false};
+    f32 preset_blend_speed{8.0f};
+    f32 expression_hold_timer{0.0f};
+    f32 target_smile{0.0f};
+    f32 target_jaw_open{0.0f};
+    f32 target_brow_up{0.0f};
+    f32 target_brow_down{0.0f};
+    f32 target_squint{0.0f};
 };
 
 // 头发 / 衣物弹簧物理材质预设
@@ -536,6 +560,9 @@ struct AnimatorComponent {
     f32 metallic{0.45f};
     f32 roughness{0.30f};
     f32 emissive_strength{0.35f};
+    f32 hit_flash_intensity{0.0f};
+    math::Color hit_flash_color{1.0f, 0.42f, 0.32f, 1.0f};
+    f32 rim_light_strength{0.35f};
     // 辅助骨骼阻尼弹簧与人体胶囊碰撞器只在运行时保存，不进入场景文件。
     struct SpringCollider {
         usize joint_a{0};
@@ -650,6 +677,19 @@ void evaluate_blend_space_step(
 
 // 推进单个 AnimatorComponent 的动态面部 Morph Targets 与自动眨眼
 void update_facial_morphs(AnimatorComponent& anim, f32 dt);
+
+// 切换面部表情预设并启用平滑过渡（hold_sec > 0 时计时结束后自动回归 Neutral）
+void set_facial_preset(
+    FacialExpressionState& facial,
+    FacialPreset preset,
+    f32 hold_sec = 0.0f,
+    f32 blend_speed = 8.0f) noexcept;
+
+// 触发角色受击/施法材质闪光反馈
+void trigger_animator_hit_flash(
+    AnimatorComponent& anim,
+    math::Color color = {1.0f, 0.42f, 0.32f, 1.0f},
+    f32 intensity = 1.0f) noexcept;
 
 // 返回剪辑的稳定标识（优先 source_id，空串回退 name）
 std::string_view clip_stable_id(const AnimationClip& clip) noexcept;

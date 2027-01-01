@@ -925,6 +925,63 @@ void evaluate_blend_space_step(
     finalize_palette(anim.asset->skeleton, bs_locals, anim.bone_palette, &anim.global_bone_poses);
 }
 
+void set_facial_preset(
+    FacialExpressionState& facial,
+    FacialPreset preset,
+    f32 hold_sec,
+    f32 blend_speed) noexcept {
+    facial.active_preset = preset;
+    facial.use_preset_smoothing = true;
+    facial.preset_blend_speed = std::max(0.5f, blend_speed);
+    facial.expression_hold_timer = std::max(0.0f, hold_sec);
+
+    facial.target_smile = 0.0f;
+    facial.target_jaw_open = 0.0f;
+    facial.target_brow_up = 0.0f;
+    facial.target_brow_down = 0.0f;
+    facial.target_squint = 0.0f;
+
+    switch (preset) {
+    case FacialPreset::Neutral:
+        break;
+    case FacialPreset::Happy:
+        facial.target_smile = 0.85f;
+        facial.target_squint = 0.30f;
+        break;
+    case FacialPreset::Angry:
+        facial.target_brow_down = 0.85f;
+        facial.target_squint = 0.35f;
+        facial.target_jaw_open = 0.15f;
+        break;
+    case FacialPreset::Surprised:
+        facial.target_brow_up = 0.90f;
+        facial.target_jaw_open = 0.65f;
+        break;
+    case FacialPreset::Pain:
+        facial.target_brow_down = 0.75f;
+        facial.target_squint = 0.85f;
+        facial.target_jaw_open = 0.45f;
+        break;
+    case FacialPreset::Focused:
+        facial.target_brow_down = 0.45f;
+        facial.target_squint = 0.25f;
+        break;
+    case FacialPreset::Exhausted:
+        facial.target_brow_up = 0.25f;
+        facial.target_jaw_open = 0.30f;
+        facial.target_squint = 0.40f;
+        break;
+    }
+}
+
+void trigger_animator_hit_flash(
+    AnimatorComponent& anim,
+    math::Color color,
+    f32 intensity) noexcept {
+    anim.hit_flash_color = color;
+    anim.hit_flash_intensity = std::max(anim.hit_flash_intensity, math::saturate(intensity));
+}
+
 void update_facial_morphs(AnimatorComponent& anim, f32 dt) {
     if (!anim.asset || anim.asset->geometry().morph_targets.empty()) {
         return;
@@ -932,6 +989,31 @@ void update_facial_morphs(AnimatorComponent& anim, f32 dt) {
     const auto& targets = anim.asset->geometry().morph_targets;
     const usize tcount = targets.size();
     auto& facial = anim.facial;
+
+    // 0. 驱动表情预设平滑融合与自动回归平静
+    if (facial.expression_hold_timer > 0.0f && dt > 0.0f) {
+        facial.expression_hold_timer -= dt;
+        if (facial.expression_hold_timer <= 0.0f) {
+            facial.expression_hold_timer = 0.0f;
+            set_facial_preset(facial, FacialPreset::Neutral, 0.0f, facial.preset_blend_speed);
+        }
+    }
+    if (facial.use_preset_smoothing && dt > 0.0f) {
+        const f32 alpha = 1.0f - std::exp(-std::max(0.5f, facial.preset_blend_speed) * dt);
+        facial.smile = math::lerp(facial.smile, facial.target_smile, alpha);
+        facial.jaw_open = math::lerp(facial.jaw_open, facial.target_jaw_open, alpha);
+        facial.brow_up = math::lerp(facial.brow_up, facial.target_brow_up, alpha);
+        facial.brow_down = math::lerp(facial.brow_down, facial.target_brow_down, alpha);
+        facial.squint = math::lerp(facial.squint, facial.target_squint, alpha);
+        auto snap = [](f32& v, f32 tgt) {
+            if (std::abs(v - tgt) < 1e-3f) v = tgt;
+        };
+        snap(facial.smile, facial.target_smile);
+        snap(facial.jaw_open, facial.target_jaw_open);
+        snap(facial.brow_up, facial.target_brow_up);
+        snap(facial.brow_down, facial.target_brow_down);
+        snap(facial.squint, facial.target_squint);
+    }
 
     // 1. 驱动自动眨眼状态机（快速闭合 + 柔和睁开）
     if (anim.playing && facial.auto_blink && dt > 0.0f) {
@@ -1343,6 +1425,10 @@ usize find_root_motion_joint(const Skeleton& skeleton) noexcept {
 void advance_animator(AnimatorComponent& anim, f32 dt) {
     anim.fired_events.clear();
     anim.root_motion_delta = math::Vec3::zero();
+    if (anim.hit_flash_intensity > 0.0f && dt > 0.0f) {
+        anim.hit_flash_intensity *= std::exp(-9.0f * dt);
+        if (anim.hit_flash_intensity < 1e-3f) anim.hit_flash_intensity = 0.0f;
+    }
     if (!anim.asset || anim.asset->clips.empty()) return;
 
     const auto& clips = anim.asset->clips;

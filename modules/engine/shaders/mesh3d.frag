@@ -255,6 +255,25 @@ vec3 eval_hair_brdf(
     return (albedo / PI * nl_wrap + (vec3(spec1) + trt_tint * spec2) * facing) * radiance;
 }
 
+// 织物微绒着色（Charlie NDF + 柔和包裹漫反射 + 丝绒掠射 Sheen）
+vec3 eval_cloth_brdf(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float roughness) {
+    float r = clamp(roughness, 0.25, 1.0);
+    float inv_r = 1.0 / r;
+    vec3 H = normalize(V + L);
+    float NdotH = clamp(dot(N, H), 0.0, 1.0);
+    float sin2h = max(0.0, 1.0 - NdotH * NdotH);
+    float d_charlie = ((2.0 + inv_r) * pow(sin2h, inv_r * 0.5)) / (2.0 * PI);
+    float NdotV = max(dot(N, V), 0.0);
+    float NdotL_raw = dot(N, L);
+    float NdotL = max(NdotL_raw, 0.0);
+    float nl_wrap = clamp((NdotL_raw + 0.35) / (1.35 * 1.35), 0.0, 1.0);
+    float vis = 1.0 / max(4.0 * (NdotL + NdotV - NdotL * NdotV), 0.12);
+    vec3 sheen_color = mix(albedo, vec3(1.0), 0.45);
+    vec3 sheen = sheen_color * (d_charlie * vis * 0.18) * NdotL;
+    vec3 diff = (albedo / PI) * nl_wrap;
+    return (diff + sheen) * radiance;
+}
+
 // 眼球双层着色（虹膜柔和聚光包裹散射 + 几何球面清漆角膜眼神光）
 vec3 eval_eye_brdf(vec3 N_cornea, vec3 N_iris, vec3 V, vec3 L, vec3 radiance, vec3 albedo) {
     float nl_iris = clamp((dot(N_iris, L) + 0.30) / (1.30 * 1.30), 0.0, 1.0);
@@ -391,9 +410,10 @@ void main() {
     // 透明边缘与致密区域使用互斥覆盖，避免相同发丝二次上色。
     bool core = in_extra_params.y < -1.5 && in_extra_params.y > -2.5;
     bool fringe = in_extra_params.y <= -2.5;
-    bool is_skin = abs(in_extra_params.w - (-4.0)) < 0.25;
-    bool is_hair = (abs(in_extra_params.w - (-5.0)) < 0.25) || core || fringe;
-    bool is_eye  = abs(in_extra_params.w - (-6.0)) < 0.25;
+    bool is_skin  = abs(in_extra_params.w - (-4.0)) < 0.25;
+    bool is_hair  = (abs(in_extra_params.w - (-5.0)) < 0.25) || core || fringe;
+    bool is_eye   = abs(in_extra_params.w - (-6.0)) < 0.25;
+    bool is_cloth = abs(in_extra_params.w - (-7.0)) < 0.25;
     bool masked = in_extra_params.y <= 0.5 &&
                   (in_extra_params.w == 0.0 || in_extra_params.w <= -4.0) &&
                   in_extra_params.z > 0.0;
@@ -481,6 +501,8 @@ void main() {
         Lo = eval_hair_brdf(N, B_basis, V, Ld, dir_rad, albedo, roughness, micro_shift) * shadow;
     } else if (is_eye) {
         Lo = eval_eye_brdf(geom_n, N, V, Ld, dir_rad, albedo) * shadow;
+    } else if (is_cloth) {
+        Lo = eval_cloth_brdf(N, V, Ld, dir_rad, albedo, roughness) * shadow;
     } else {
         Lo = eval_brdf(N, V, Ld, dir_rad, albedo, metallic, roughness, F0) * shadow;
     }
@@ -506,6 +528,8 @@ void main() {
                 Lo += eval_hair_brdf(N, B_basis, V, Lp, rad, albedo, roughness, micro_shift);
             } else if (is_eye) {
                 Lo += eval_eye_brdf(geom_n, N, V, Lp, rad, albedo);
+            } else if (is_cloth) {
+                Lo += eval_cloth_brdf(N, V, Lp, rad, albedo, roughness);
             } else {
                 Lo += eval_brdf(N, V, Lp, rad, albedo, metallic, roughness, F0);
             }
@@ -539,6 +563,15 @@ void main() {
         float spec_fade = clamp(1.0 - rough_env * 0.85, 0.12, 1.0) * (is_hair ? 0.65 : (is_eye ? 1.25 : 1.0));
         ambient = (kD_env * env_albedo * (u_scene.dir_light_color_ambient.w + irradiance * env_strength * 0.35) +
                    F_env * prefiltered * env_strength * spec_fade * 0.65) * ao;
+    }
+
+    // 角色专属菲涅耳轮廓背光（增强角色在复杂环境中的立体层次与通透感）
+    if (is_skin || is_hair || is_cloth) {
+        float rim_f = pow(clamp(1.0 - NdotV, 0.0, 1.0), is_cloth ? 2.6 : 3.2);
+        float rim_dir = smoothstep(-0.25, 0.55, dot(N, Ld));
+        vec3 rim_tint = is_cloth ? mix(albedo, vec3(1.0), 0.55) : mix(albedo, dir_rad, 0.65);
+        float rim_gain = is_hair ? 0.22 : (is_cloth ? 0.28 : 0.16);
+        Lo += rim_tint * dir_rad * (rim_f * rim_dir * rim_gain * (0.35 + 0.65 * shadow));
     }
 
     // 林间透光及窄叶背光。昼夜变化同步衰减间接光。

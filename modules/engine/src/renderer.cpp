@@ -41,7 +41,8 @@ constexpr f32 shading_model_to_extra_w(SurfaceShadingModel sm) noexcept {
     switch (sm) {
         case SurfaceShadingModel::Skin: return -4.0f;
         case SurfaceShadingModel::Hair: return -5.0f;
-        case SurfaceShadingModel::Eye:  return -6.0f;
+        case SurfaceShadingModel::Eye:   return -6.0f;
+        case SurfaceShadingModel::Cloth: return -7.0f;
         case SurfaceShadingModel::Standard:
         default: return 0.0f;
     }
@@ -1782,10 +1783,11 @@ Result<RenderStats> SceneRenderer::render_scene(
                             draw_status = std::unexpected(bg_res.error());
                             return;
                         }
+                        const f32 flash_w = math::saturate(sk.anim->hit_flash_intensity);
                         const math::Color tint{
-                            sk.anim->tint.r * sub.base_color.r,
-                            sk.anim->tint.g * sub.base_color.g,
-                            sk.anim->tint.b * sub.base_color.b,
+                            math::lerp(sk.anim->tint.r * sub.base_color.r, sk.anim->hit_flash_color.r, flash_w * 0.72f),
+                            math::lerp(sk.anim->tint.g * sub.base_color.g, sk.anim->hit_flash_color.g, flash_w * 0.72f),
+                            math::lerp(sk.anim->tint.b * sub.base_color.b, sk.anim->hit_flash_color.b, flash_w * 0.72f),
                             sk.anim->tint.a * sub.base_color.a,
                         };
                         DrawPushConstants pc{
@@ -1795,7 +1797,7 @@ Result<RenderStats> SceneRenderer::render_scene(
                                 math::saturate(sub.metallic),
                                 math::clamp(sub.roughness, 0.04f, 1.0f),
                                 1.0f,
-                                std::max(sub.emissive_strength, 0.0f),
+                                std::max(sub.emissive_strength, 0.0f) + flash_w * 1.45f,
                             },
                             .extra_params = {
                                 sub.normal_scale,

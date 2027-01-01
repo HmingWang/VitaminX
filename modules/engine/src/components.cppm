@@ -116,12 +116,13 @@ struct CameraComponent {
     static math::Mat4 view_matrix(const math::Mat4& world_matrix) noexcept;
 };
 
-// 表面着色模型（区分常规 PBR 与角色皮肤 SSS、各向异性头发、双层角膜眼球）
+// 表面着色模型（区分常规 PBR 与角色皮肤 SSS、各向异性头发、双层角膜眼球、丝绒布料）
 enum class SurfaceShadingModel : u8 {
     Standard = 0,
     Skin = 1,
     Hair = 2,
     Eye = 3,
+    Cloth = 4,
 };
 
 // 根据材质名称与金属度因子智能识别角色表面着色模型

@@ -774,18 +774,40 @@ void draw_animator_panel(ui::UiContext& ui, AnimatorComponent& anim) {
         ui.label("最近事件: (无)", {0.56f, 0.64f, 0.74f, 1.0f});
     }
 
+    ui.slider_float("轮廓背光强度", anim.rim_light_strength, 0.0f, 1.5f);
+    if (ui.button("测试受击闪光")) {
+        trigger_animator_hit_flash(anim);
+    }
+
     if (anim.asset && !anim.asset->geometry().morph_targets.empty()) {
         if (ui.collapsing_header(std::format("面部表情与自动眨眼 ({} 通道)", anim.asset->geometry().morph_targets.size()), false)) {
             bool changed = false;
             ui.checkbox("自动眨眼", anim.facial.auto_blink);
             ui.same_line();
+            ui.checkbox("战斗情绪联动", anim.facial.auto_combat_expression);
             ui.label(std::format("眨眼权重: {:.2f}", anim.facial.current_blink_weight), {0.62f, 0.82f, 0.92f, 1.0f});
-            changed |= ui.slider_float("微笑 (Smile)", anim.facial.smile, 0.0f, 1.0f);
-            changed |= ui.slider_float("张嘴 (JawOpen)", anim.facial.jaw_open, 0.0f, 1.0f);
-            changed |= ui.slider_float("抬眉 (BrowUp)", anim.facial.brow_up, 0.0f, 1.0f);
-            changed |= ui.slider_float("皱眉 (BrowDown)", anim.facial.brow_down, 0.0f, 1.0f);
-            changed |= ui.slider_float("眯眼 (Squint)", anim.facial.squint, 0.0f, 1.0f);
-            if (changed) {
+            auto preset_btn = [&](const char* lbl, FacialPreset p, bool same) {
+                if (ui.tool_button(lbl, anim.facial.active_preset == p)) {
+                    set_facial_preset(anim.facial, p, 0.0f);
+                    changed = true;
+                }
+                if (same) ui.same_line(0.0f, 3.0f);
+            };
+            preset_btn("平静", FacialPreset::Neutral, true);
+            preset_btn("微笑", FacialPreset::Happy, true);
+            preset_btn("愤怒", FacialPreset::Angry, true);
+            preset_btn("惊讶", FacialPreset::Surprised, false);
+            preset_btn("痛苦", FacialPreset::Pain, true);
+            preset_btn("专注", FacialPreset::Focused, true);
+            preset_btn("疲惫", FacialPreset::Exhausted, false);
+            bool manual = false;
+            manual |= ui.slider_float("微笑 (Smile)", anim.facial.smile, 0.0f, 1.0f);
+            manual |= ui.slider_float("张嘴 (JawOpen)", anim.facial.jaw_open, 0.0f, 1.0f);
+            manual |= ui.slider_float("抬眉 (BrowUp)", anim.facial.brow_up, 0.0f, 1.0f);
+            manual |= ui.slider_float("皱眉 (BrowDown)", anim.facial.brow_down, 0.0f, 1.0f);
+            manual |= ui.slider_float("眯眼 (Squint)", anim.facial.squint, 0.0f, 1.0f);
+            if (manual) anim.facial.use_preset_smoothing = false;
+            if (changed || manual) {
                 update_facial_morphs(anim, 0.0f);
             }
         }
