@@ -453,6 +453,87 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             if (anim->active_blend_space >= 0) {
                 an_obj.set("active_blend_space", static_cast<i64>(anim->active_blend_space));
             }
+            if (!anim->state_machine.states.empty()) {
+                auto compare_to_str = [](TransitionCompare cmp) -> std::string_view {
+                    switch (cmp) {
+                    case TransitionCompare::FloatGreater: return "gt";
+                    case TransitionCompare::FloatLess: return "lt";
+                    case TransitionCompare::FloatGreaterEqual: return "ge";
+                    case TransitionCompare::FloatLessEqual: return "le";
+                    case TransitionCompare::OnClipFinished: return "finished";
+                    case TransitionCompare::BoolOrTrigger:
+                    default: return "bool";
+                    }
+                };
+                const auto& sm = anim->state_machine;
+                auto sm_obj = io::JsonValue::object();
+                sm_obj.set("active", sm.active);
+                sm_obj.set("current_state", static_cast<i64>(sm.current_state));
+                auto st_arr = io::JsonValue::array();
+                for (const auto& st : sm.states) {
+                    auto so = io::JsonValue::object();
+                    so.set("name", st.name);
+                    if (anim->asset && st.clip_index < anim->asset->clips.size()) {
+                        so.set("clip_id", std::string{clip_stable_id(anim->asset->clips[st.clip_index])});
+                    }
+                    so.set("clip_index", static_cast<i64>(st.clip_index));
+                    so.set("speed", static_cast<f64>(st.speed));
+                    so.set("looping", st.looping);
+                    so.set("blend_space_index", static_cast<i64>(st.blend_space_index));
+                    so.set("root_motion", st.root_motion);
+                    so.set("has_editor_pos", st.has_editor_pos);
+                    auto ep = io::JsonValue::array();
+                    ep.push(static_cast<f64>(st.editor_pos.x));
+                    ep.push(static_cast<f64>(st.editor_pos.y));
+                    so.set("editor_pos", std::move(ep));
+                    st_arr.push(std::move(so));
+                }
+                sm_obj.set("states", std::move(st_arr));
+
+                auto tr_arr = io::JsonValue::array();
+                for (const auto& tr : sm.transitions) {
+                    auto to = io::JsonValue::object();
+                    to.set("from", tr.from_state);
+                    to.set("to", tr.to_state);
+                    to.set("param", tr.condition_param);
+                    to.set("expected", tr.expected_value);
+                    to.set("is_trigger", tr.is_trigger);
+                    to.set("blend_duration", static_cast<f64>(tr.blend_duration));
+                    to.set("compare", compare_to_str(tr.compare));
+                    to.set("threshold", static_cast<f64>(tr.threshold));
+                    to.set("has_exit_time", tr.has_exit_time);
+                    to.set("exit_time", static_cast<f64>(tr.exit_time_normalized));
+                    to.set("priority", static_cast<i64>(tr.priority));
+                    to.set("can_interrupt", tr.can_interrupt);
+                    if (!tr.extra_conditions.empty()) {
+                        auto ec_arr = io::JsonValue::array();
+                        for (const auto& ec : tr.extra_conditions) {
+                            auto eo = io::JsonValue::object();
+                            eo.set("param", ec.param);
+                            eo.set("compare", compare_to_str(ec.compare));
+                            eo.set("expected", ec.expected_value);
+                            eo.set("is_trigger", ec.is_trigger);
+                            eo.set("threshold", static_cast<f64>(ec.threshold));
+                            ec_arr.push(std::move(eo));
+                        }
+                        to.set("extra_conditions", std::move(ec_arr));
+                    }
+                    tr_arr.push(std::move(to));
+                }
+                sm_obj.set("transitions", std::move(tr_arr));
+
+                if (!sm.bool_params.empty()) {
+                    auto bp = io::JsonValue::object();
+                    for (const auto& [k, v] : sm.bool_params) bp.set(k, v);
+                    sm_obj.set("bool_params", std::move(bp));
+                }
+                if (!sm.float_params.empty()) {
+                    auto fp = io::JsonValue::object();
+                    for (const auto& [k, v] : sm.float_params) fp.set(k, static_cast<f64>(v));
+                    sm_obj.set("float_params", std::move(fp));
+                }
+                an_obj.set("state_machine", std::move(sm_obj));
+            }
             an_obj.set("speed", static_cast<f64>(anim->speed));
             an_obj.set("playing", anim->playing);
             an_obj.set("looping", anim->looping);
@@ -1188,6 +1269,114 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                         anim.clip_index = *resolved;
                     }
                 }
+            }
+            if (const auto* sm_val = an_val->find("state_machine"); sm_val && sm_val->is_object()) {
+                auto parse_compare = [](std::string_view sv) -> TransitionCompare {
+                    if (sv == "gt") return TransitionCompare::FloatGreater;
+                    if (sv == "lt") return TransitionCompare::FloatLess;
+                    if (sv == "ge") return TransitionCompare::FloatGreaterEqual;
+                    if (sv == "le") return TransitionCompare::FloatLessEqual;
+                    if (sv == "finished") return TransitionCompare::OnClipFinished;
+                    return TransitionCompare::BoolOrTrigger;
+                };
+                auto& sm = anim.state_machine;
+                sm = AnimationStateMachine{};
+                if (const auto* st_arr = sm_val->find("states"); st_arr && st_arr->as_array()) {
+                    for (const auto& so : *st_arr->as_array()) {
+                        if (!so.is_object()) continue;
+                        AnimationState st{};
+                        if (const auto* nm = so.find("name"); nm && nm->as_string()) st.name = std::string{*nm->as_string()};
+                        if (const auto* ci = so.find("clip_index"); ci && ci->as_i64()) {
+                            st.clip_index = static_cast<usize>(std::max<i64>(0, *ci->as_i64()));
+                        }
+                        if (anim.asset) {
+                            if (const auto* cid = so.find("clip_id"); cid && cid->as_string() && !cid->as_string()->empty()) {
+                                if (auto resolved = find_clip_by_id(*anim.asset, *cid->as_string())) {
+                                    st.clip_index = *resolved;
+                                }
+                            }
+                        }
+                        if (const auto* sp = so.find("speed"); sp && sp->as_f64()) st.speed = static_cast<f32>(*sp->as_f64());
+                        if (const auto* lp = so.find("looping"); lp && lp->as_bool()) st.looping = *lp->as_bool();
+                        if (const auto* bsi = so.find("blend_space_index"); bsi && bsi->as_i64()) {
+                            st.blend_space_index = static_cast<i32>(*bsi->as_i64());
+                        }
+                        if (const auto* rm = so.find("root_motion"); rm && rm->as_bool()) st.root_motion = *rm->as_bool();
+                        if (const auto* hp = so.find("has_editor_pos"); hp && hp->as_bool()) st.has_editor_pos = *hp->as_bool();
+                        if (const auto* ep = so.find("editor_pos"); ep && ep->as_array() && ep->as_array()->size() >= 2) {
+                            const auto& a = *ep->as_array();
+                            st.editor_pos.x = static_cast<f32>(a[0].as_f64().value_or(0.0));
+                            st.editor_pos.y = static_cast<f32>(a[1].as_f64().value_or(0.0));
+                        }
+                        sm.states.push_back(std::move(st));
+                    }
+                }
+                if (const auto* tr_arr = sm_val->find("transitions"); tr_arr && tr_arr->as_array()) {
+                    for (const auto& to : *tr_arr->as_array()) {
+                        if (!to.is_object()) continue;
+                        AnimationTransition tr{};
+                        if (const auto* fr = to.find("from"); fr && fr->as_string()) tr.from_state = std::string{*fr->as_string()};
+                        if (const auto* dst = to.find("to"); dst && dst->as_string()) tr.to_state = std::string{*dst->as_string()};
+                        if (const auto* pm = to.find("param"); pm && pm->as_string()) tr.condition_param = std::string{*pm->as_string()};
+                        if (const auto* ex = to.find("expected"); ex && ex->as_bool()) tr.expected_value = *ex->as_bool();
+                        if (const auto* ig = to.find("is_trigger"); ig && ig->as_bool()) tr.is_trigger = *ig->as_bool();
+                        if (const auto* bd = to.find("blend_duration"); bd && bd->as_f64()) {
+                            tr.blend_duration = static_cast<f32>(*bd->as_f64());
+                        }
+                        if (const auto* cp = to.find("compare"); cp && cp->as_string()) {
+                            tr.compare = parse_compare(*cp->as_string());
+                        }
+                        if (const auto* th = to.find("threshold"); th && th->as_f64()) {
+                            tr.threshold = static_cast<f32>(*th->as_f64());
+                        }
+                        if (const auto* het = to.find("has_exit_time"); het && het->as_bool()) {
+                            tr.has_exit_time = *het->as_bool();
+                        }
+                        if (const auto* et = to.find("exit_time"); et && et->as_f64()) {
+                            tr.exit_time_normalized = static_cast<f32>(*et->as_f64());
+                        }
+                        if (const auto* pr = to.find("priority"); pr && pr->as_i64()) {
+                            tr.priority = static_cast<i32>(*pr->as_i64());
+                        }
+                        if (const auto* ci = to.find("can_interrupt"); ci && ci->as_bool()) {
+                            tr.can_interrupt = *ci->as_bool();
+                        }
+                        if (const auto* ec_arr = to.find("extra_conditions"); ec_arr && ec_arr->as_array()) {
+                            for (const auto& eo : *ec_arr->as_array()) {
+                                if (!eo.is_object()) continue;
+                                TransitionCondition ec{};
+                                if (const auto* pm = eo.find("param"); pm && pm->as_string()) ec.param = std::string{*pm->as_string()};
+                                if (const auto* cp = eo.find("compare"); cp && cp->as_string()) ec.compare = parse_compare(*cp->as_string());
+                                if (const auto* ex = eo.find("expected"); ex && ex->as_bool()) ec.expected_value = *ex->as_bool();
+                                if (const auto* ig = eo.find("is_trigger"); ig && ig->as_bool()) ec.is_trigger = *ig->as_bool();
+                                if (const auto* th = eo.find("threshold"); th && th->as_f64()) ec.threshold = static_cast<f32>(*th->as_f64());
+                                tr.extra_conditions.push_back(std::move(ec));
+                            }
+                        }
+                        sm.transitions.push_back(std::move(tr));
+                    }
+                }
+                if (const auto* bp = sm_val->find("bool_params"); bp && bp->as_object()) {
+                    for (const auto& [k, v] : *bp->as_object()) {
+                        if (auto b = v.as_bool()) sm.bool_params[k] = *b;
+                    }
+                }
+                if (const auto* fp = sm_val->find("float_params"); fp && fp->as_object()) {
+                    for (const auto& [k, v] : *fp->as_object()) {
+                        if (auto d = v.as_f64()) sm.float_params[k] = static_cast<f32>(*d);
+                    }
+                }
+                if (const auto* cs = sm_val->find("current_state"); cs && cs->as_i64() && !sm.states.empty()) {
+                    sm.current_state = std::min(static_cast<usize>(std::max<i64>(0, *cs->as_i64())),
+                                                sm.states.size() - 1u);
+                }
+                if (const auto* ac = sm_val->find("active"); ac && ac->as_bool()) {
+                    sm.active = *ac->as_bool() && !sm.states.empty();
+                } else {
+                    sm.active = !sm.states.empty();
+                }
+            }
+            if (anim.asset) {
                 advance_animator(anim, 0.0f);
                 if (anim.asset->bounds.is_valid() && !world.has<BoundsComponent>(e)) {
                     world.emplace<BoundsComponent>(e, BoundsComponent{.local_bounds = anim.asset->bounds});

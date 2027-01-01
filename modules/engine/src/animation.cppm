@@ -10,10 +10,12 @@
 //   AnimationEvent, AnimationChannel, AnimationClip
 //   SkeletonAsset, GpuSkinnedMesh, AnimationStateMachine
 //   BlendSpaceType, BlendSpaceSample, BlendSpaceWeight, BlendSpace
+//   TransitionCompare, TransitionCondition, AnimationState, AnimationTransition
 //   LookAtIkConfig, FootIkConfig, FacialExpressionState, SpringPhysicsConfig
 //   SkinnedLoadResult, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation()
 //   compute_blend_space_weights(), evaluate_multi_blended_animation(), evaluate_blend_space_step()
+//   find_root_motion_joint()
 //   clip_stable_id(), ensure_clip_ids(), clone_animation_asset()
 //   find_clip_by_id(), find_clip_by_display_name(), find_clip_index()
 //   apply_animator_clip_overrides(), rename_animator_clip(), delete_animator_clip()
@@ -242,6 +244,9 @@ struct AnimationState {
     f32 speed{1.0f};
     bool looping{true};
     i32 blend_space_index{-1}; // >= 0 时由 anim.blend_spaces[blend_space_index] 驱动连续混合
+    bool root_motion{false};   // 启用后从根骨骼提取水平位移增量并归零局部水平偏移
+    math::Vec2 editor_pos{0.0f, 0.0f};
+    bool has_editor_pos{false};
 };
 
 // 动画状态机转移比较方式
@@ -254,6 +259,15 @@ enum class TransitionCompare : u8 {
     OnClipFinished,
 };
 
+// 额外转移条件项（多条件间按 AND 逻辑组合）
+struct TransitionCondition {
+    std::string param{};
+    TransitionCompare compare{TransitionCompare::BoolOrTrigger};
+    bool expected_value{true};
+    bool is_trigger{false};
+    f32 threshold{0.0f};
+};
+
 struct AnimationTransition {
     std::string from_state{};
     std::string to_state{};
@@ -263,6 +277,11 @@ struct AnimationTransition {
     f32 blend_duration{0.25f};
     TransitionCompare compare{TransitionCompare::BoolOrTrigger};
     f32 threshold{0.0f};
+    bool has_exit_time{false};
+    f32 exit_time_normalized{0.85f};
+    i32 priority{0};               // 数值越高越优先判定（打断优先级）
+    bool can_interrupt{true};      // false 时在 Crossfade 混合期间不可触发该转移
+    std::vector<TransitionCondition> extra_conditions{};
 };
 
 struct AnimationStateMachine {
@@ -276,6 +295,9 @@ struct AnimationStateMachine {
 
     void add_state(AnimationState state);
     void add_transition(AnimationTransition transition);
+    bool remove_state(usize state_index);
+    bool rename_state(usize state_index, std::string_view new_name);
+    void auto_layout_editor_nodes();
     void set_bool(std::string_view name, bool value);
     bool get_bool(std::string_view name) const noexcept;
     void set_float(std::string_view name, f32 value);
@@ -399,6 +421,13 @@ struct AnimatorComponent {
     f32 blend_phase{0.0f};      // 归一化步态同步相位 [0, 1)
     f32 blend_unsynced_time{0.0f};
     std::vector<BlendSpaceWeight> last_blend_weights{}; // 最近一帧生效的混合权重（供编辑器与调试查看）
+    // Root Motion 运行态增量（由状态机或直接开关驱动）
+    bool root_motion_enabled{false};
+    math::Vec3 root_motion_delta{math::Vec3::zero()};
+    math::Vec3 prev_root_pos_{math::Vec3::zero()};
+    bool has_prev_root_pos_{false};
+    usize prev_root_clip_{std::numeric_limits<usize>::max()};
+    f32 prev_root_time_{0.0f};
     std::vector<std::string> fired_events{};
     std::string last_event_name{};
     u64 event_count{0};
@@ -546,6 +575,9 @@ math::Transform sample_channel_local_transform(
 
 // 推进单个 AnimatorComponent（处理状态机转移、混合计时、事件触发与骨骼求解）
 void advance_animator(AnimatorComponent& anim, f32 dt);
+
+// 查找适合作为 Root Motion 位移来源的根骨骼索引（优先匹配 root / hips / pelvis）
+usize find_root_motion_joint(const Skeleton& skeleton) noexcept;
 
 // 上传 / 释放 GPU 蒙皮网格（可选传入 AssetManager 自动上传子网格材质贴图）
 Result<GpuSkinnedMesh> create_gpu_skinned_mesh(

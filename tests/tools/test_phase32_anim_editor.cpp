@@ -818,4 +818,222 @@ const test::TestRegistrar kBlendSpaceEventFiring{
         test::expect_eq(anim.fired_events[0], std::string{"run_footstep"});
     }};
 
+const test::TestRegistrar kStateMachineExitTimeAndPriority{
+    "tools", "phase32_3_state_machine_exit_time_and_priority", [] {
+        auto asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        AnimatorComponent anim{};
+        anim.asset = asset;
+        anim.looping = true;
+        anim.speed = 1.0f;
+
+        const usize c_idle = 0;
+        const usize c_a = std::min<usize>(1, asset->clips.size() - 1u);
+        const usize c_b = std::min<usize>(2, asset->clips.size() - 1u);
+        asset->clips[c_idle].duration = 1.0f;
+
+        auto& sm = anim.state_machine;
+        sm.add_state({"Idle", c_idle, 1.0f, true});
+        sm.add_state({"LowPrio", c_a, 1.0f, true});
+        sm.add_state({"HighPrio", c_b, 1.0f, true});
+
+        AnimationTransition tr_exit{};
+        tr_exit.from_state = "Idle";
+        tr_exit.to_state = "LowPrio";
+        tr_exit.has_exit_time = true;
+        tr_exit.exit_time_normalized = 0.80f;
+        tr_exit.priority = 1;
+        tr_exit.blend_duration = 0.3f;
+        sm.add_transition(tr_exit);
+
+        AnimationTransition tr_hi{};
+        tr_hi.from_state = "Idle";
+        tr_hi.to_state = "HighPrio";
+        tr_hi.condition_param = "go_high";
+        tr_hi.expected_value = true;
+        tr_hi.priority = 10;
+        tr_hi.blend_duration = 0.25f;
+        sm.add_transition(tr_hi);
+
+        AnimationTransition tr_block{};
+        tr_block.from_state = "HighPrio";
+        tr_block.to_state = "LowPrio";
+        tr_block.condition_param = "go_low";
+        tr_block.expected_value = true;
+        tr_block.can_interrupt = false;
+        tr_block.blend_duration = 0.1f;
+        sm.add_transition(tr_block);
+
+        // 1. 退出时间未到时不得转移
+        advance_animator(anim, 0.50f);
+        test::expect_eq(sm.current_state_name(), std::string_view{"Idle"});
+
+        // 2. 步前 time=0.50 < 0.80 仍在 Idle；步后 time=0.85 >= 0.80，满足退出时间
+        advance_animator(anim, 0.35f);
+        test::expect_eq(sm.current_state_name(), std::string_view{"Idle"});
+
+        // 3. 同时满足低优先级 exit_time 与高优先级 go_high 时，应优先进入 HighPrio 并保持混合中
+        sm.set_bool("go_high", true);
+        advance_animator(anim, 0.05f);
+        test::expect_eq(sm.current_state_name(), std::string_view{"HighPrio"});
+        test::expect_true(anim.blending);
+
+        // 4. Crossfade 期间 can_interrupt=false 的转移不得打断
+        sm.set_bool("go_low", true);
+        advance_animator(anim, 0.05f);
+        test::expect_eq(sm.current_state_name(), std::string_view{"HighPrio"});
+
+        // 5. 混合结束后允许触发转移
+        advance_animator(anim, 0.25f);
+        test::expect_true(!anim.blending);
+        advance_animator(anim, 0.02f);
+        test::expect_eq(sm.current_state_name(), std::string_view{"LowPrio"});
+
+        // 6. 单独验证纯 exit_time 自动触发（无 bool 条件）
+        AnimatorComponent anim_exit{};
+        anim_exit.asset = asset;
+        anim_exit.looping = true;
+        anim_exit.speed = 1.0f;
+        anim_exit.state_machine.add_state({"Idle", c_idle, 1.0f, true});
+        anim_exit.state_machine.add_state({"LowPrio", c_a, 1.0f, true});
+        anim_exit.state_machine.add_transition(tr_exit);
+        advance_animator(anim_exit, 0.85f);
+        test::expect_eq(anim_exit.state_machine.current_state_name(), std::string_view{"Idle"});
+        advance_animator(anim_exit, 0.02f);
+        test::expect_eq(anim_exit.state_machine.current_state_name(), std::string_view{"LowPrio"});
+    }};
+
+const test::TestRegistrar kStateMachineMultiConditionAndTriggerPreservation{
+    "tools", "phase32_3_state_machine_multi_condition_and_trigger_preservation", [] {
+        auto asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        AnimatorComponent anim{};
+        anim.asset = asset;
+
+        auto& sm = anim.state_machine;
+        sm.add_state({"Idle", 0, 1.0f, true});
+        sm.add_state({"Attack", std::min<usize>(1, asset->clips.size() - 1u), 1.0f, false});
+
+        AnimationTransition tr{};
+        tr.from_state = "Idle";
+        tr.to_state = "Attack";
+        tr.condition_param = "attack";
+        tr.is_trigger = true;
+        tr.extra_conditions.push_back({"stamina", TransitionCompare::FloatGreater, true, false, 10.0f});
+        sm.add_transition(tr);
+
+        // Trigger 已触发但额外条件不满足：不得转移，且不得误消费 Trigger
+        sm.set_float("stamina", 5.0f);
+        sm.fire_trigger("attack");
+        advance_animator(anim, 0.016f);
+        test::expect_eq(sm.current_state_name(), std::string_view{"Idle"});
+        test::expect_true(sm.triggers.contains("attack"));
+
+        // 额外条件满足后应顺利转移并消费 Trigger
+        sm.set_float("stamina", 20.0f);
+        advance_animator(anim, 0.016f);
+        test::expect_eq(sm.current_state_name(), std::string_view{"Attack"});
+        test::expect_true(!sm.triggers.contains("attack"));
+    }};
+
+const test::TestRegistrar kRootMotionExtractionAndWrap{
+    "tools", "phase32_3_root_motion_extraction_and_wrap", [] {
+        auto asset = std::make_shared<SkeletonAsset>();
+        Joint hips{};
+        hips.name = "Hips";
+        hips.parent_index = -1;
+        hips.rest_local.position = {0.0f, 1.0f, 0.0f};
+        hips.rest_local.scale = {1.0f, 1.0f, 1.0f};
+        hips.inverse_bind_matrix = math::Mat4::identity();
+        asset->skeleton.joints.push_back(hips);
+
+        AnimationClip walk{.name = "WalkRM", .source_id = "WalkRM", .duration = 1.0f};
+        AnimationChannel ch{};
+        ch.joint_index = 0;
+        ch.pos_times = {0.0f, 1.0f};
+        ch.positions = {{0.0f, 1.0f, 0.0f}, {0.0f, 1.1f, 2.0f}};
+        walk.channels.push_back(std::move(ch));
+        asset->clips.push_back(std::move(walk));
+
+        AnimatorComponent anim{};
+        anim.asset = asset;
+        anim.looping = true;
+        anim.state_machine.add_state({"Walk", 0, 1.0f, true, -1, true, {20.0f, 30.0f}, true});
+
+        // 首帧建立基准
+        advance_animator(anim, 0.0f);
+        test::expect_near(anim.root_motion_delta.z, 0.0f, 1e-4f);
+
+        // 前进 0.25s 应提取 Δz = 0.5m，同时全局根骨局部 Z 保持归零
+        advance_animator(anim, 0.25f);
+        test::expect_near(anim.root_motion_delta.z, 0.5f, 1e-3f);
+        test::expect_near(anim.global_bone_poses[0].cols[3].z, 0.0f, 1e-4f);
+        test::expect_near(anim.global_bone_poses[0].cols[3].y, 1.025f, 1e-3f);
+
+        // 跨越循环边界（0.25s -> 0.85s -> 0.15s）增量仍保持连续正向
+        advance_animator(anim, 0.60f);
+        test::expect_near(anim.root_motion_delta.z, 1.2f, 1e-3f);
+        advance_animator(anim, 0.30f);
+        test::expect_near(anim.root_motion_delta.z, 0.6f, 1e-3f);
+    }};
+
+const test::TestRegistrar kStateMachineJsonRoundtrip{
+    "tools", "phase32_3_state_machine_json_roundtrip", [] {
+        Scene src;
+        const auto hero = src.spawn("SmHero").entity();
+        AnimatorComponent anim{};
+        anim.asset_path = "procedural:demo_beacon";
+        anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_beacon());
+        auto& sm = anim.state_machine;
+        sm.add_state({"Idle", 0, 1.0f, true, -1, false, {10.0f, 20.0f}, true});
+        sm.add_state({"Alert", std::min<usize>(1, anim.asset->clips.size() - 1u), 1.4f, false, -1, true, {240.0f, 80.0f}, true});
+        AnimationTransition tr{};
+        tr.from_state = "Idle";
+        tr.to_state = "Alert";
+        tr.condition_param = "alert";
+        tr.expected_value = true;
+        tr.blend_duration = 0.22f;
+        tr.has_exit_time = true;
+        tr.exit_time_normalized = 0.75f;
+        tr.priority = 7;
+        tr.can_interrupt = false;
+        tr.extra_conditions.push_back({"speed", TransitionCompare::FloatGreaterEqual, true, false, 1.5f});
+        sm.add_transition(tr);
+        sm.set_bool("alert", false);
+        sm.set_float("speed", 2.0f);
+
+        CharacterControllerComponent cc{};
+        cc.drive_animator = true;
+
+        src.world().emplace<AnimatorComponent>(hero, std::move(anim));
+        src.world().emplace<CharacterControllerComponent>(hero, std::move(cc));
+
+        const std::string text = io::dump_json(src.to_json(), 2);
+        auto parsed = io::parse_json(text);
+        test::require_true(parsed.has_value());
+
+        Scene dst;
+        test::expect_ok(dst.from_json(*parsed));
+        const auto r_hero = dst.find_by_name("SmHero");
+        test::require_true(r_hero.is_valid());
+        const auto* r_anim = dst.world().try_get<AnimatorComponent>(r_hero);
+        test::require_true(r_anim != nullptr);
+
+        // 应完整保留自定义状态机而非被 CharacterController 懒初始化覆盖
+        const auto& rsm = r_anim->state_machine;
+        test::expect_true(rsm.active);
+        test::require_true(rsm.states.size() == 2);
+        test::expect_eq(rsm.states[1].name, std::string{"Alert"});
+        test::expect_true(rsm.states[1].root_motion);
+        test::expect_true(rsm.states[1].has_editor_pos);
+        test::expect_near(rsm.states[1].editor_pos.x, 240.0f, 1e-3f);
+        test::expect_near(rsm.states[1].speed, 1.4f, 1e-3f);
+        test::require_true(rsm.transitions.size() == 1);
+        test::expect_true(rsm.transitions[0].has_exit_time);
+        test::expect_near(rsm.transitions[0].exit_time_normalized, 0.75f, 1e-3f);
+        test::expect_eq(rsm.transitions[0].priority, 7);
+        test::expect_true(!rsm.transitions[0].can_interrupt);
+        test::require_true(rsm.transitions[0].extra_conditions.size() == 1);
+        test::expect_eq(rsm.transitions[0].extra_conditions[0].param, std::string{"speed"});
+        test::expect_near(rsm.get_float("speed"), 2.0f, 1e-3f);
+    }};
+
 } // namespace

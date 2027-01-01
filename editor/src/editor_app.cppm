@@ -251,6 +251,8 @@ private:
     void draw_anim_viewport_hud(vx::ui::UiContext& ui_ctx, vx::math::Vec2 origin, vx::math::Vec2 size);
     void draw_anim_library_panel(vx::ui::UiContext& ui_ctx);
     void draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx);
+    void draw_anim_state_machine_inspector(vx::ui::UiContext& ui_ctx, vx::ecs::Entity target, vx::engine::AnimatorComponent& anim);
+    void draw_anim_state_machine_canvas(vx::ui::UiContext& ui_ctx, vx::ecs::Entity target, vx::engine::AnimatorComponent& anim);
     void draw_anim_timeline_panel(vx::ui::UiContext& ui_ctx);
     void update_anim_workspace(vx::f32 fdt);
     void draw_anim_skeleton_debug(vx::engine::DebugDraw& dbg);
@@ -265,7 +267,19 @@ private:
     bool anim_highlight_humanoid_only_{false};
     bool anim_show_springs_{false};
     bool anim_hover_preview_{true};
-    int anim_inspector_tab_{0}; // 0=骨骼树, 1=骨骼映射, 2=剪辑与事件, 3=混合空间
+    int anim_inspector_tab_{0}; // 0=骨骼树, 1=骨骼映射, 2=剪辑与事件, 3=混合空间, 4=状态机
+    int anim_bottom_mode_{0};   // 0=时间轴, 1=状态机图
+    int anim_sm_selected_state_{-1};
+    int anim_sm_selected_transition_{-1};
+    int anim_sm_dragging_state_{-1};
+    vx::math::Vec2 anim_sm_drag_offset_{0.0f, 0.0f};
+    int anim_sm_connect_from_{-1};
+    vx::math::Vec2 anim_sm_pan_{24.0f, 24.0f};
+    vx::f32 anim_sm_zoom_{1.0f};
+    bool anim_sm_panning_{false};
+    bool anim_sm_live_test_{false};
+    std::string anim_sm_new_param_name_{"custom_flag"};
+    int anim_sm_new_param_type_{0}; // 0=Bool, 1=Float, 2=Trigger
     int anim_selected_blend_space_{0};
     bool anim_blend_preview_active_{false};
     vx::math::Vec2 anim_blend_preview_pos_{0.0f, 0.0f};

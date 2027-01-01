@@ -415,6 +415,10 @@ void VitaminXEditorApp::update_anim_workspace(vx::f32 fdt) {
         const vx::f32 t = std::fmod(anim_hover_elapsed_, dur);
         vx::engine::evaluate_animation_ex(anim->asset->skeleton, clip, t,
                                            anim->bone_palette, &anim->global_bone_poses, true);
+    } else if (anim_sm_live_test_ && !anim->state_machine.states.empty()) {
+        anim_prev_hover_clip_.reset();
+        anim->state_machine.active = true;
+        vx::engine::advance_animator(*anim, fdt);
     } else if (anim_blend_preview_active_ &&
                anim_selected_blend_space_ >= 0 &&
                static_cast<vx::usize>(anim_selected_blend_space_) < anim->blend_spaces.size()) {
@@ -898,15 +902,18 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
         return;
     }
 
-    auto tab_btn = [&](const char* label, int tab) {
-        if (ui_ctx.tool_button(label, anim_inspector_tab_ == tab)) anim_inspector_tab_ = tab;
-        ui_ctx.same_line(0.0f, 4.0f);
+    auto tab_btn = [&](const char* label, int tab, bool same_line_after) {
+        if (ui_ctx.tool_button(label, anim_inspector_tab_ == tab)) {
+            anim_inspector_tab_ = tab;
+            if (tab == 4) anim_bottom_mode_ = 1;
+        }
+        if (same_line_after) ui_ctx.same_line(0.0f, 4.0f);
     };
-    tab_btn("骨骼树", 0);
-    tab_btn("骨骼映射", 1);
-    tab_btn("剪辑与事件", 2);
-    tab_btn("混合空间", 3);
-    ui_ctx.label("");
+    tab_btn("骨骼树", 0, true);
+    tab_btn("骨骼映射", 1, true);
+    tab_btn("剪辑与事件", 2, false);
+    tab_btn("混合空间", 3, true);
+    tab_btn("状态机", 4, false);
     ui_ctx.separator();
 
     auto& sk = anim->asset->skeleton;
@@ -1232,6 +1239,8 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
             }
             ui_ctx.end_child();
         }
+    } else if (anim_inspector_tab_ == 4) {
+        draw_anim_state_machine_inspector(ui_ctx, target, *anim);
     } else {
         // 选项卡 3：Blend Space 1D / 2D 可视化编辑与实时预览
         if (ui_ctx.button("+ 1D")) {
@@ -1467,13 +1476,544 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
     ui_ctx.end_window();
 }
 
+void VitaminXEditorApp::draw_anim_state_machine_inspector(
+    vx::ui::UiContext& ui_ctx,
+    vx::ecs::Entity target,
+    vx::engine::AnimatorComponent& anim) {
+    auto& sm = anim.state_machine;
+    auto compare_label = [](vx::engine::TransitionCompare c) -> const char* {
+        switch (c) {
+        case vx::engine::TransitionCompare::FloatGreater: return "Float >";
+        case vx::engine::TransitionCompare::FloatLess: return "Float <";
+        case vx::engine::TransitionCompare::FloatGreaterEqual: return "Float >=";
+        case vx::engine::TransitionCompare::FloatLessEqual: return "Float <=";
+        case vx::engine::TransitionCompare::OnClipFinished: return "剪辑播放完毕";
+        case vx::engine::TransitionCompare::BoolOrTrigger:
+        default: return "Bool / Trigger";
+        }
+    };
+
+    if (ui_ctx.button("打开节点图")) anim_bottom_mode_ = 1;
+    ui_ctx.same_line(0.0f, 4.0f);
+    if (ui_ctx.tool_button(anim_sm_live_test_ ? "停止试跑" : "实时试跑", anim_sm_live_test_)) {
+        anim_sm_live_test_ = !anim_sm_live_test_;
+        if (anim_sm_live_test_ && !sm.states.empty()) sm.active = true;
+    }
+    ui_ctx.same_line(0.0f, 4.0f);
+    if (ui_ctx.button("自动排布")) {
+        auto before = scene().to_json();
+        sm.auto_layout_editor_nodes();
+        push_scene_undo("自动排布状态机节点", before);
+    }
+    ui_ctx.checkbox("启用状态机", sm.active);
+    ui_ctx.same_line();
+    ui_ctx.label(std::format("状态 {} / 转移 {}", sm.states.size(), sm.transitions.size()));
+
+    if (ui_ctx.button("+ 状态")) {
+        auto before = scene().to_json();
+        vx::engine::AnimationState st{};
+        st.name = std::format("State_{}", sm.states.size() + 1);
+        st.clip_index = std::min(anim.clip_index, anim.asset->clips.empty() ? 0u : anim.asset->clips.size() - 1u);
+        st.editor_pos = {60.0f + static_cast<vx::f32>(sm.states.size() % 4) * 190.0f,
+                         50.0f + static_cast<vx::f32>(sm.states.size() / 4) * 110.0f};
+        st.has_editor_pos = true;
+        sm.add_state(std::move(st));
+        anim_sm_selected_state_ = static_cast<int>(sm.states.size()) - 1;
+        anim_sm_selected_transition_ = -1;
+        push_scene_undo("添加状态机节点", before);
+    }
+    ui_ctx.same_line(0.0f, 4.0f);
+    if (ui_ctx.button("从角色模板生成") && anim.asset) {
+        auto before = scene().to_json();
+        vx::engine::CharacterControllerComponent tmp_cc{};
+        const auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(target);
+        vx::engine::apply_character_locomotion(anim, cc ? *cc : tmp_cc);
+        sm.auto_layout_editor_nodes();
+        anim_sm_selected_state_ = sm.states.empty() ? -1 : 0;
+        anim_sm_selected_transition_ = -1;
+        push_scene_undo("生成角色状态机模板", before);
+    }
+
+    ui_ctx.separator();
+
+    // 选中状态编辑
+    if (anim_sm_selected_state_ >= 0 && static_cast<vx::usize>(anim_sm_selected_state_) < sm.states.size()) {
+        const auto si = static_cast<vx::usize>(anim_sm_selected_state_);
+        auto& st = sm.states[si];
+        ui_ctx.heading(std::format("状态节点: {}", st.name));
+        std::string edit_name = st.name;
+        if (ui_ctx.text_input("状态名称", edit_name) && edit_name != st.name) {
+            auto before = scene().to_json();
+            if (sm.rename_state(si, edit_name)) {
+                push_scene_undo("重命名状态机节点", before);
+            }
+        }
+        bool use_bs = (st.blend_space_index >= 0);
+        if (ui_ctx.checkbox("使用 Blend Space", use_bs)) {
+            st.blend_space_index = (use_bs && !anim.blend_spaces.empty()) ? 0 : -1;
+        }
+        if (use_bs && !anim.blend_spaces.empty()) {
+            const int cur_bs = std::clamp(st.blend_space_index, 0, static_cast<int>(anim.blend_spaces.size()) - 1);
+            st.blend_space_index = cur_bs;
+            if (ui_ctx.begin_combo("混合空间", anim.blend_spaces[static_cast<vx::usize>(cur_bs)].name)) {
+                for (vx::usize bi = 0; bi < anim.blend_spaces.size(); ++bi) {
+                    if (ui_ctx.selectable(anim.blend_spaces[bi].name, static_cast<int>(bi) == cur_bs)) {
+                        st.blend_space_index = static_cast<int>(bi);
+                    }
+                }
+                ui_ctx.end_combo();
+            }
+        } else if (anim.asset && !anim.asset->clips.empty()) {
+            const vx::usize cur_ci = std::min(st.clip_index, anim.asset->clips.size() - 1u);
+            if (ui_ctx.begin_combo("绑定剪辑", anim.asset->clips[cur_ci].name)) {
+                for (vx::usize ci = 0; ci < anim.asset->clips.size(); ++ci) {
+                    if (ui_ctx.selectable(std::format("{}##smc{}", anim.asset->clips[ci].name, ci), ci == cur_ci)) {
+                        st.clip_index = ci;
+                    }
+                }
+                ui_ctx.end_combo();
+            }
+        }
+        ui_ctx.drag_float("播放速率##sm_sp", st.speed, 0.05f, 0.05f, 4.0f, "%.2f");
+        ui_ctx.checkbox("循环播放##sm_lp", st.looping);
+        ui_ctx.same_line();
+        ui_ctx.checkbox("Root Motion", st.root_motion);
+        if (ui_ctx.button("设为当前状态")) {
+            sm.current_state = si;
+            anim.speed = st.speed;
+            anim.looping = st.looping;
+            anim.root_motion_enabled = st.root_motion;
+            anim.has_prev_root_pos_ = false;
+            anim.crossfade_to(st.clip_index, 0.12f);
+        }
+        ui_ctx.same_line(0.0f, 4.0f);
+        if (ui_ctx.button("删除状态")) {
+            auto before = scene().to_json();
+            sm.remove_state(si);
+            anim_sm_selected_state_ = -1;
+            anim_sm_selected_transition_ = -1;
+            push_scene_undo("删除状态机节点", before);
+        }
+    } else if (anim_sm_selected_transition_ >= 0 &&
+               static_cast<vx::usize>(anim_sm_selected_transition_) < sm.transitions.size()) {
+        const auto ti = static_cast<vx::usize>(anim_sm_selected_transition_);
+        auto& tr = sm.transitions[ti];
+        ui_ctx.heading(std::format("转移: {} -> {}", tr.from_state.empty() ? "*" : tr.from_state, tr.to_state));
+        ui_ctx.text_input("起点(支持*)", tr.from_state);
+        ui_ctx.text_input("终点", tr.to_state);
+        if (ui_ctx.begin_combo("条件类型", compare_label(tr.compare))) {
+            for (int ci = 0; ci <= static_cast<int>(vx::engine::TransitionCompare::OnClipFinished); ++ci) {
+                const auto cmp = static_cast<vx::engine::TransitionCompare>(ci);
+                if (ui_ctx.selectable(compare_label(cmp), cmp == tr.compare)) {
+                    tr.compare = cmp;
+                }
+            }
+            ui_ctx.end_combo();
+        }
+        if (tr.compare != vx::engine::TransitionCompare::OnClipFinished) {
+            ui_ctx.text_input("参数名", tr.condition_param);
+            if (tr.compare == vx::engine::TransitionCompare::BoolOrTrigger) {
+                ui_ctx.checkbox("Trigger 一次性", tr.is_trigger);
+                if (!tr.is_trigger) {
+                    ui_ctx.same_line();
+                    ui_ctx.checkbox("期望为真", tr.expected_value);
+                }
+            } else {
+                ui_ctx.drag_float("阈值", tr.threshold, 0.05f, -50.0f, 50.0f, "%.2f");
+            }
+        }
+        ui_ctx.drag_float("混合时长(s)", tr.blend_duration, 0.01f, 0.0f, 2.0f, "%.2f");
+        ui_ctx.checkbox("启用退出时间", tr.has_exit_time);
+        if (tr.has_exit_time) {
+            ui_ctx.slider_float("退出进度", tr.exit_time_normalized, 0.0f, 1.0f, "%.2f");
+        }
+        ui_ctx.slider_int("打断优先级", tr.priority, -10, 100);
+        ui_ctx.checkbox("允许打断当前混合", tr.can_interrupt);
+
+        if (ui_ctx.collapsing_header(std::format("额外 AND 条件 ({})", tr.extra_conditions.size()), true)) {
+            if (ui_ctx.button("+ 添加条件")) {
+                tr.extra_conditions.push_back({"grounded", vx::engine::TransitionCompare::BoolOrTrigger, true, false, 0.0f});
+            }
+            for (vx::usize ei = 0; ei < tr.extra_conditions.size(); ++ei) {
+                auto& ec = tr.extra_conditions[ei];
+                ui_ctx.push_id(static_cast<vx::i32>(62000 + ei));
+                ui_ctx.text_input("参数##ecp", ec.param);
+                if (ui_ctx.begin_combo("比较##ecc", compare_label(ec.compare))) {
+                    for (int ci = 0; ci <= static_cast<int>(vx::engine::TransitionCompare::OnClipFinished); ++ci) {
+                        const auto cmp = static_cast<vx::engine::TransitionCompare>(ci);
+                        if (ui_ctx.selectable(compare_label(cmp), cmp == ec.compare)) ec.compare = cmp;
+                    }
+                    ui_ctx.end_combo();
+                }
+                if (ec.compare == vx::engine::TransitionCompare::BoolOrTrigger) {
+                    ui_ctx.checkbox("Trigger##ect", ec.is_trigger);
+                    if (!ec.is_trigger) {
+                        ui_ctx.same_line();
+                        ui_ctx.checkbox("为真##ece", ec.expected_value);
+                    }
+                } else if (ec.compare != vx::engine::TransitionCompare::OnClipFinished) {
+                    ui_ctx.drag_float("阈值##ecth", ec.threshold, 0.05f, -50.0f, 50.0f, "%.2f");
+                }
+                if (ui_ctx.button("移除")) {
+                    tr.extra_conditions.erase(tr.extra_conditions.begin() + static_cast<std::ptrdiff_t>(ei));
+                    ui_ctx.pop_id();
+                    break;
+                }
+                ui_ctx.pop_id();
+            }
+        }
+        if (ui_ctx.button("删除该转移")) {
+            auto before = scene().to_json();
+            sm.transitions.erase(sm.transitions.begin() + static_cast<std::ptrdiff_t>(ti));
+            anim_sm_selected_transition_ = -1;
+            push_scene_undo("删除状态机转移", before);
+        }
+    } else {
+        ui_ctx.label_wrapped("在底部「状态机图」中点击节点或连线进行编辑；从节点右侧圆点拖拽到其他节点即可连线。",
+                             {0.70f, 0.76f, 0.84f, 1.0f});
+    }
+
+    ui_ctx.separator();
+    if (ui_ctx.collapsing_header("状态机参数调试台", true)) {
+        ui_ctx.set_next_item_width(120.0f);
+        ui_ctx.text_input("##new_sm_param", anim_sm_new_param_name_);
+        ui_ctx.same_line(0.0f, 3.0f);
+        const char* types[] = {"Bool", "Float", "Trig"};
+        ui_ctx.set_next_item_width(60.0f);
+        if (ui_ctx.begin_combo("##new_sm_type", types[std::clamp(anim_sm_new_param_type_, 0, 2)])) {
+            for (int ti = 0; ti < 3; ++ti) {
+                if (ui_ctx.selectable(types[ti], anim_sm_new_param_type_ == ti)) anim_sm_new_param_type_ = ti;
+            }
+            ui_ctx.end_combo();
+        }
+        ui_ctx.same_line(0.0f, 3.0f);
+        if (ui_ctx.button("+ 添加") && !anim_sm_new_param_name_.empty()) {
+            if (anim_sm_new_param_type_ == 0) sm.set_bool(anim_sm_new_param_name_, false);
+            else if (anim_sm_new_param_type_ == 1) sm.set_float(anim_sm_new_param_name_, 0.0f);
+            else sm.fire_trigger(anim_sm_new_param_name_);
+        }
+
+        if (ui_ctx.begin_child("sm_params_list", {0.0f, 160.0f}, true)) {
+            std::vector<std::string> bkeys;
+            for (const auto& [k, _] : sm.bool_params) bkeys.push_back(k);
+            std::sort(bkeys.begin(), bkeys.end());
+            for (const auto& k : bkeys) {
+                bool v = sm.bool_params[k];
+                if (ui_ctx.checkbox(std::format("{} [B]", k), v)) {
+                    sm.bool_params[k] = v;
+                }
+            }
+            std::vector<std::string> fkeys;
+            for (const auto& [k, _] : sm.float_params) fkeys.push_back(k);
+            std::sort(fkeys.begin(), fkeys.end());
+            for (const auto& k : fkeys) {
+                vx::f32 v = sm.float_params[k];
+                if (ui_ctx.drag_float(std::format("{} [F]", k), v, 0.1f, -20.0f, 20.0f, "%.2f")) {
+                    sm.float_params[k] = v;
+                }
+            }
+            for (const char* trig : {"jump", "attack", "hit"}) {
+                if (ui_ctx.button(std::format("触发 {}", trig))) {
+                    sm.fire_trigger(trig);
+                    anim_sm_live_test_ = true;
+                    sm.active = true;
+                }
+                ui_ctx.same_line(0.0f, 4.0f);
+            }
+            ui_ctx.label("");
+            ui_ctx.end_child();
+        }
+    }
+}
+
+void VitaminXEditorApp::draw_anim_state_machine_canvas(
+    vx::ui::UiContext& ui_ctx,
+    vx::ecs::Entity target,
+    vx::engine::AnimatorComponent& anim) {
+    auto& sm = anim.state_machine;
+    if (!sm.states.empty()) {
+        bool any_missing = false;
+        for (const auto& s : sm.states) {
+            if (!s.has_editor_pos) { any_missing = true; break; }
+        }
+        if (any_missing) sm.auto_layout_editor_nodes();
+    }
+
+    if (ui_ctx.button("+ 状态##smc_add")) {
+        auto before = scene().to_json();
+        vx::engine::AnimationState st{};
+        st.name = std::format("State_{}", sm.states.size() + 1);
+        st.clip_index = std::min(anim.clip_index, anim.asset->clips.empty() ? 0u : anim.asset->clips.size() - 1u);
+        st.editor_pos = {60.0f + static_cast<vx::f32>(sm.states.size() % 4) * 200.0f,
+                         50.0f + static_cast<vx::f32>(sm.states.size() / 4) * 110.0f};
+        st.has_editor_pos = true;
+        sm.add_state(std::move(st));
+        anim_sm_selected_state_ = static_cast<int>(sm.states.size()) - 1;
+        anim_sm_selected_transition_ = -1;
+        anim_inspector_tab_ = 4;
+        push_scene_undo("添加状态机节点", before);
+    }
+    ui_ctx.same_line(0.0f, 4.0f);
+    if (ui_ctx.button("从角色模板生成##smc_tpl") && anim.asset) {
+        auto before = scene().to_json();
+        vx::engine::CharacterControllerComponent tmp_cc{};
+        const auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(target);
+        vx::engine::apply_character_locomotion(anim, cc ? *cc : tmp_cc);
+        sm.auto_layout_editor_nodes();
+        anim_sm_selected_state_ = sm.states.empty() ? -1 : 0;
+        anim_sm_selected_transition_ = -1;
+        anim_inspector_tab_ = 4;
+        push_scene_undo("生成角色状态机模板", before);
+    }
+    ui_ctx.same_line(0.0f, 4.0f);
+    if (ui_ctx.button("自动排布##smc_lay")) {
+        auto before = scene().to_json();
+        sm.auto_layout_editor_nodes();
+        push_scene_undo("自动排布状态机节点", before);
+    }
+    ui_ctx.same_line(0.0f, 4.0f);
+    if (ui_ctx.tool_button(anim_sm_live_test_ ? "停止试跑" : "实时试跑", anim_sm_live_test_)) {
+        anim_sm_live_test_ = !anim_sm_live_test_;
+        if (anim_sm_live_test_ && !sm.states.empty()) sm.active = true;
+    }
+    ui_ctx.same_line(0.0f, 8.0f);
+    ui_ctx.set_next_item_width(86.0f);
+    ui_ctx.slider_float("缩放##smz", anim_sm_zoom_, 0.5f, 1.8f, "%.1fx");
+    ui_ctx.same_line(0.0f, 8.0f);
+    ui_ctx.label(std::format("当前: {}  |  中键/右键拖动画布，节点右圆点拖向目标创建转移",
+                             sm.states.empty() ? "(空)" : sm.current_state_name()),
+                 {0.72f, 0.80f, 0.90f, 1.0f});
+
+    const auto avail = ui_ctx.content_region_avail();
+    const vx::f32 canvas_w = std::max(240.0f, avail.x - 4.0f);
+    const vx::f32 canvas_h = std::max(100.0f, avail.y - 4.0f);
+    const vx::math::Vec2 origin = ui_ctx.cursor_screen_pos();
+    const vx::math::Vec2 mouse = ui_ctx.mouse_pos();
+
+    ui_ctx.push_button_colors({0.07f, 0.08f, 0.11f, 1.0f}, {0.07f, 0.08f, 0.11f, 1.0f}, {0.07f, 0.08f, 0.11f, 1.0f});
+    ui_ctx.button("##sm_graph_canvas", {canvas_w, canvas_h});
+    ui_ctx.pop_button_colors();
+    const bool canvas_hovered = ui_ctx.is_item_hovered();
+
+    if (canvas_hovered && (ui_ctx.is_mouse_clicked(1) || ui_ctx.is_mouse_clicked(2))) {
+        anim_sm_panning_ = true;
+    }
+    if (!ui_ctx.is_mouse_down(1) && !ui_ctx.is_mouse_down(2)) anim_sm_panning_ = false;
+    if (anim_sm_panning_) {
+        const auto d = ui_ctx.mouse_delta();
+        anim_sm_pan_.x += d.x;
+        anim_sm_pan_.y += d.y;
+    }
+
+    auto to_screen = [&](vx::math::Vec2 p) -> vx::math::Vec2 {
+        return {origin.x + anim_sm_pan_.x + p.x * anim_sm_zoom_,
+                origin.y + anim_sm_pan_.y + p.y * anim_sm_zoom_};
+    };
+    auto to_world = [&](vx::math::Vec2 sp) -> vx::math::Vec2 {
+        return {(sp.x - origin.x - anim_sm_pan_.x) / std::max(0.1f, anim_sm_zoom_),
+                (sp.y - origin.y - anim_sm_pan_.y) / std::max(0.1f, anim_sm_zoom_)};
+    };
+
+    // 背景网格
+    const vx::f32 grid = 40.0f * anim_sm_zoom_;
+    if (grid >= 16.0f) {
+        for (vx::f32 gx = std::fmod(anim_sm_pan_.x, grid); gx < canvas_w; gx += grid) {
+            ui_ctx.draw_line({origin.x + gx, origin.y}, {origin.x + gx, origin.y + canvas_h},
+                             {0.14f, 0.17f, 0.22f, 0.55f}, 1.0f);
+        }
+        for (vx::f32 gy = std::fmod(anim_sm_pan_.y, grid); gy < canvas_h; gy += grid) {
+            ui_ctx.draw_line({origin.x, origin.y + gy}, {origin.x + canvas_w, origin.y + gy},
+                             {0.14f, 0.17f, 0.22f, 0.55f}, 1.0f);
+        }
+    }
+
+    const vx::math::Vec2 node_sz{168.0f * anim_sm_zoom_, 62.0f * anim_sm_zoom_};
+    auto find_state_idx = [&](std::string_view name) -> int {
+        for (vx::usize i = 0; i < sm.states.size(); ++i) {
+            if (sm.states[i].name == name) return static_cast<int>(i);
+        }
+        return -1;
+    };
+
+    // 绘制有向转移连线（支持双向错位与中点拾取）
+    int clicked_tr = -1;
+    for (vx::usize ti = 0; ti < sm.transitions.size(); ++ti) {
+        const auto& tr = sm.transitions[ti];
+        const int fi = find_state_idx(tr.from_state);
+        const int bi = find_state_idx(tr.to_state);
+        if (fi < 0 || bi < 0 || fi == bi) continue;
+        const auto& s_from = sm.states[static_cast<vx::usize>(fi)];
+        const auto& s_to = sm.states[static_cast<vx::usize>(bi)];
+        const vx::math::Vec2 a = to_screen(s_from.editor_pos) + vx::math::Vec2{node_sz.x * 0.5f, node_sz.y * 0.5f};
+        const vx::math::Vec2 b = to_screen(s_to.editor_pos) + vx::math::Vec2{node_sz.x * 0.5f, node_sz.y * 0.5f};
+        const vx::math::Vec2 d = b - a;
+        const vx::f32 len = std::max(1.0f, vx::math::length(d));
+        const vx::math::Vec2 dir{d.x / len, d.y / len};
+        const vx::math::Vec2 perp{-dir.y, dir.x};
+        const vx::f32 offset = 6.0f * anim_sm_zoom_;
+        const vx::math::Vec2 p0 = a + perp * offset;
+        const vx::math::Vec2 p1 = b + perp * offset;
+        const bool sel = (anim_sm_selected_transition_ == static_cast<int>(ti));
+        const vx::math::Color col = sel ? vx::math::Color{1.0f, 0.78f, 0.24f, 1.0f}
+                                        : vx::math::Color{0.56f, 0.66f, 0.80f, 0.85f};
+        ui_ctx.draw_line(p0, p1, col, sel ? 2.6f : 1.5f);
+
+        const vx::math::Vec2 mid = (p0 + p1) * 0.5f;
+        const vx::f32 ah = 7.0f * anim_sm_zoom_;
+        ui_ctx.draw_triangle_filled(mid + dir * ah,
+                                    mid - dir * (ah * 0.7f) + perp * (ah * 0.55f),
+                                    mid - dir * (ah * 0.7f) - perp * (ah * 0.55f),
+                                    col);
+        if (sel || sm.transitions.size() <= 24) {
+            std::string lbl = tr.condition_param;
+            if (tr.compare == vx::engine::TransitionCompare::OnClipFinished) lbl = "Done";
+            else if (tr.has_exit_time && lbl.empty()) lbl = std::format("Exit {:.0f}%", tr.exit_time_normalized * 100.0f);
+            if (tr.priority != 0) lbl += std::format(" P{}", tr.priority);
+            if (!lbl.empty()) {
+                ui_ctx.draw_text_at({mid.x + 4.0f, mid.y - 12.0f}, lbl, col);
+            }
+        }
+        if (canvas_hovered && ui_ctx.is_mouse_clicked(0) &&
+            vx::math::length(mouse - mid) <= 12.0f * anim_sm_zoom_) {
+            clicked_tr = static_cast<int>(ti);
+        }
+    }
+
+    // 正在拖拽的新连线预览
+    if (anim_sm_connect_from_ >= 0 && static_cast<vx::usize>(anim_sm_connect_from_) < sm.states.size()) {
+        const auto& sf = sm.states[static_cast<vx::usize>(anim_sm_connect_from_)];
+        const auto port = to_screen(sf.editor_pos) + vx::math::Vec2{node_sz.x, node_sz.y * 0.5f};
+        ui_ctx.draw_line(port, mouse, {1.0f, 0.72f, 0.22f, 1.0f}, 2.2f);
+    }
+
+    // 交互与绘制状态节点
+    int hit_node = -1;
+    int hit_port = -1;
+    for (vx::usize si = 0; si < sm.states.size(); ++si) {
+        const auto& st = sm.states[si];
+        const vx::math::Vec2 pmin = to_screen(st.editor_pos);
+        const vx::math::Vec2 pmax = pmin + node_sz;
+        const vx::math::Vec2 port = {pmax.x, pmin.y + node_sz.y * 0.5f};
+        const bool is_cur = (sm.active && sm.current_state == si);
+        const bool is_sel = (anim_sm_selected_state_ == static_cast<int>(si));
+        const bool is_bs = (st.blend_space_index >= 0 &&
+                            static_cast<vx::usize>(st.blend_space_index) < anim.blend_spaces.size());
+
+        if (canvas_hovered && vx::math::length(mouse - port) <= 10.0f * anim_sm_zoom_) {
+            hit_port = static_cast<int>(si);
+        } else if (canvas_hovered &&
+                   mouse.x >= pmin.x && mouse.x <= pmax.x &&
+                   mouse.y >= pmin.y && mouse.y <= pmax.y) {
+            hit_node = static_cast<int>(si);
+        }
+
+        const vx::math::Color bg = is_cur ? vx::math::Color{0.14f, 0.26f, 0.20f, 0.96f}
+                                          : (is_bs ? vx::math::Color{0.14f, 0.19f, 0.28f, 0.95f}
+                                                   : vx::math::Color{0.15f, 0.16f, 0.19f, 0.95f});
+        const vx::math::Color border = is_sel ? vx::math::Color{1.0f, 0.78f, 0.24f, 1.0f}
+                                              : (is_cur ? vx::math::Color{0.28f, 0.90f, 0.48f, 1.0f}
+                                                        : vx::math::Color{0.38f, 0.44f, 0.54f, 0.95f});
+        ui_ctx.draw_rect_filled(pmin, pmax, bg, 6.0f);
+        ui_ctx.draw_rect(pmin, pmax, border, 6.0f, (is_sel || is_cur) ? 2.2f : 1.2f);
+        std::string title = st.name;
+        if (st.root_motion) title += " [RM]";
+        ui_ctx.draw_text_at({pmin.x + 8.0f, pmin.y + 8.0f}, title,
+                            is_cur ? vx::math::Color{0.62f, 1.0f, 0.72f, 1.0f}
+                                   : vx::math::Color{0.92f, 0.94f, 0.98f, 1.0f});
+        std::string sub;
+        if (is_bs) {
+            sub = std::format("[BS] {}", anim.blend_spaces[static_cast<vx::usize>(st.blend_space_index)].name);
+        } else if (anim.asset && st.clip_index < anim.asset->clips.size()) {
+            sub = anim.asset->clips[st.clip_index].name;
+        }
+        if (sub.size() > 20) sub.resize(20);
+        ui_ctx.draw_text_at({pmin.x + 8.0f, pmin.y + 28.0f}, sub, {0.68f, 0.74f, 0.84f, 0.95f});
+
+        // 当前运行状态进度条
+        if (is_cur && anim.asset && !anim.asset->clips.empty()) {
+            const vx::f32 frac = is_bs ? anim.blend_phase
+                                       : vx::math::saturate(anim.time_sec / std::max(anim.asset->clips[std::min(anim.clip_index, anim.asset->clips.size() - 1u)].duration, 1e-4f));
+            const vx::f32 bar_y = pmax.y - 8.0f;
+            ui_ctx.draw_rect_filled({pmin.x + 8.0f, bar_y}, {pmax.x - 8.0f, bar_y + 4.0f}, {0.08f, 0.12f, 0.10f, 1.0f}, 2.0f);
+            ui_ctx.draw_rect_filled({pmin.x + 8.0f, bar_y},
+                                    {pmin.x + 8.0f + (node_sz.x - 16.0f) * frac, bar_y + 4.0f},
+                                    {0.30f, 0.92f, 0.50f, 1.0f}, 2.0f);
+        }
+
+        // 右侧连线输出圆点
+        ui_ctx.draw_circle_filled(port, 5.5f * anim_sm_zoom_,
+                                  (hit_port == static_cast<int>(si)) ? vx::math::Color{1.0f, 0.80f, 0.25f, 1.0f}
+                                                                     : vx::math::Color{0.58f, 0.72f, 0.90f, 0.95f},
+                                  10);
+    }
+
+    if (canvas_hovered && ui_ctx.is_mouse_clicked(0)) {
+        if (hit_port >= 0) {
+            anim_sm_connect_from_ = hit_port;
+        } else if (hit_node >= 0) {
+            anim_sm_selected_state_ = hit_node;
+            anim_sm_selected_transition_ = -1;
+            anim_sm_dragging_state_ = hit_node;
+            anim_inspector_tab_ = 4;
+            const auto wp = to_world(mouse);
+            anim_sm_drag_offset_ = sm.states[static_cast<vx::usize>(hit_node)].editor_pos - wp;
+            anim_drag_before_json_ = scene().to_json();
+        } else if (clicked_tr >= 0) {
+            anim_sm_selected_transition_ = clicked_tr;
+            anim_sm_selected_state_ = -1;
+            anim_inspector_tab_ = 4;
+        }
+    }
+    if (ui_ctx.is_mouse_down(0) && anim_sm_dragging_state_ >= 0 &&
+        static_cast<vx::usize>(anim_sm_dragging_state_) < sm.states.size()) {
+        auto& st = sm.states[static_cast<vx::usize>(anim_sm_dragging_state_)];
+        st.editor_pos = to_world(mouse) + anim_sm_drag_offset_;
+        st.has_editor_pos = true;
+    }
+    if (!ui_ctx.is_mouse_down(0)) {
+        if (anim_sm_connect_from_ >= 0 && hit_node >= 0 && hit_node != anim_sm_connect_from_ &&
+            static_cast<vx::usize>(anim_sm_connect_from_) < sm.states.size() &&
+            static_cast<vx::usize>(hit_node) < sm.states.size()) {
+            auto before = scene().to_json();
+            vx::engine::AnimationTransition tr{};
+            tr.from_state = sm.states[static_cast<vx::usize>(anim_sm_connect_from_)].name;
+            tr.to_state = sm.states[static_cast<vx::usize>(hit_node)].name;
+            tr.blend_duration = 0.2f;
+            sm.add_transition(std::move(tr));
+            anim_sm_selected_transition_ = static_cast<int>(sm.transitions.size()) - 1;
+            anim_sm_selected_state_ = -1;
+            anim_inspector_tab_ = 4;
+            push_scene_undo("创建状态机转移连线", before);
+        }
+        if (anim_sm_dragging_state_ >= 0) {
+            push_scene_undo("移动状态机节点", anim_drag_before_json_);
+        }
+        anim_sm_dragging_state_ = -1;
+        anim_sm_connect_from_ = -1;
+    }
+}
+
 void VitaminXEditorApp::draw_anim_timeline_panel(vx::ui::UiContext& ui_ctx) {
     if (!ui_ctx.begin_window("动画时间轴###Assets", {10.0f, 520.0f}, {1260.0f, 180.0f}, &show_assets_)) return;
 
     const auto target = resolve_anim_target_entity();
     auto* anim = target.is_valid() ? scene().world().try_get<vx::engine::AnimatorComponent>(target) : nullptr;
     if (!anim || !anim->asset || anim->asset->clips.empty()) {
-        ui_ctx.label("选择带有动画剪辑的角色后即可使用时间轴、关键帧查看与事件编辑");
+        ui_ctx.label("选择带有动画剪辑的角色后即可使用时间轴、关键帧查看、事件编辑与状态机图");
+        ui_ctx.end_window();
+        return;
+    }
+
+    if (ui_ctx.tool_button("时间轴", anim_bottom_mode_ == 0)) anim_bottom_mode_ = 0;
+    ui_ctx.same_line(0.0f, 4.0f);
+    if (ui_ctx.tool_button("状态机图", anim_bottom_mode_ == 1)) {
+        anim_bottom_mode_ = 1;
+        anim_inspector_tab_ = 4;
+    }
+    ui_ctx.same_line(0.0f, 12.0f);
+
+    if (anim_bottom_mode_ == 1) {
+        draw_anim_state_machine_canvas(ui_ctx, target, *anim);
         ui_ctx.end_window();
         return;
     }

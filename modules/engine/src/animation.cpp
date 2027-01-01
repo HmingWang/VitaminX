@@ -230,6 +230,54 @@ void AnimationStateMachine::add_transition(AnimationTransition transition) {
     transitions.push_back(std::move(transition));
 }
 
+bool AnimationStateMachine::remove_state(usize state_index) {
+    if (state_index >= states.size()) return false;
+    const std::string removed_name = states[state_index].name;
+    states.erase(states.begin() + static_cast<std::ptrdiff_t>(state_index));
+    std::erase_if(transitions, [&](const AnimationTransition& tr) {
+        return tr.from_state == removed_name || tr.to_state == removed_name;
+    });
+    if (states.empty()) {
+        current_state = 0;
+        active = false;
+    } else if (current_state > state_index) {
+        --current_state;
+    } else if (current_state >= states.size()) {
+        current_state = states.size() - 1u;
+    }
+    return true;
+}
+
+bool AnimationStateMachine::rename_state(usize state_index, std::string_view new_name) {
+    if (state_index >= states.size()) return false;
+    const std::string trimmed = trim_ascii_whitespace(new_name);
+    if (trimmed.empty()) return false;
+    for (usize i = 0; i < states.size(); ++i) {
+        if (i != state_index && states[i].name == trimmed) return false;
+    }
+    const std::string old_name = states[state_index].name;
+    if (old_name == trimmed) return true;
+    states[state_index].name = trimmed;
+    for (auto& tr : transitions) {
+        if (tr.from_state == old_name) tr.from_state = trimmed;
+        if (tr.to_state == old_name) tr.to_state = trimmed;
+    }
+    return true;
+}
+
+void AnimationStateMachine::auto_layout_editor_nodes() {
+    if (states.empty()) return;
+    const usize cols = std::max<usize>(3u, static_cast<usize>(std::ceil(std::sqrt(static_cast<f32>(states.size())))));
+    constexpr f32 kStepX = 210.0f;
+    constexpr f32 kStepY = 115.0f;
+    for (usize i = 0; i < states.size(); ++i) {
+        const usize r = i / cols;
+        const usize c = i % cols;
+        states[i].editor_pos = {40.0f + static_cast<f32>(c) * kStepX, 40.0f + static_cast<f32>(r) * kStepY};
+        states[i].has_editor_pos = true;
+    }
+}
+
 void AnimationStateMachine::set_bool(std::string_view name, bool value) {
     bool_params.insert_or_assign(std::string{name}, value);
 }
@@ -1063,75 +1111,149 @@ math::Transform sample_channel_local_transform(
     return out;
 }
 
+usize find_root_motion_joint(const Skeleton& skeleton) noexcept {
+    if (skeleton.joints.empty()) return 0;
+    auto norm = [](std::string_view raw) {
+        std::string out;
+        out.reserve(raw.size());
+        for (char c : raw) {
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+        if (const auto pos = out.find_last_of(':'); pos != std::string::npos) {
+            out.erase(0, pos + 1u);
+        }
+        std::erase_if(out, [](char c) { return c == '_' || c == '.' || c == '-' || c == ' '; });
+        for (std::string_view prefix : {"mixamorig", "bip001", "bip01", "jbip", "def"}) {
+            if (out.starts_with(prefix)) out.erase(0, prefix.size());
+        }
+        return out;
+    };
+    const usize count = std::min(skeleton.joints.size(), kMaxSkinJoints);
+    for (const std::string_view key : {"root", "hips", "hip", "pelvis", "cpelvis"}) {
+        for (usize i = 0; i < count; ++i) {
+            if (norm(skeleton.joints[i].name) == key) {
+                return i;
+            }
+        }
+    }
+    return 0;
+}
+
 void advance_animator(AnimatorComponent& anim, f32 dt) {
     anim.fired_events.clear();
+    anim.root_motion_delta = math::Vec3::zero();
     if (!anim.asset || anim.asset->clips.empty()) return;
 
     const auto& clips = anim.asset->clips;
-    // 1. 驱动动画状态机转移
+    // 1. 驱动动画状态机转移（支持优先级排序、退出时间门控、打断保护与多条件 AND）
     if (anim.state_machine.active && !anim.state_machine.states.empty()) {
         auto& sm = anim.state_machine;
         sm.current_state = std::min(sm.current_state, sm.states.size() - 1u);
-        const std::string_view cur_name = sm.states[sm.current_state].name;
-        for (const auto& tr : sm.transitions) {
+        const auto& cur_state = sm.states[sm.current_state];
+        const std::string_view cur_name = cur_state.name;
+        const bool cur_is_bs = (cur_state.blend_space_index >= 0 &&
+                                static_cast<usize>(cur_state.blend_space_index) < anim.blend_spaces.size());
+        const f32 cur_dur = (anim.clip_index < clips.size())
+                                ? std::max(clips[anim.clip_index].duration, 1e-4f)
+                                : 1.0f;
+        const f32 norm_time = cur_is_bs ? anim.blend_phase : math::saturate(anim.time_sec / cur_dur);
+
+        std::vector<usize> order(sm.transitions.size());
+        std::iota(order.begin(), order.end(), 0u);
+        std::stable_sort(order.begin(), order.end(), [&](usize a, usize b) {
+            return sm.transitions[a].priority > sm.transitions[b].priority;
+        });
+
+        auto check_cond = [&](std::string_view param, TransitionCompare cmp,
+                              bool expected, bool is_trig, f32 threshold,
+                              std::vector<std::string>& matched_triggers) -> bool {
+            switch (cmp) {
+            case TransitionCompare::BoolOrTrigger:
+                if (is_trig) {
+                    if (sm.triggers.find(std::string{param}) != sm.triggers.end()) {
+                        matched_triggers.emplace_back(param);
+                        return true;
+                    }
+                    return false;
+                }
+                if (auto it = sm.bool_params.find(std::string{param}); it != sm.bool_params.end()) {
+                    return it->second == expected;
+                }
+                return false;
+            case TransitionCompare::FloatGreater:
+                return sm.get_float(param) > threshold;
+            case TransitionCompare::FloatLess:
+                return sm.get_float(param) < threshold;
+            case TransitionCompare::FloatGreaterEqual:
+                return sm.get_float(param) >= threshold;
+            case TransitionCompare::FloatLessEqual:
+                return sm.get_float(param) <= threshold;
+            case TransitionCompare::OnClipFinished:
+                return !anim.looping && anim.clip_index < clips.size() && (anim.time_sec >= cur_dur - 1e-4f);
+            }
+            return false;
+        };
+
+        for (const usize ti : order) {
+            const auto& tr = sm.transitions[ti];
             if (!tr.from_state.empty() && tr.from_state != "*" && tr.from_state != cur_name) {
                 continue;
             }
-            // 跳过通配符导致的自转移，防止误消费 trigger 或阻断后续转移
             if (tr.to_state == cur_name) {
                 continue;
             }
-            bool matched = false;
-            switch (tr.compare) {
-            case TransitionCompare::BoolOrTrigger:
-                if (tr.is_trigger) {
-                    if (auto it = sm.triggers.find(tr.condition_param); it != sm.triggers.end()) {
-                        matched = true;
-                        sm.triggers.erase(it);
-                    }
-                } else {
-                    if (auto it = sm.bool_params.find(tr.condition_param); it != sm.bool_params.end()) {
-                        matched = (it->second == tr.expected_value);
-                    }
-                }
-                break;
-            case TransitionCompare::FloatGreater:
-                matched = (sm.get_float(tr.condition_param) > tr.threshold);
-                break;
-            case TransitionCompare::FloatLess:
-                matched = (sm.get_float(tr.condition_param) < tr.threshold);
-                break;
-            case TransitionCompare::FloatGreaterEqual:
-                matched = (sm.get_float(tr.condition_param) >= tr.threshold);
-                break;
-            case TransitionCompare::FloatLessEqual:
-                matched = (sm.get_float(tr.condition_param) <= tr.threshold);
-                break;
-            case TransitionCompare::OnClipFinished:
-                if (!anim.looping && anim.clip_index < clips.size()) {
-                    const f32 dur = std::max(clips[anim.clip_index].duration, 1e-4f);
-                    matched = (anim.time_sec >= dur - 1e-4f);
-                }
-                break;
+            if (anim.blending && !tr.can_interrupt) {
+                continue;
             }
+            if (tr.has_exit_time) {
+                const f32 req = std::clamp(tr.exit_time_normalized, 0.0f, 1.0f);
+                if (norm_time < req - 1e-4f) {
+                    continue;
+                }
+            }
+
+            // 两阶段判定：先只读校验主条件与全部额外 AND 条件，避免失败时误消费 trigger
+            std::vector<std::string> matched_triggers;
+            const bool pure_exit_time = tr.has_exit_time && tr.condition_param.empty() &&
+                                        tr.compare == TransitionCompare::BoolOrTrigger &&
+                                        tr.extra_conditions.empty();
+            bool matched = pure_exit_time ||
+                           check_cond(tr.condition_param, tr.compare, tr.expected_value,
+                                      tr.is_trigger, tr.threshold, matched_triggers);
             if (matched) {
-                bool switched = false;
-                for (usize si = 0; si < sm.states.size(); ++si) {
-                    if (sm.states[si].name == tr.to_state && si != sm.current_state) {
-                        sm.current_state = si;
-                        const auto& target = sm.states[si];
-                        const bool old_looping = anim.looping;
-                        anim.speed = target.speed;
-                        anim.looping = target.looping;
-                        anim.crossfade_to(target.clip_index, tr.blend_duration);
-                        anim.prev_looping = old_looping;
-                        switched = true;
+                for (const auto& ec : tr.extra_conditions) {
+                    if (!check_cond(ec.param, ec.compare, ec.expected_value,
+                                    ec.is_trigger, ec.threshold, matched_triggers)) {
+                        matched = false;
                         break;
                     }
                 }
-                if (switched) {
+            }
+            if (!matched) {
+                continue;
+            }
+
+            bool switched = false;
+            for (usize si = 0; si < sm.states.size(); ++si) {
+                if (sm.states[si].name == tr.to_state && si != sm.current_state) {
+                    for (const auto& tk : matched_triggers) {
+                        sm.triggers.erase(tk);
+                    }
+                    sm.current_state = si;
+                    const auto& target = sm.states[si];
+                    const bool old_looping = anim.looping;
+                    anim.speed = target.speed;
+                    anim.looping = target.looping;
+                    anim.root_motion_enabled = target.root_motion;
+                    anim.has_prev_root_pos_ = false;
+                    anim.crossfade_to(target.clip_index, tr.blend_duration);
+                    anim.prev_looping = old_looping;
+                    switched = true;
                     break;
                 }
+            }
+            if (switched) {
+                break;
             }
         }
     }
@@ -1141,6 +1263,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
     if (anim.state_machine.active && !anim.state_machine.states.empty()) {
         const auto& st = anim.state_machine.states[std::min(anim.state_machine.current_state,
                                                             anim.state_machine.states.size() - 1u)];
+        anim.root_motion_enabled = st.root_motion;
         if (st.blend_space_index >= 0 && static_cast<usize>(st.blend_space_index) < anim.blend_spaces.size()) {
             active_bs = &anim.blend_spaces[static_cast<usize>(st.blend_space_index)];
         }
@@ -1149,13 +1272,15 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         active_bs = &anim.blend_spaces[static_cast<usize>(anim.active_blend_space)];
     }
 
+    std::vector<math::Transform> base_locals;
+    bool base_wrapped = false;
+
     if (active_bs != nullptr) {
         const f32 px = anim.state_machine.get_float(active_bs->param_x);
         const f32 py = (active_bs->type == BlendSpaceType::Blend2D)
                            ? anim.state_machine.get_float(active_bs->param_y)
                            : 0.0f;
-        std::vector<math::Transform> bs_locals;
-        advance_blend_space_locals(anim, *active_bs, {px, py}, dt, bs_locals);
+        advance_blend_space_locals(anim, *active_bs, {px, py}, dt, base_locals);
 
         if (anim.blending && anim.prev_clip_index < clips.size()) {
             const auto& prev_clip = clips[anim.prev_clip_index];
@@ -1172,34 +1297,32 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                                   : 1.0f;
             std::vector<math::Transform> prev_locals;
             sample_clip_locals(anim.asset->skeleton, prev_clip, anim.prev_time_sec, prev_locals, false);
-            const usize joint_count = std::min(bs_locals.size(), prev_locals.size());
-            for (usize i = 0; i < joint_count; ++i) {
-                bs_locals[i].position = math::lerp(prev_locals[i].position, bs_locals[i].position, alpha);
-                bs_locals[i].rotation = math::slerp(prev_locals[i].rotation, bs_locals[i].rotation, alpha);
-                bs_locals[i].scale = math::lerp(prev_locals[i].scale, bs_locals[i].scale, alpha);
+            const usize jc = std::min(base_locals.size(), prev_locals.size());
+            for (usize i = 0; i < jc; ++i) {
+                base_locals[i].position = math::lerp(prev_locals[i].position, base_locals[i].position, alpha);
+                base_locals[i].rotation = math::slerp(prev_locals[i].rotation, base_locals[i].rotation, alpha);
+                base_locals[i].scale = math::lerp(prev_locals[i].scale, base_locals[i].scale, alpha);
             }
             if (alpha >= 1.0f) {
                 anim.blending = false;
             }
         }
-        finalize_palette(anim.asset->skeleton, bs_locals, anim.bone_palette, &anim.global_bone_poses);
     } else {
         anim.last_blend_weights.clear();
         anim.clip_index = std::min(anim.clip_index, clips.size() - 1u);
         const auto& clip = clips[anim.clip_index];
         const f32 prev_t = anim.time_sec;
-        bool wrapped = false;
 
         if (anim.playing && dt > 0.0f) {
             anim.time_sec += dt * anim.speed;
             const f32 dur = std::max(clip.duration, 1e-4f);
             if (anim.looping && anim.time_sec >= dur) {
                 anim.time_sec = std::fmod(anim.time_sec, dur);
-                wrapped = true;
+                base_wrapped = true;
             } else if (!anim.looping && anim.time_sec > dur) {
                 anim.time_sec = dur;
             }
-            collect_crossed_events(clip, prev_t, anim.time_sec, wrapped, anim.fired_events);
+            collect_crossed_events(clip, prev_t, anim.time_sec, base_wrapped, anim.fired_events);
             if (!anim.fired_events.empty()) {
                 anim.last_event_name = anim.fired_events.back();
                 anim.event_count += static_cast<u64>(anim.fired_events.size());
@@ -1207,6 +1330,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         }
 
         // 2. 更新交叉淡入淡出混合
+        sample_clip_locals(anim.asset->skeleton, clip, anim.time_sec, base_locals, false);
         if (anim.blending && anim.prev_clip_index < clips.size()) {
             const auto& prev_clip = clips[anim.prev_clip_index];
             if (anim.playing && dt > 0.0f && prev_clip.duration > 1e-4f) {
@@ -1220,27 +1344,52 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             const f32 alpha = anim.blend_duration > 1e-4f
                                   ? math::saturate(anim.blend_elapsed / anim.blend_duration)
                                   : 1.0f;
-            evaluate_blended_animation(
-                anim.asset->skeleton,
-                prev_clip, anim.prev_time_sec,
-                clip, anim.time_sec,
-                alpha,
-                anim.bone_palette,
-                &anim.global_bone_poses,
-                false,
-                false);
+            std::vector<math::Transform> prev_locals;
+            sample_clip_locals(anim.asset->skeleton, prev_clip, anim.prev_time_sec, prev_locals, false);
+            const usize jc = std::min(base_locals.size(), prev_locals.size());
+            for (usize i = 0; i < jc; ++i) {
+                base_locals[i].position = math::lerp(prev_locals[i].position, base_locals[i].position, alpha);
+                base_locals[i].rotation = math::slerp(prev_locals[i].rotation, base_locals[i].rotation, alpha);
+                base_locals[i].scale = math::lerp(prev_locals[i].scale, base_locals[i].scale, alpha);
+            }
             if (alpha >= 1.0f) {
                 anim.blending = false;
             }
-        } else {
-            evaluate_animation_ex(
-                anim.asset->skeleton,
-                clip, anim.time_sec,
-                anim.bone_palette,
-                &anim.global_bone_poses,
-                false);
         }
     }
+
+    // 3. Root Motion 提取（仅提取水平增量并归零根骨骼局部水平位移，保留垂直起伏）
+    if (anim.root_motion_enabled && !base_locals.empty() && anim.clip_index < clips.size()) {
+        const usize root_j = find_root_motion_joint(anim.asset->skeleton);
+        if (root_j < base_locals.size()) {
+            const math::Vec3 cur_pos = base_locals[root_j].position;
+            if (anim.has_prev_root_pos_ && anim.prev_root_clip_ == anim.clip_index) {
+                math::Vec3 delta = cur_pos - anim.prev_root_pos_;
+                if (active_bs == nullptr && (base_wrapped || anim.time_sec < anim.prev_root_time_)) {
+                    const auto& c = clips[anim.clip_index];
+                    std::vector<math::Transform> start_locals, end_locals;
+                    sample_clip_locals(anim.asset->skeleton, c, 0.0f, start_locals, false);
+                    sample_clip_locals(anim.asset->skeleton, c, c.duration, end_locals, false);
+                    if (root_j < start_locals.size() && root_j < end_locals.size()) {
+                        delta = (end_locals[root_j].position - anim.prev_root_pos_) +
+                                (cur_pos - start_locals[root_j].position);
+                    }
+                }
+                anim.root_motion_delta = {delta.x, 0.0f, delta.z};
+            }
+            anim.prev_root_pos_ = cur_pos;
+            anim.has_prev_root_pos_ = true;
+            anim.prev_root_clip_ = anim.clip_index;
+            anim.prev_root_time_ = anim.time_sec;
+            const math::Vec3 rest_pos = anim.asset->skeleton.joints[root_j].rest_local.position;
+            base_locals[root_j].position.x = rest_pos.x;
+            base_locals[root_j].position.z = rest_pos.z;
+        }
+    } else {
+        anim.has_prev_root_pos_ = false;
+    }
+
+    finalize_palette(anim.asset->skeleton, base_locals, anim.bone_palette, &anim.global_bone_poses);
 
     // 物理骨骼（_Phy）：孤立节点保留轻量质点惯性；链式节点启用定长阻尼摆 + 自动人体胶囊防穿模碰撞。
     const auto& joints = anim.asset->skeleton.joints;

@@ -3806,6 +3806,18 @@ void step_character_controller(
     }
 
     const math::Vec3 capsule_center = tf.local.position + center_offset;
+    // 若动画启用了 Root Motion，将局部水平增量按当前朝向旋到世界空间并叠加进水平速度
+    if (anim && anim->root_motion_enabled && dt > 1e-5f &&
+        math::length_sq(anim->root_motion_delta) > 1e-8f) {
+        const f32 s = std::sin(cc.facing_yaw_rad);
+        const f32 c = std::cos(cc.facing_yaw_rad);
+        const math::Vec3 rm = anim->root_motion_delta;
+        const f32 wx = rm.x * c + rm.z * s;
+        const f32 wz = -rm.x * s + rm.z * c;
+        new_horiz.x += wx / dt;
+        new_horiz.y += wz / dt;
+        anim->root_motion_delta = math::Vec3::zero();
+    }
     // 陡岸上若每帧只提交水平速度，法线投影会不断削弱前进分量。
     // 将已接地的上行步沿坡面展开，限制每秒爬升，越过坡顶不继承上抛速度。
     auto step_velocity = cc.velocity;
