@@ -9,9 +9,11 @@
 //   SkinnedSubMesh, GpuSkinnedSubMesh, MorphDelta, MorphTargetChannel
 //   AnimationEvent, AnimationChannel, AnimationClip
 //   SkeletonAsset, GpuSkinnedMesh, AnimationStateMachine
+//   BlendSpaceType, BlendSpaceSample, BlendSpaceWeight, BlendSpace
 //   LookAtIkConfig, FootIkConfig, FacialExpressionState, SpringPhysicsConfig
 //   SkinnedLoadResult, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation()
+//   compute_blend_space_weights(), evaluate_multi_blended_animation(), evaluate_blend_space_step()
 //   clip_stable_id(), ensure_clip_ids(), clone_animation_asset()
 //   find_clip_by_id(), find_clip_by_display_name(), find_clip_index()
 //   apply_animator_clip_overrides(), rename_animator_clip(), delete_animator_clip()
@@ -198,12 +200,48 @@ struct GpuSkinnedMesh {
     std::vector<GpuSkinnedSubMesh> submeshes{};
 };
 
+// 1D / 2D Blend Space 混合空间类型
+enum class BlendSpaceType : u8 {
+    Blend1D = 0, // 一维标量连续混合（如 speed: Idle -> Walk -> Run -> Sprint）
+    Blend2D = 1, // 二维笛卡尔方向混合（如 move_x / move_y: 八方向移动 + 待机）
+};
+
+// Blend Space 采样点定义
+struct BlendSpaceSample {
+    std::string clip_id{};           // 剪辑稳定 ID（优先按 find_clip_by_id 查找，兼容显示名）
+    math::Vec2 position{0.0f, 0.0f}; // 1D 使用 x；2D 使用 (x=右正左负, y=前正后负)
+    f32 speed_scale{1.0f};           // 播放速率倍率
+    bool sync_phase{true};           // 是否参与归一化步态相位同步（Idle 通常设 false）
+};
+
+// Blend Space 单帧求值权重项
+struct BlendSpaceWeight {
+    usize sample_index{0};
+    usize clip_index{0};
+    f32 weight{0.0f};
+    bool sync_phase{true};
+    f32 speed_scale{1.0f};
+};
+
+// 1D / 2D 连续动作混合空间
+struct BlendSpace {
+    std::string name{"Locomotion"};
+    BlendSpaceType type{BlendSpaceType::Blend1D};
+    std::string param_x{"speed"};
+    std::string param_y{"move_y"};
+    math::Vec2 min_bounds{0.0f, 0.0f};
+    math::Vec2 max_bounds{10.0f, 10.0f};
+    bool phase_sync{true};
+    std::vector<BlendSpaceSample> samples{};
+};
+
 // 轻量动画状态机状态与转移规则
 struct AnimationState {
     std::string name{};
     usize clip_index{0};
     f32 speed{1.0f};
     bool looping{true};
+    i32 blend_space_index{-1}; // >= 0 时由 anim.blend_spaces[blend_space_index] 驱动连续混合
 };
 
 // 动画状态机转移比较方式
@@ -355,6 +393,12 @@ struct AnimatorComponent {
     f32 blend_duration{0.25f};
 
     AnimationStateMachine state_machine{};
+    // Blend Space 资产与运行态（步态相位与权重）
+    std::vector<BlendSpace> blend_spaces{};
+    i32 active_blend_space{-1}; // 非状态机模式下直接激活的 Blend Space 索引（-1 表示未启用）
+    f32 blend_phase{0.0f};      // 归一化步态同步相位 [0, 1)
+    f32 blend_unsynced_time{0.0f};
+    std::vector<BlendSpaceWeight> last_blend_weights{}; // 最近一帧生效的混合权重（供编辑器与调试查看）
     std::vector<std::string> fired_events{};
     std::string last_event_name{};
     u64 event_count{0};
@@ -437,6 +481,29 @@ void evaluate_blended_animation(
     std::array<math::Mat4, kMaxSkinJoints>* out_global_poses = nullptr,
     bool looping_a = false,
     bool looping_b = false);
+
+// 计算 1D / 2D Blend Space 在输入坐标下的归一化权重（最多保留 4 个主权重，总和为 1）
+std::vector<BlendSpaceWeight> compute_blend_space_weights(
+    const SkeletonAsset& asset,
+    const BlendSpace& space,
+    math::Vec2 input);
+
+// 多剪辑局部 TRS 加权混合求值（位置/缩放线性加权，旋转半球对齐四元数加权）
+void evaluate_multi_blended_animation(
+    const Skeleton& skeleton,
+    std::span<const AnimationClip* const> clips,
+    std::span<const f32> times,
+    std::span<const f32> weights,
+    std::array<math::Mat4, kMaxSkinJoints>& out_palette,
+    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses = nullptr,
+    bool looping = false);
+
+// 推进并求值指定 Blend Space（处理归一化步态相位同步、主权重事件采集与骨骼姿态输出）
+void evaluate_blend_space_step(
+    AnimatorComponent& anim,
+    const BlendSpace& space,
+    math::Vec2 input,
+    f32 dt);
 
 // 推进单个 AnimatorComponent 的动态面部 Morph Targets 与自动眨眼
 void update_facial_morphs(AnimatorComponent& anim, f32 dt);

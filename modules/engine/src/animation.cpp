@@ -358,6 +358,324 @@ void evaluate_blended_animation(
     finalize_palette(skeleton, blended, out_palette, out_global_poses);
 }
 
+namespace {
+
+void sample_multi_blended_locals(
+    const Skeleton& skeleton,
+    std::span<const AnimationClip* const> clips,
+    std::span<const f32> times,
+    std::span<const f32> weights,
+    std::vector<math::Transform>& out_locals,
+    bool looping) {
+    const usize joint_count = std::min(skeleton.joints.size(), kMaxSkinJoints);
+    out_locals.resize(joint_count);
+    const usize n = std::min({clips.size(), times.size(), weights.size()});
+    if (n == 0 || joint_count == 0) {
+        for (usize i = 0; i < joint_count; ++i) out_locals[i] = skeleton.joints[i].rest_local;
+        return;
+    }
+
+    f32 w_sum = 0.0f;
+    for (usize k = 0; k < n; ++k) {
+        if (clips[k] && weights[k] > 1e-6f) w_sum += weights[k];
+    }
+    if (w_sum <= 1e-6f) {
+        for (usize i = 0; i < joint_count; ++i) out_locals[i] = skeleton.joints[i].rest_local;
+        return;
+    }
+
+    std::vector<math::Transform> sample_locals;
+    std::vector<math::Quat> ref_rots(joint_count, math::Quat::identity());
+    std::vector<math::Vec4> accum_rots(joint_count, {0.0f, 0.0f, 0.0f, 0.0f});
+    bool has_ref = false;
+
+    for (usize i = 0; i < joint_count; ++i) {
+        out_locals[i].position = math::Vec3::zero();
+        out_locals[i].scale = math::Vec3::zero();
+        out_locals[i].rotation = math::Quat::identity();
+    }
+
+    for (usize k = 0; k < n; ++k) {
+        if (!clips[k] || weights[k] <= 1e-6f) continue;
+        const f32 wk = weights[k] / w_sum;
+        sample_clip_locals(skeleton, *clips[k], times[k], sample_locals, looping);
+        for (usize i = 0; i < joint_count; ++i) {
+            out_locals[i].position += sample_locals[i].position * wk;
+            out_locals[i].scale += sample_locals[i].scale * wk;
+            math::Quat q = sample_locals[i].rotation.normalize();
+            if (!has_ref) {
+                ref_rots[i] = q;
+            } else {
+                const f32 dot = ref_rots[i].x * q.x + ref_rots[i].y * q.y +
+                                ref_rots[i].z * q.z + ref_rots[i].w * q.w;
+                if (dot < 0.0f) {
+                    q = {-q.x, -q.y, -q.z, -q.w};
+                }
+            }
+            accum_rots[i].x += q.x * wk;
+            accum_rots[i].y += q.y * wk;
+            accum_rots[i].z += q.z * wk;
+            accum_rots[i].w += q.w * wk;
+        }
+        has_ref = true;
+    }
+
+    for (usize i = 0; i < joint_count; ++i) {
+        const auto& a = accum_rots[i];
+        out_locals[i].rotation = math::Quat{a.x, a.y, a.z, a.w}.normalize();
+    }
+}
+
+void advance_blend_space_locals(
+    AnimatorComponent& anim,
+    const BlendSpace& space,
+    math::Vec2 input,
+    f32 dt,
+    std::vector<math::Transform>& out_locals) {
+    const auto& sk = anim.asset->skeleton;
+    const auto& clips = anim.asset->clips;
+    anim.last_blend_weights = compute_blend_space_weights(*anim.asset, space, input);
+    if (anim.last_blend_weights.empty()) {
+        sample_clip_locals(sk, clips[std::min(anim.clip_index, clips.size() - 1u)], anim.time_sec, out_locals, false);
+        return;
+    }
+
+    const f32 prev_phase = anim.blend_phase;
+    const f32 prev_unsynced = anim.blend_unsynced_time;
+    bool phase_wrapped = false;
+    bool unsynced_wrapped = false;
+
+    const auto& dominant = anim.last_blend_weights.front();
+    const auto& dom_clip = clips[dominant.clip_index];
+    const f32 dom_dur = std::max(dom_clip.duration, 1e-4f);
+    const f32 dom_speed_scale = std::max(0.05f, dominant.speed_scale);
+
+    // 计算参与相位同步项的加权有效周期，确保不同步速/周期的动作步态对齐
+    f32 sync_w_sum = 0.0f;
+    f32 eff_dur_sum = 0.0f;
+    if (space.phase_sync) {
+        for (const auto& bw : anim.last_blend_weights) {
+            if (!bw.sync_phase) continue;
+            const f32 d = clips[bw.clip_index].duration;
+            if (d <= 1e-4f) continue;
+            const f32 s = std::max(0.05f, bw.speed_scale);
+            sync_w_sum += bw.weight;
+            eff_dur_sum += bw.weight * (d / s);
+        }
+    }
+    const f32 eff_dur = (sync_w_sum > 1e-5f) ? std::max(1e-4f, eff_dur_sum / sync_w_sum) : (dom_dur / dom_speed_scale);
+
+    if (anim.playing && dt > 0.0f) {
+        const f32 adv = dt * anim.speed;
+        anim.blend_unsynced_time += adv;
+        if (space.phase_sync && sync_w_sum > 1e-5f) {
+            f32 next_phase = anim.blend_phase + adv / eff_dur;
+            if (next_phase >= 1.0f || next_phase < 0.0f) {
+                phase_wrapped = true;
+                next_phase = std::fmod(next_phase, 1.0f);
+                if (next_phase < 0.0f) next_phase += 1.0f;
+            }
+            anim.blend_phase = next_phase;
+        }
+        const f32 prev_u_t = std::fmod(std::max(0.0f, prev_unsynced * dom_speed_scale), dom_dur);
+        const f32 next_u_t = std::fmod(std::max(0.0f, anim.blend_unsynced_time * dom_speed_scale), dom_dur);
+        unsynced_wrapped = (next_u_t < prev_u_t);
+
+        const bool use_phase_for_dom = space.phase_sync && dominant.sync_phase && sync_w_sum > 1e-5f;
+        const f32 ev_prev = use_phase_for_dom ? (prev_phase * dom_dur) : prev_u_t;
+        const f32 ev_next = use_phase_for_dom ? (anim.blend_phase * dom_dur) : next_u_t;
+        const bool ev_wrap = use_phase_for_dom ? phase_wrapped : unsynced_wrapped;
+        collect_crossed_events(dom_clip, ev_prev, ev_next, ev_wrap, anim.fired_events);
+        if (!anim.fired_events.empty()) {
+            anim.last_event_name = anim.fired_events.back();
+            anim.event_count += static_cast<u64>(anim.fired_events.size());
+        }
+    }
+
+    std::vector<const AnimationClip*> bs_clips;
+    std::vector<f32> bs_times;
+    std::vector<f32> bs_weights;
+    bs_clips.reserve(anim.last_blend_weights.size());
+    bs_times.reserve(anim.last_blend_weights.size());
+    bs_weights.reserve(anim.last_blend_weights.size());
+    for (const auto& bw : anim.last_blend_weights) {
+        const auto& c = clips[bw.clip_index];
+        const f32 dur = std::max(c.duration, 1e-4f);
+        const f32 sp = std::max(0.05f, bw.speed_scale);
+        const bool use_phase = space.phase_sync && bw.sync_phase && sync_w_sum > 1e-5f;
+        f32 t = use_phase
+                    ? (anim.blend_phase * dur)
+                    : std::fmod(std::max(0.0f, anim.blend_unsynced_time * sp), dur);
+        if (t < 0.0f) t += dur;
+        bs_clips.push_back(&c);
+        bs_times.push_back(t);
+        bs_weights.push_back(bw.weight);
+    }
+
+    sample_multi_blended_locals(sk, bs_clips, bs_times, bs_weights, out_locals, true);
+    anim.clip_index = dominant.clip_index;
+    anim.time_sec = bs_times.front();
+}
+
+} // namespace
+
+std::vector<BlendSpaceWeight> compute_blend_space_weights(
+    const SkeletonAsset& asset,
+    const BlendSpace& space,
+    math::Vec2 input) {
+    struct ResolvedSample {
+        usize sample_index{};
+        usize clip_index{};
+        math::Vec2 pos{};
+        f32 speed_scale{1.0f};
+        bool sync_phase{true};
+    };
+
+    std::vector<ResolvedSample> resolved;
+    resolved.reserve(space.samples.size());
+    for (usize i = 0; i < space.samples.size(); ++i) {
+        const auto& s = space.samples[i];
+        const auto idx = find_clip_index(asset, s.clip_id);
+        if (!idx || *idx >= asset.clips.size()) continue;
+        resolved.push_back(ResolvedSample{
+            .sample_index = i,
+            .clip_index = *idx,
+            .pos = s.position,
+            .speed_scale = s.speed_scale,
+            .sync_phase = s.sync_phase,
+        });
+    }
+
+    std::vector<BlendSpaceWeight> out;
+    if (resolved.empty()) return out;
+    if (resolved.size() == 1u) {
+        out.push_back({resolved[0].sample_index, resolved[0].clip_index, 1.0f,
+                       resolved[0].sync_phase, resolved[0].speed_scale});
+        return out;
+    }
+
+    if (space.type == BlendSpaceType::Blend1D) {
+        std::sort(resolved.begin(), resolved.end(),
+                  [](const ResolvedSample& a, const ResolvedSample& b) { return a.pos.x < b.pos.x; });
+        const f32 x = input.x;
+        if (x <= resolved.front().pos.x) {
+            out.push_back({resolved.front().sample_index, resolved.front().clip_index, 1.0f,
+                           resolved.front().sync_phase, resolved.front().speed_scale});
+            return out;
+        }
+        if (x >= resolved.back().pos.x) {
+            out.push_back({resolved.back().sample_index, resolved.back().clip_index, 1.0f,
+                           resolved.back().sync_phase, resolved.back().speed_scale});
+            return out;
+        }
+        for (usize i = 0; i + 1u < resolved.size(); ++i) {
+            const auto& a = resolved[i];
+            const auto& b = resolved[i + 1u];
+            if (x >= a.pos.x && x <= b.pos.x) {
+                const f32 span = b.pos.x - a.pos.x;
+                const f32 t = (span > 1e-6f) ? math::saturate((x - a.pos.x) / span) : 0.0f;
+                const f32 wa = 1.0f - t;
+                const f32 wb = t;
+                if (wa > 1e-5f) out.push_back({a.sample_index, a.clip_index, wa, a.sync_phase, a.speed_scale});
+                if (wb > 1e-5f) out.push_back({b.sample_index, b.clip_index, wb, b.sync_phase, b.speed_scale});
+                std::sort(out.begin(), out.end(),
+                          [](const BlendSpaceWeight& l, const BlendSpaceWeight& r) { return l.weight > r.weight; });
+                return out;
+            }
+        }
+        return out;
+    }
+
+    // 2D Gradient Band Interpolation（Johansen 2009）
+    const usize n = resolved.size();
+    std::vector<f32> raw_w(n, 0.0f);
+    f32 sum_w = 0.0f;
+    for (usize i = 0; i < n; ++i) {
+        f32 min_h = 1.0f;
+        const math::Vec2 pi = resolved[i].pos;
+        const math::Vec2 v_ip = input - pi;
+        for (usize j = 0; j < n; ++j) {
+            if (i == j) continue;
+            const math::Vec2 v_ij = resolved[j].pos - pi;
+            const f32 len_sq = v_ij.x * v_ij.x + v_ij.y * v_ij.y;
+            if (len_sq <= 1e-8f) continue;
+            const f32 proj = (v_ip.x * v_ij.x + v_ip.y * v_ij.y) / len_sq;
+            const f32 h = std::clamp(1.0f - proj, 0.0f, 1.0f);
+            min_h = std::min(min_h, h);
+        }
+        raw_w[i] = min_h;
+        sum_w += min_h;
+    }
+
+    if (sum_w <= 1e-6f) {
+        usize nearest = 0;
+        f32 best_sq = std::numeric_limits<f32>::max();
+        for (usize i = 0; i < n; ++i) {
+            const math::Vec2 d = input - resolved[i].pos;
+            const f32 d_sq = d.x * d.x + d.y * d.y;
+            if (d_sq < best_sq) {
+                best_sq = d_sq;
+                nearest = i;
+            }
+        }
+        out.push_back({resolved[nearest].sample_index, resolved[nearest].clip_index, 1.0f,
+                       resolved[nearest].sync_phase, resolved[nearest].speed_scale});
+        return out;
+    }
+
+    for (usize i = 0; i < n; ++i) {
+        const f32 w = raw_w[i] / sum_w;
+        if (w > 1e-4f) {
+            out.push_back({resolved[i].sample_index, resolved[i].clip_index, w,
+                           resolved[i].sync_phase, resolved[i].speed_scale});
+        }
+    }
+    std::sort(out.begin(), out.end(),
+              [](const BlendSpaceWeight& a, const BlendSpaceWeight& b) { return a.weight > b.weight; });
+    if (out.size() > 4u) out.resize(4u);
+
+    f32 norm_sum = 0.0f;
+    for (const auto& bw : out) norm_sum += bw.weight;
+    if (norm_sum > 1e-6f) {
+        for (auto& bw : out) bw.weight /= norm_sum;
+    }
+    return out;
+}
+
+void evaluate_multi_blended_animation(
+    const Skeleton& skeleton,
+    std::span<const AnimationClip* const> clips,
+    std::span<const f32> times,
+    std::span<const f32> weights,
+    std::array<math::Mat4, kMaxSkinJoints>& out_palette,
+    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses,
+    bool looping) {
+    const usize joint_count = std::min(skeleton.joints.size(), kMaxSkinJoints);
+    if (joint_count == 0) {
+        out_palette.fill(math::Mat4::identity());
+        if (out_global_poses) out_global_poses->fill(math::Mat4::identity());
+        return;
+    }
+    std::vector<math::Transform> locals;
+    sample_multi_blended_locals(skeleton, clips, times, weights, locals, looping);
+    finalize_palette(skeleton, locals, out_palette, out_global_poses);
+}
+
+void evaluate_blend_space_step(
+    AnimatorComponent& anim,
+    const BlendSpace& space,
+    math::Vec2 input,
+    f32 dt) {
+    anim.fired_events.clear();
+    if (!anim.asset || anim.asset->clips.empty()) {
+        anim.last_blend_weights.clear();
+        return;
+    }
+    std::vector<math::Transform> bs_locals;
+    advance_blend_space_locals(anim, space, input, dt, bs_locals);
+    finalize_palette(anim.asset->skeleton, bs_locals, anim.bone_palette, &anim.global_bone_poses);
+}
+
 void update_facial_morphs(AnimatorComponent& anim, f32 dt) {
     if (!anim.asset || anim.asset->geometry().morph_targets.empty()) {
         return;
@@ -818,60 +1136,110 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         }
     }
 
-    anim.clip_index = std::min(anim.clip_index, clips.size() - 1u);
-    const auto& clip = clips[anim.clip_index];
-    const f32 prev_t = anim.time_sec;
-    bool wrapped = false;
-
-    if (anim.playing && dt > 0.0f) {
-        anim.time_sec += dt * anim.speed;
-        const f32 dur = std::max(clip.duration, 1e-4f);
-        if (anim.looping && anim.time_sec >= dur) {
-            anim.time_sec = std::fmod(anim.time_sec, dur);
-            wrapped = true;
-        } else if (!anim.looping && anim.time_sec > dur) {
-            anim.time_sec = dur;
+    // 判定当前是否由 Blend Space 驱动连续多剪辑混合
+    const BlendSpace* active_bs = nullptr;
+    if (anim.state_machine.active && !anim.state_machine.states.empty()) {
+        const auto& st = anim.state_machine.states[std::min(anim.state_machine.current_state,
+                                                            anim.state_machine.states.size() - 1u)];
+        if (st.blend_space_index >= 0 && static_cast<usize>(st.blend_space_index) < anim.blend_spaces.size()) {
+            active_bs = &anim.blend_spaces[static_cast<usize>(st.blend_space_index)];
         }
-        collect_crossed_events(clip, prev_t, anim.time_sec, wrapped, anim.fired_events);
-        if (!anim.fired_events.empty()) {
-            anim.last_event_name = anim.fired_events.back();
-            anim.event_count += static_cast<u64>(anim.fired_events.size());
-        }
+    } else if (!anim.state_machine.active && anim.active_blend_space >= 0 &&
+               static_cast<usize>(anim.active_blend_space) < anim.blend_spaces.size()) {
+        active_bs = &anim.blend_spaces[static_cast<usize>(anim.active_blend_space)];
     }
 
-    // 2. 更新交叉淡入淡出混合
-    if (anim.blending && anim.prev_clip_index < clips.size()) {
-        const auto& prev_clip = clips[anim.prev_clip_index];
-        if (anim.playing && dt > 0.0f && prev_clip.duration > 1e-4f) {
-            if (anim.prev_looping) {
-                anim.prev_time_sec = std::fmod(anim.prev_time_sec + dt * anim.speed, prev_clip.duration);
-            } else {
-                anim.prev_time_sec = std::min(anim.prev_time_sec + dt * anim.speed, prev_clip.duration);
+    if (active_bs != nullptr) {
+        const f32 px = anim.state_machine.get_float(active_bs->param_x);
+        const f32 py = (active_bs->type == BlendSpaceType::Blend2D)
+                           ? anim.state_machine.get_float(active_bs->param_y)
+                           : 0.0f;
+        std::vector<math::Transform> bs_locals;
+        advance_blend_space_locals(anim, *active_bs, {px, py}, dt, bs_locals);
+
+        if (anim.blending && anim.prev_clip_index < clips.size()) {
+            const auto& prev_clip = clips[anim.prev_clip_index];
+            if (anim.playing && dt > 0.0f && prev_clip.duration > 1e-4f) {
+                if (anim.prev_looping) {
+                    anim.prev_time_sec = std::fmod(anim.prev_time_sec + dt * anim.speed, prev_clip.duration);
+                } else {
+                    anim.prev_time_sec = std::min(anim.prev_time_sec + dt * anim.speed, prev_clip.duration);
+                }
+            }
+            anim.blend_elapsed += std::max(dt, 0.0f);
+            const f32 alpha = anim.blend_duration > 1e-4f
+                                  ? math::saturate(anim.blend_elapsed / anim.blend_duration)
+                                  : 1.0f;
+            std::vector<math::Transform> prev_locals;
+            sample_clip_locals(anim.asset->skeleton, prev_clip, anim.prev_time_sec, prev_locals, false);
+            const usize joint_count = std::min(bs_locals.size(), prev_locals.size());
+            for (usize i = 0; i < joint_count; ++i) {
+                bs_locals[i].position = math::lerp(prev_locals[i].position, bs_locals[i].position, alpha);
+                bs_locals[i].rotation = math::slerp(prev_locals[i].rotation, bs_locals[i].rotation, alpha);
+                bs_locals[i].scale = math::lerp(prev_locals[i].scale, bs_locals[i].scale, alpha);
+            }
+            if (alpha >= 1.0f) {
+                anim.blending = false;
             }
         }
-        anim.blend_elapsed += std::max(dt, 0.0f);
-        const f32 alpha = anim.blend_duration > 1e-4f
-                              ? math::saturate(anim.blend_elapsed / anim.blend_duration)
-                              : 1.0f;
-        evaluate_blended_animation(
-            anim.asset->skeleton,
-            prev_clip, anim.prev_time_sec,
-            clip, anim.time_sec,
-            alpha,
-            anim.bone_palette,
-            &anim.global_bone_poses,
-            false,
-            false);
-        if (alpha >= 1.0f) {
-            anim.blending = false;
-        }
+        finalize_palette(anim.asset->skeleton, bs_locals, anim.bone_palette, &anim.global_bone_poses);
     } else {
-        evaluate_animation_ex(
-            anim.asset->skeleton,
-            clip, anim.time_sec,
-            anim.bone_palette,
-            &anim.global_bone_poses,
-            false);
+        anim.last_blend_weights.clear();
+        anim.clip_index = std::min(anim.clip_index, clips.size() - 1u);
+        const auto& clip = clips[anim.clip_index];
+        const f32 prev_t = anim.time_sec;
+        bool wrapped = false;
+
+        if (anim.playing && dt > 0.0f) {
+            anim.time_sec += dt * anim.speed;
+            const f32 dur = std::max(clip.duration, 1e-4f);
+            if (anim.looping && anim.time_sec >= dur) {
+                anim.time_sec = std::fmod(anim.time_sec, dur);
+                wrapped = true;
+            } else if (!anim.looping && anim.time_sec > dur) {
+                anim.time_sec = dur;
+            }
+            collect_crossed_events(clip, prev_t, anim.time_sec, wrapped, anim.fired_events);
+            if (!anim.fired_events.empty()) {
+                anim.last_event_name = anim.fired_events.back();
+                anim.event_count += static_cast<u64>(anim.fired_events.size());
+            }
+        }
+
+        // 2. 更新交叉淡入淡出混合
+        if (anim.blending && anim.prev_clip_index < clips.size()) {
+            const auto& prev_clip = clips[anim.prev_clip_index];
+            if (anim.playing && dt > 0.0f && prev_clip.duration > 1e-4f) {
+                if (anim.prev_looping) {
+                    anim.prev_time_sec = std::fmod(anim.prev_time_sec + dt * anim.speed, prev_clip.duration);
+                } else {
+                    anim.prev_time_sec = std::min(anim.prev_time_sec + dt * anim.speed, prev_clip.duration);
+                }
+            }
+            anim.blend_elapsed += std::max(dt, 0.0f);
+            const f32 alpha = anim.blend_duration > 1e-4f
+                                  ? math::saturate(anim.blend_elapsed / anim.blend_duration)
+                                  : 1.0f;
+            evaluate_blended_animation(
+                anim.asset->skeleton,
+                prev_clip, anim.prev_time_sec,
+                clip, anim.time_sec,
+                alpha,
+                anim.bone_palette,
+                &anim.global_bone_poses,
+                false,
+                false);
+            if (alpha >= 1.0f) {
+                anim.blending = false;
+            }
+        } else {
+            evaluate_animation_ex(
+                anim.asset->skeleton,
+                clip, anim.time_sec,
+                anim.bone_palette,
+                &anim.global_bone_poses,
+                false);
+        }
     }
 
     // 物理骨骼（_Phy）：孤立节点保留轻量质点惯性；链式节点启用定长阻尼摆 + 自动人体胶囊防穿模碰撞。

@@ -2375,6 +2375,36 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
         out.run_clip = out.has_walk ? out.walk_clip : out.idle_clip;
     }
 
+    const std::array<std::string_view, 4> sprint_exact{"sprint", "fastrun", "fast_run", "dash"};
+    const std::array<std::string_view, 3> sprint_prefix{"sprint", "fastrun", "fast_run"};
+    if (auto idx = match(sprint_exact, sprint_prefix, sprint_prefix, dir_excl)) {
+        out.sprint_clip = *idx;
+        out.has_sprint = true;
+    } else {
+        out.sprint_clip = out.run_clip;
+    }
+
+    const std::array<std::string_view, 6> strafe_l_exact{
+        "leftstrafe", "strafeleft", "walkleft", "runleft", "left_strafe", "strafe_left"};
+    const std::array<std::string_view, 4> strafe_l_prefix{"leftstrafe", "strafeleft", "walkleft", "runleft"};
+    const std::array<std::string_view, 1> swim_excl{"swim"};
+    if (auto idx = match(strafe_l_exact, strafe_l_prefix, strafe_l_prefix, swim_excl)) {
+        out.strafe_left_clip = *idx;
+        out.has_strafe_left = true;
+    } else {
+        out.strafe_left_clip = out.walk_clip;
+    }
+
+    const std::array<std::string_view, 6> strafe_r_exact{
+        "rightstrafe", "straferight", "walkright", "runright", "right_strafe", "strafe_right"};
+    const std::array<std::string_view, 4> strafe_r_prefix{"rightstrafe", "straferight", "walkright", "runright"};
+    if (auto idx = match(strafe_r_exact, strafe_r_prefix, strafe_r_prefix, swim_excl)) {
+        out.strafe_right_clip = *idx;
+        out.has_strafe_right = true;
+    } else {
+        out.strafe_right_clip = out.walk_clip;
+    }
+
     const std::array<std::string_view, 6> back_exact{
         "walkbackwards", "walk_backwards", "walkback", "walk_back", "runbackwards", "backpedal"};
     const std::array<std::string_view, 4> back_prefix{"walkback", "walk_back", "runback", "backpedal"};
@@ -2480,9 +2510,21 @@ LocomotionClipBindings resolve_locomotion_clips(
         out.run_clip = *idx;
         out.has_run = true;
     }
+    if (auto idx = find_clip_by_name(asset, cc.sprint_clip_name)) {
+        out.sprint_clip = *idx;
+        out.has_sprint = true;
+    }
     if (auto idx = find_clip_by_name(asset, cc.backward_clip_name)) {
         out.backward_clip = *idx;
         out.has_backward = true;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.strafe_left_clip_name)) {
+        out.strafe_left_clip = *idx;
+        out.has_strafe_left = true;
+    }
+    if (auto idx = find_clip_by_name(asset, cc.strafe_right_clip_name)) {
+        out.strafe_right_clip = *idx;
+        out.has_strafe_right = true;
     }
     if (auto idx = find_clip_by_name(asset, cc.jump_clip_name)) {
         out.jump_clip = *idx;
@@ -2758,6 +2800,80 @@ void configure_locomotion_state_machine(
     advance_animator(anim, 0.0f);
 }
 
+BlendSpace build_locomotion_blend_space(
+    const SkeletonAsset& asset,
+    const LocomotionClipBindings& bindings,
+    const CharacterControllerComponent& cc,
+    bool force_2d) {
+    BlendSpace bs{};
+    bs.name = "Locomotion";
+    bs.phase_sync = true;
+
+    auto id_of = [&](usize idx) -> std::string {
+        if (asset.clips.empty()) return {};
+        return std::string{clip_stable_id(asset.clips[std::min(idx, asset.clips.size() - 1u)])};
+    };
+
+    const bool use_2d = force_2d || bindings.has_backward || bindings.has_strafe_left || bindings.has_strafe_right;
+    const f32 walk_s = std::max(0.1f, cc.walk_speed);
+    const f32 run_s = std::max(walk_s + 0.1f, cc.run_speed);
+    const f32 sprint_s = std::max(run_s + 0.1f, cc.sprint_speed);
+    const f32 back_s = std::max(0.1f, cc.backward_speed);
+    const f32 strafe_s = std::max(0.1f, cc.strafe_speed);
+
+    if (use_2d) {
+        bs.type = BlendSpaceType::Blend2D;
+        bs.param_x = "move_x";
+        bs.param_y = "move_y";
+        bs.samples.push_back({id_of(bindings.idle_clip), {0.0f, 0.0f}, 1.0f, false});
+        if (bindings.has_walk) {
+            bs.samples.push_back({id_of(bindings.walk_clip), {0.0f, walk_s}, 1.0f, true});
+        }
+        if (bindings.has_run) {
+            bs.samples.push_back({id_of(bindings.run_clip), {0.0f, run_s}, 1.0f, true});
+        }
+        if (bindings.has_sprint) {
+            bs.samples.push_back({id_of(bindings.sprint_clip), {0.0f, sprint_s}, 1.0f, true});
+        }
+        if (bindings.has_backward) {
+            bs.samples.push_back({id_of(bindings.backward_clip), {0.0f, -back_s}, 1.0f, true});
+        }
+        if (bindings.has_strafe_left) {
+            bs.samples.push_back({id_of(bindings.strafe_left_clip), {-strafe_s, 0.0f}, 1.0f, true});
+        }
+        if (bindings.has_strafe_right) {
+            bs.samples.push_back({id_of(bindings.strafe_right_clip), {strafe_s, 0.0f}, 1.0f, true});
+        }
+    } else {
+        bs.type = BlendSpaceType::Blend1D;
+        bs.param_x = "speed";
+        bs.param_y = "move_y";
+        bs.samples.push_back({id_of(bindings.idle_clip), {0.0f, 0.0f}, 1.0f, false});
+        if (bindings.has_walk) {
+            bs.samples.push_back({id_of(bindings.walk_clip), {walk_s, 0.0f}, 1.0f, true});
+        }
+        if (bindings.has_run) {
+            bs.samples.push_back({id_of(bindings.run_clip), {run_s, 0.0f}, 1.0f, true});
+        }
+        if (bindings.has_sprint) {
+            bs.samples.push_back({id_of(bindings.sprint_clip), {sprint_s, 0.0f}, 1.0f, true});
+        }
+    }
+
+    math::Vec2 min_b{0.0f, 0.0f}, max_b{0.0f, 0.0f};
+    for (const auto& s : bs.samples) {
+        min_b.x = std::min(min_b.x, s.position.x);
+        min_b.y = std::min(min_b.y, s.position.y);
+        max_b.x = std::max(max_b.x, s.position.x);
+        max_b.y = std::max(max_b.y, s.position.y);
+    }
+    if (max_b.x <= min_b.x) max_b.x = min_b.x + 1.0f;
+    if (bs.type == BlendSpaceType::Blend2D && max_b.y <= min_b.y) max_b.y = min_b.y + 1.0f;
+    bs.min_bounds = min_b;
+    bs.max_bounds = max_b;
+    return bs;
+}
+
 void apply_character_locomotion(
     AnimatorComponent& anim,
     const CharacterControllerComponent& cc) {
@@ -2765,7 +2881,129 @@ void apply_character_locomotion(
         return;
     }
     const auto bindings = resolve_locomotion_clips(*anim.asset, cc);
-    configure_locomotion_state_machine(anim, bindings, cc.walk_threshold, cc.run_threshold);
+    if (!cc.use_blend_space) {
+        configure_locomotion_state_machine(anim, bindings, cc.walk_threshold, cc.run_threshold);
+        return;
+    }
+
+    // Blend Space 模式：地面由连续混合空间驱动，保留跳跃/战斗/游泳状态与转移
+    BlendSpace bs = build_locomotion_blend_space(*anim.asset, bindings, cc);
+    i32 bs_idx = -1;
+    for (usize i = 0; i < anim.blend_spaces.size(); ++i) {
+        if (anim.blend_spaces[i].name == "Locomotion") {
+            anim.blend_spaces[i] = std::move(bs);
+            bs_idx = static_cast<i32>(i);
+            break;
+        }
+    }
+    if (bs_idx < 0) {
+        bs_idx = static_cast<i32>(anim.blend_spaces.size());
+        anim.blend_spaces.push_back(std::move(bs));
+    }
+
+    auto& sm = anim.state_machine;
+    sm.states.clear();
+    sm.transitions.clear();
+    sm.bool_params.clear();
+    sm.float_params.clear();
+    sm.triggers.clear();
+    sm.current_state = 0;
+
+    sm.add_state({"Locomotion", bindings.idle_clip, 1.0f, true, bs_idx});
+    sm.add_state({"Jump", bindings.jump_clip, 1.0f, true});
+    if (bindings.has_jump_start) sm.add_state({"JumpStart", bindings.jump_start_clip, 1.0f, false});
+    if (bindings.has_jump_end) sm.add_state({"JumpEnd", bindings.jump_end_clip, 1.0f, false});
+    sm.add_state({"Attack", bindings.attack_clip, 1.0f, false});
+    sm.add_state({"Cast", bindings.has_cast ? bindings.cast_clip : bindings.attack_clip, 1.0f, true});
+    sm.add_state({"Hit", bindings.has_hit ? bindings.hit_clip : bindings.idle_clip, 1.0f, false});
+    sm.add_state({"Death", bindings.has_death ? bindings.death_clip : bindings.idle_clip, 1.0f, false});
+    sm.add_state({"SwimIdle", bindings.swim_idle_clip, 1.0f, true});
+    sm.add_state({"Swim", bindings.swim_clip, 1.0f, true});
+    sm.add_state({"SwimBack", bindings.swim_back_clip, 1.0f, true});
+    sm.add_state({"SwimLeft", bindings.swim_left_clip, 1.0f, true});
+    sm.add_state({"SwimRight", bindings.swim_right_clip, 1.0f, true});
+
+    const std::initializer_list<std::string_view> kAliveStates =
+        bindings.has_jump_end
+            ? std::initializer_list<std::string_view>{"Locomotion", "Jump", "JumpEnd", "Attack", "Cast", "Hit"}
+            : std::initializer_list<std::string_view>{"Locomotion", "Jump", "Attack", "Cast", "Hit"};
+    const std::initializer_list<std::string_view> kGroundStates =
+        bindings.has_jump_end
+            ? std::initializer_list<std::string_view>{"Locomotion", "JumpEnd"}
+            : std::initializer_list<std::string_view>{"Locomotion"};
+
+    sm.add_transition({"*", "Death", "dead", true, false, 0.12f, TransitionCompare::BoolOrTrigger, 0.0f});
+    sm.add_transition({"Death", "Locomotion", "dead", false, false, 0.18f, TransitionCompare::BoolOrTrigger, 0.0f});
+
+    for (const std::string name : {"SwimIdle", "Swim", "SwimBack", "SwimLeft", "SwimRight"}) {
+        sm.add_transition({name, "Hit", "hit", true, true, 0.08f});
+        sm.add_transition({name, "Attack", "attack", true, true, 0.10f});
+        sm.add_transition({name, "Jump", "jump", true, true, 0.10f});
+        sm.add_transition({name, "Locomotion", "swimming", false, false, 0.16f});
+    }
+    for (const auto& state : sm.states) {
+        if (state.name == "Death" || state.name == "Attack" || state.name == "Hit" || state.name == "Cast") continue;
+        for (const std::string target : {"SwimIdle", "Swim", "SwimBack", "SwimLeft", "SwimRight"}) {
+            if (target != state.name) sm.add_transition({state.name, target, target, true, false, 0.16f});
+        }
+    }
+
+    for (const auto st_name : kAliveStates) {
+        if (st_name != "Hit") sm.add_transition({std::string{st_name}, "Hit", "hit", true, true, 0.08f});
+    }
+    sm.add_transition({"Hit", "Locomotion", "", true, false, 0.14f, TransitionCompare::OnClipFinished, 0.0f});
+
+    for (const auto st_name : kGroundStates) {
+        sm.add_transition({std::string{st_name}, "Cast", "casting", true, false, 0.12f});
+    }
+    sm.add_transition({"Cast", "Locomotion", "casting", false, false, 0.14f});
+
+    for (const auto st_name : kAliveStates) {
+        if (st_name != "Attack") sm.add_transition({std::string{st_name}, "Attack", "attack", true, true, 0.10f});
+    }
+    sm.add_transition({"Attack", "Locomotion", "", true, false, 0.16f, TransitionCompare::OnClipFinished, 0.0f});
+
+    if (bindings.has_jump_start) {
+        for (const auto st_name : kGroundStates) {
+            sm.add_transition({std::string{st_name}, "JumpStart", "jump", true, true, 0.08f});
+        }
+        sm.add_transition({"JumpStart", "Jump", "", true, false, 0.10f, TransitionCompare::OnClipFinished, 0.0f});
+    } else {
+        for (const auto st_name : kAliveStates) {
+            if (st_name != "Jump") sm.add_transition({std::string{st_name}, "Jump", "jump", true, true, 0.10f});
+        }
+    }
+    sm.add_transition({"Locomotion", "Jump", "grounded", false, false, 0.14f});
+
+    if (bindings.has_jump_end) {
+        sm.add_transition({"Jump", "JumpEnd", "grounded", true, false, 0.08f});
+        if (bindings.has_jump_start) sm.add_transition({"JumpStart", "JumpEnd", "grounded", true, false, 0.08f});
+        sm.add_transition({"JumpEnd", "Locomotion", "speed", true, false, 0.12f, TransitionCompare::FloatGreaterEqual, cc.walk_threshold});
+        sm.add_transition({"JumpEnd", "Locomotion", "", true, false, 0.16f, TransitionCompare::OnClipFinished, 0.0f});
+    } else {
+        sm.add_transition({"Jump", "Locomotion", "grounded", true, false, 0.14f});
+    }
+
+    sm.set_float("speed", 0.0f);
+    sm.set_float("move_x", 0.0f);
+    sm.set_float("move_y", 0.0f);
+    sm.set_bool("moving", false);
+    sm.set_bool("running", false);
+    sm.set_bool("backward", false);
+    sm.set_bool("grounded", true);
+    sm.set_bool("falling", false);
+    sm.set_bool("casting", false);
+    sm.set_bool("dead", false);
+
+    anim.clip_index = bindings.idle_clip;
+    anim.time_sec = 0.0f;
+    anim.blend_phase = 0.0f;
+    anim.blend_unsynced_time = 0.0f;
+    anim.speed = 1.0f;
+    anim.looping = true;
+    anim.playing = true;
+    anim.blending = false;
+    advance_animator(anim, 0.0f);
 }
 
 bool fit_capsule_to_bounds(
@@ -3087,6 +3325,15 @@ void apply_wow_camera_preset(SpringArmCameraComponent& arm) noexcept {
     arm.hit_distance = arm.arm_length;
 }
 
+static void sync_local_velocity_params(AnimationStateMachine& sm, const CharacterControllerComponent& cc) {
+    const f32 sy = std::sin(cc.facing_yaw_rad);
+    const f32 cy = std::cos(cc.facing_yaw_rad);
+    const math::Vec3 char_fwd{sy, 0.0f, cy};
+    const math::Vec3 char_right{-cy, 0.0f, sy};
+    sm.set_float("move_x", math::dot(cc.velocity, char_right));
+    sm.set_float("move_y", math::dot(cc.velocity, char_fwd));
+}
+
 static void sync_swim_pose(AnimationStateMachine& sm, const CharacterControllerComponent& cc) {
     const bool swimming = cc.movement_mode == MovementMode::Swimming;
     const bool moving = swimming && (cc.horizontal_speed >= cc.walk_threshold || std::abs(cc.velocity.y) >= 0.25f);
@@ -3321,6 +3568,7 @@ void step_character_controller(
                 if (anim->state_machine.states.empty()) apply_character_locomotion(*anim, cc);
                 auto& sm = anim->state_machine;
                 sync_swim_pose(sm, cc);
+                sync_local_velocity_params(sm, cc);
                 sm.set_float("speed", cc.horizontal_speed);
                 sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold || std::abs(cc.velocity.y) >= 0.25f);
                 sm.set_bool("running", false);
@@ -3405,6 +3653,7 @@ void step_character_controller(
             if (anim->state_machine.states.empty()) apply_character_locomotion(*anim, cc);
             auto& sm = anim->state_machine;
             sync_swim_pose(sm, cc);
+            sync_local_velocity_params(sm, cc);
             sm.set_float("speed", cc.horizontal_speed);
             sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold);
             sm.set_bool("running", cc.horizontal_speed >= cc.run_threshold);
@@ -3618,6 +3867,7 @@ void step_character_controller(
         }
         auto& sm = anim->state_machine;
         sync_swim_pose(sm, cc);
+        sync_local_velocity_params(sm, cc);
         sm.set_float("speed", cc.horizontal_speed);
         sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold);
         sm.set_bool("running", cc.horizontal_speed >= cc.run_threshold);

@@ -21,7 +21,7 @@ import vx.engine;
 namespace vx::editor_app {
 namespace {
 
-constexpr std::array<std::string_view, 16> kLocomotionBindLabels{{
+constexpr std::array<std::string_view, 19> kLocomotionBindLabels{{
     "待机 (Idle)",
     "步行 (Walk)",
     "奔跑 (Run)",
@@ -36,6 +36,9 @@ constexpr std::array<std::string_view, 16> kLocomotionBindLabels{{
     "受击 (Hit)",
     "死亡 (Death)",
     "向后游泳", "向左游泳", "向右游泳",
+    "冲刺 (Sprint)",
+    "左平移 (StrafeLeft)",
+    "右平移 (StrafeRight)",
 }};
 
 std::string* locomotion_slot_ptr(vx::engine::CharacterControllerComponent& cc, int slot) noexcept {
@@ -56,6 +59,9 @@ std::string* locomotion_slot_ptr(vx::engine::CharacterControllerComponent& cc, i
     case 13: return &cc.swim_back_clip_name;
     case 14: return &cc.swim_left_clip_name;
     case 15: return &cc.swim_right_clip_name;
+    case 16: return &cc.sprint_clip_name;
+    case 17: return &cc.strafe_left_clip_name;
+    case 18: return &cc.strafe_right_clip_name;
     default: return nullptr;
     }
 }
@@ -396,7 +402,7 @@ void VitaminXEditorApp::update_anim_workspace(vx::f32 fdt) {
         }
     }
 
-    // 悬停实时预览：仅覆盖当前帧骨骼姿态，不改动已选剪辑与播放进度
+    // 悬停实时预览或 Blend Space 实时预览：仅覆盖当前帧骨骼姿态，不破坏角色状态机
     if (anim_hover_preview_ && anim_hover_clip_ && *anim_hover_clip_ < anim->asset->clips.size()) {
         if (anim_prev_hover_clip_ != anim_hover_clip_) {
             anim_hover_elapsed_ = 0.0f;
@@ -409,6 +415,12 @@ void VitaminXEditorApp::update_anim_workspace(vx::f32 fdt) {
         const vx::f32 t = std::fmod(anim_hover_elapsed_, dur);
         vx::engine::evaluate_animation_ex(anim->asset->skeleton, clip, t,
                                            anim->bone_palette, &anim->global_bone_poses, true);
+    } else if (anim_blend_preview_active_ &&
+               anim_selected_blend_space_ >= 0 &&
+               static_cast<vx::usize>(anim_selected_blend_space_) < anim->blend_spaces.size()) {
+        anim_prev_hover_clip_.reset();
+        const auto& bs = anim->blend_spaces[static_cast<vx::usize>(anim_selected_blend_space_)];
+        vx::engine::evaluate_blend_space_step(*anim, bs, anim_blend_preview_pos_, fdt);
     } else {
         anim_prev_hover_clip_.reset();
     }
@@ -537,9 +549,28 @@ void VitaminXEditorApp::draw_anim_viewport_hud(
     const std::string clip_name = (clip_idx < anim->asset->clips.size())
                                       ? anim->asset->clips[clip_idx].name
                                       : "(无剪辑)";
-    const std::string line1 = anim_hover_clip_
-                                  ? std::format("悬停预览：{}", clip_name)
-                                  : std::format("{}  |  {}", entity_label_name(target), clip_name);
+    const bool bs_hud = anim_blend_preview_active_ &&
+                        anim_selected_blend_space_ >= 0 &&
+                        static_cast<vx::usize>(anim_selected_blend_space_) < anim->blend_spaces.size();
+    std::string line1 = anim_hover_clip_
+                            ? std::format("悬停预览：{}", clip_name)
+                            : std::format("{}  |  {}", entity_label_name(target), clip_name);
+    if (bs_hud && !anim_hover_clip_) {
+        const auto& bs = anim->blend_spaces[static_cast<vx::usize>(anim_selected_blend_space_)];
+        std::string w_txt;
+        for (vx::usize i = 0; i < std::min<vx::usize>(2, anim->last_blend_weights.size()); ++i) {
+            const auto& bw = anim->last_blend_weights[i];
+            if (bw.clip_index < anim->asset->clips.size()) {
+                if (!w_txt.empty()) w_txt += " + ";
+                w_txt += std::format("{} {:.0f}%", anim->asset->clips[bw.clip_index].name, bw.weight * 100.0f);
+            }
+        }
+        line1 = bs.type == vx::engine::BlendSpaceType::Blend2D
+                    ? std::format("Blend2D [{}] ({:.2f}, {:.2f})  {}", bs.name,
+                                  anim_blend_preview_pos_.x, anim_blend_preview_pos_.y, w_txt)
+                    : std::format("Blend1D [{}] ({:.2f})  {}", bs.name,
+                                  anim_blend_preview_pos_.x, w_txt);
+    }
     const std::string line2 = std::format("骨骼 {}  |  动作 {}  |  {:.2f}x  |  Space 播放/暂停  ←/→ 逐帧  右键旋转视角",
                                           anim->asset->skeleton.joints.size(),
                                           anim->asset->clips.size(),
@@ -718,6 +749,15 @@ void VitaminXEditorApp::draw_anim_library_panel(vx::ui::UiContext& ui_ctx) {
 
     if (auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(target)) {
         if (ui_ctx.collapsing_header("绑定至角色控制器", false)) {
+            bool use_bs = cc->use_blend_space;
+            if (ui_ctx.checkbox("使用 Blend Space 驱动地面移动", use_bs)) {
+                auto before = scene().to_json();
+                cc->use_blend_space = use_bs;
+                cc->drive_animator = true;
+                vx::engine::apply_character_locomotion(*anim, *cc);
+                anim_batch_status_ = use_bs ? "已切换为 Blend Space 连续混合模式" : "已切换为经典状态机模式";
+                push_scene_undo("切换 Blend Space 模式", before);
+            }
             anim_bind_slot_ = std::clamp(anim_bind_slot_, 0, static_cast<int>(kLocomotionBindLabels.size() - 1));
             if (ui_ctx.begin_combo("目标槽位", kLocomotionBindLabels[static_cast<vx::usize>(anim_bind_slot_)])) {
                 for (int i = 0; i < static_cast<int>(kLocomotionBindLabels.size()); ++i) {
@@ -865,6 +905,7 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
     tab_btn("骨骼树", 0);
     tab_btn("骨骼映射", 1);
     tab_btn("剪辑与事件", 2);
+    tab_btn("混合空间", 3);
     ui_ctx.label("");
     ui_ctx.separator();
 
@@ -1012,7 +1053,7 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
             }
             ui_ctx.end_child();
         }
-    } else {
+    } else if (anim_inspector_tab_ == 2) {
         if (anim->asset->clips.empty()) {
             ui_ctx.label("当前资产没有动画剪辑");
             ui_ctx.end_window();
@@ -1183,6 +1224,236 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
                         anim->clip_event_overrides[std::string{vx::engine::clip_stable_id(clip)}] = clip.events;
                         anim_selected_event_ = -1;
                         push_scene_undo("删除动画事件", before);
+                        ui_ctx.pop_id();
+                        break;
+                    }
+                }
+                ui_ctx.pop_id();
+            }
+            ui_ctx.end_child();
+        }
+    } else {
+        // 选项卡 3：Blend Space 1D / 2D 可视化编辑与实时预览
+        if (ui_ctx.button("+ 1D")) {
+            auto before = scene().to_json();
+            vx::engine::BlendSpace bs{};
+            bs.name = std::format("Blend1D_{}", anim->blend_spaces.size() + 1);
+            bs.type = vx::engine::BlendSpaceType::Blend1D;
+            bs.param_x = "speed";
+            bs.min_bounds = {0.0f, 0.0f};
+            bs.max_bounds = {10.0f, 0.0f};
+            if (!anim->asset->clips.empty()) {
+                bs.samples.push_back({std::string{vx::engine::clip_stable_id(anim->asset->clips[0])}, {0.0f, 0.0f}, 1.0f, false});
+            }
+            anim->blend_spaces.push_back(std::move(bs));
+            anim_selected_blend_space_ = static_cast<int>(anim->blend_spaces.size()) - 1;
+            anim_blend_selected_sample_ = -1;
+            push_scene_undo("新建 1D Blend Space", before);
+        }
+        ui_ctx.same_line(0.0f, 4.0f);
+        if (ui_ctx.button("+ 2D")) {
+            auto before = scene().to_json();
+            vx::engine::BlendSpace bs{};
+            bs.name = std::format("Blend2D_{}", anim->blend_spaces.size() + 1);
+            bs.type = vx::engine::BlendSpaceType::Blend2D;
+            bs.param_x = "move_x";
+            bs.param_y = "move_y";
+            bs.min_bounds = {-7.0f, -5.0f};
+            bs.max_bounds = {7.0f, 10.0f};
+            if (!anim->asset->clips.empty()) {
+                bs.samples.push_back({std::string{vx::engine::clip_stable_id(anim->asset->clips[0])}, {0.0f, 0.0f}, 1.0f, false});
+            }
+            anim->blend_spaces.push_back(std::move(bs));
+            anim_selected_blend_space_ = static_cast<int>(anim->blend_spaces.size()) - 1;
+            anim_blend_selected_sample_ = -1;
+            push_scene_undo("新建 2D Blend Space", before);
+        }
+        ui_ctx.same_line(0.0f, 4.0f);
+        if (ui_ctx.button("自动生成") && !anim->asset->clips.empty()) {
+            auto before = scene().to_json();
+            vx::engine::CharacterControllerComponent tmp_cc{};
+            const auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(target);
+            const auto& use_cc = cc ? *cc : tmp_cc;
+            const auto binds = vx::engine::resolve_locomotion_clips(*anim->asset, use_cc);
+            auto bs = vx::engine::build_locomotion_blend_space(*anim->asset, binds, use_cc);
+            int target_idx = -1;
+            for (vx::usize i = 0; i < anim->blend_spaces.size(); ++i) {
+                if (anim->blend_spaces[i].name == bs.name) {
+                    anim->blend_spaces[i] = std::move(bs);
+                    target_idx = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (target_idx < 0) {
+                target_idx = static_cast<int>(anim->blend_spaces.size());
+                anim->blend_spaces.push_back(std::move(bs));
+            }
+            anim_selected_blend_space_ = target_idx;
+            anim_blend_selected_sample_ = -1;
+            anim_batch_status_ = "已自动生成 Locomotion Blend Space";
+            push_scene_undo("自动生成 Blend Space", before);
+        }
+
+        if (anim->blend_spaces.empty()) {
+            ui_ctx.label_wrapped("尚未创建 Blend Space，点击上方「自动生成」或「+ 1D / + 2D」。", {0.70f, 0.76f, 0.84f, 1.0f});
+            ui_ctx.end_window();
+            return;
+        }
+
+        anim_selected_blend_space_ = std::clamp(anim_selected_blend_space_, 0, static_cast<int>(anim->blend_spaces.size()) - 1);
+        auto& bs = anim->blend_spaces[static_cast<vx::usize>(anim_selected_blend_space_)];
+
+        ui_ctx.set_next_item_width(-64.0f);
+        if (ui_ctx.begin_combo("##bs_select", std::format("{} ({})", bs.name, bs.type == vx::engine::BlendSpaceType::Blend2D ? "2D" : "1D"))) {
+            for (vx::usize i = 0; i < anim->blend_spaces.size(); ++i) {
+                const auto& item = anim->blend_spaces[i];
+                if (ui_ctx.selectable(std::format("{} ({})##bs{}", item.name, item.type == vx::engine::BlendSpaceType::Blend2D ? "2D" : "1D", i),
+                                      static_cast<int>(i) == anim_selected_blend_space_)) {
+                    anim_selected_blend_space_ = static_cast<int>(i);
+                    anim_blend_selected_sample_ = -1;
+                }
+            }
+            ui_ctx.end_combo();
+        }
+        ui_ctx.same_line();
+        if (ui_ctx.button("删除")) {
+            auto before = scene().to_json();
+            anim->blend_spaces.erase(anim->blend_spaces.begin() + anim_selected_blend_space_);
+            anim_selected_blend_space_ = std::max(0, anim_selected_blend_space_ - 1);
+            anim_blend_selected_sample_ = -1;
+            if (anim->blend_spaces.empty()) anim_blend_preview_active_ = false;
+            push_scene_undo("删除 Blend Space", before);
+            ui_ctx.end_window();
+            return;
+        }
+
+        ui_ctx.checkbox("启用实时预览", anim_blend_preview_active_);
+        ui_ctx.same_line();
+        ui_ctx.checkbox("步态相位同步", bs.phase_sync);
+        ui_ctx.text_input("名称##bs_name", bs.name);
+        ui_ctx.text_input("参数 X", bs.param_x);
+        if (bs.type == vx::engine::BlendSpaceType::Blend2D) {
+            ui_ctx.text_input("参数 Y", bs.param_y);
+        }
+
+        // 保证预览坐标处于边界内
+        const vx::f32 min_x = bs.min_bounds.x;
+        const vx::f32 max_x = std::max(min_x + 0.1f, bs.max_bounds.x);
+        const vx::f32 min_y = bs.min_bounds.y;
+        const vx::f32 max_y = std::max(min_y + 0.1f, bs.max_bounds.y);
+        anim_blend_preview_pos_.x = std::clamp(anim_blend_preview_pos_.x, min_x, max_x);
+        anim_blend_preview_pos_.y = std::clamp(anim_blend_preview_pos_.y, min_y, max_y);
+
+        // 交互式 1D / 2D 混合画布
+        const vx::math::Vec2 canvas_pos = ui_ctx.cursor_screen_pos();
+        const vx::f32 canvas_w = std::max(160.0f, ui_ctx.content_region_avail().x - 8.0f);
+        const vx::f32 canvas_h = (bs.type == vx::engine::BlendSpaceType::Blend2D) ? 170.0f : 58.0f;
+        const vx::math::Vec2 mouse = ui_ctx.mouse_pos();
+        ui_ctx.push_button_colors({0.08f, 0.10f, 0.13f, 1.0f}, {0.09f, 0.11f, 0.14f, 1.0f}, {0.10f, 0.12f, 0.16f, 1.0f});
+        ui_ctx.button("##bs_canvas", {canvas_w, canvas_h});
+        ui_ctx.pop_button_colors();
+        if (ui_ctx.is_item_hovered() && ui_ctx.is_mouse_clicked(0)) {
+            anim_blend_dragging_ = true;
+            anim_blend_preview_active_ = true;
+        }
+        if (!ui_ctx.is_mouse_down(0)) anim_blend_dragging_ = false;
+        if (anim_blend_dragging_) {
+            const vx::f32 fx = std::clamp((mouse.x - canvas_pos.x - 12.0f) / std::max(1.0f, canvas_w - 24.0f), 0.0f, 1.0f);
+            anim_blend_preview_pos_.x = min_x + fx * (max_x - min_x);
+            if (bs.type == vx::engine::BlendSpaceType::Blend2D) {
+                const vx::f32 fy = 1.0f - std::clamp((mouse.y - canvas_pos.y - 12.0f) / std::max(1.0f, canvas_h - 24.0f), 0.0f, 1.0f);
+                anim_blend_preview_pos_.y = min_y + fy * (max_y - min_y);
+            }
+        }
+
+        const auto live_weights = vx::engine::compute_blend_space_weights(*anim->asset, bs, anim_blend_preview_pos_);
+        auto weight_for_sample = [&](vx::usize si) -> vx::f32 {
+            for (const auto& lw : live_weights) {
+                if (lw.sample_index == si) return lw.weight;
+            }
+            return 0.0f;
+        };
+        auto to_canvas = [&](vx::math::Vec2 p) -> vx::math::Vec2 {
+            const vx::f32 fx = (p.x - min_x) / std::max(1e-4f, max_x - min_x);
+            if (bs.type == vx::engine::BlendSpaceType::Blend1D) {
+                return {canvas_pos.x + 12.0f + fx * (canvas_w - 24.0f), canvas_pos.y + canvas_h * 0.5f};
+            }
+            const vx::f32 fy = (p.y - min_y) / std::max(1e-4f, max_y - min_y);
+            return {canvas_pos.x + 12.0f + fx * (canvas_w - 24.0f),
+                    canvas_pos.y + 12.0f + (1.0f - fy) * (canvas_h - 24.0f)};
+        };
+
+        if (bs.type == vx::engine::BlendSpaceType::Blend1D) {
+            ui_ctx.draw_line({canvas_pos.x + 12.0f, canvas_pos.y + canvas_h * 0.5f},
+                             {canvas_pos.x + canvas_w - 12.0f, canvas_pos.y + canvas_h * 0.5f},
+                             {0.42f, 0.50f, 0.62f, 1.0f}, 2.0f);
+        } else {
+            const auto origin_pt = to_canvas({0.0f, 0.0f});
+            ui_ctx.draw_line({canvas_pos.x + 12.0f, origin_pt.y}, {canvas_pos.x + canvas_w - 12.0f, origin_pt.y},
+                             {0.28f, 0.34f, 0.44f, 0.9f}, 1.0f);
+            ui_ctx.draw_line({origin_pt.x, canvas_pos.y + 12.0f}, {origin_pt.x, canvas_pos.y + canvas_h - 12.0f},
+                             {0.28f, 0.34f, 0.44f, 0.9f}, 1.0f);
+        }
+        for (vx::usize i = 0; i < bs.samples.size(); ++i) {
+            const auto& s = bs.samples[i];
+            const auto pt = to_canvas(s.position);
+            const vx::f32 w = weight_for_sample(i);
+            const vx::math::Color col = (w > 0.01f)
+                                            ? vx::math::Color{0.28f + 0.72f * w, 0.88f, 0.48f * (1.0f - 0.5f * w), 1.0f}
+                                            : vx::math::Color{0.52f, 0.62f, 0.74f, 0.9f};
+            ui_ctx.draw_circle_filled(pt, 4.0f + 4.0f * w, col, 10);
+            const auto ci = vx::engine::find_clip_index(*anim->asset, s.clip_id);
+            const std::string lbl = ci ? anim->asset->clips[*ci].name : s.clip_id;
+            ui_ctx.draw_text_at({pt.x + 6.0f, pt.y - 14.0f}, lbl, col);
+        }
+        const auto cur_pt = to_canvas(anim_blend_preview_pos_);
+        ui_ctx.draw_line({cur_pt.x - 7.0f, cur_pt.y}, {cur_pt.x + 7.0f, cur_pt.y}, {1.0f, 0.58f, 0.16f, 1.0f}, 2.0f);
+        ui_ctx.draw_line({cur_pt.x, cur_pt.y - 7.0f}, {cur_pt.x, cur_pt.y + 7.0f}, {1.0f, 0.58f, 0.16f, 1.0f}, 2.0f);
+
+        ui_ctx.label(std::format("坐标 ({:.2f}, {:.2f})  |  相位 {:.2f}",
+                                 anim_blend_preview_pos_.x, anim_blend_preview_pos_.y, anim->blend_phase));
+        for (const auto& lw : live_weights) {
+            if (lw.clip_index >= anim->asset->clips.size()) continue;
+            ui_ctx.progress_bar(lw.weight,
+                                std::format("{}  {:.0f}%", anim->asset->clips[lw.clip_index].name, lw.weight * 100.0f),
+                                15.0f);
+        }
+
+        ui_ctx.separator();
+        if (ui_ctx.button("+ 添加当前剪辑采样点") && anim->clip_index < anim->asset->clips.size()) {
+            auto before = scene().to_json();
+            bs.samples.push_back({
+                std::string{vx::engine::clip_stable_id(anim->asset->clips[anim->clip_index])},
+                anim_blend_preview_pos_,
+                1.0f,
+                true,
+            });
+            anim_blend_selected_sample_ = static_cast<int>(bs.samples.size()) - 1;
+            push_scene_undo("添加 Blend Space 采样点", before);
+        }
+
+        if (ui_ctx.begin_child("bs_sample_list", {0.0f, 0.0f}, true)) {
+            for (vx::usize i = 0; i < bs.samples.size(); ++i) {
+                auto& s = bs.samples[i];
+                const auto ci = vx::engine::find_clip_index(*anim->asset, s.clip_id);
+                const std::string cname = ci ? anim->asset->clips[*ci].name : s.clip_id;
+                ui_ctx.push_id(static_cast<vx::i32>(50000 + i));
+                const bool sel = (anim_blend_selected_sample_ == static_cast<int>(i));
+                if (ui_ctx.selectable(std::format("{}  ({:.2f}, {:.2f})##bss{}", cname, s.position.x, s.position.y, i), sel)) {
+                    anim_blend_selected_sample_ = static_cast<int>(i);
+                }
+                if (sel) {
+                    ui_ctx.drag_float("X##bss_x", s.position.x, 0.1f, -30.0f, 30.0f, "%.2f");
+                    if (bs.type == vx::engine::BlendSpaceType::Blend2D) {
+                        ui_ctx.drag_float("Y##bss_y", s.position.y, 0.1f, -30.0f, 30.0f, "%.2f");
+                    }
+                    ui_ctx.drag_float("速率##bss_sp", s.speed_scale, 0.05f, 0.1f, 3.0f, "%.2f");
+                    ui_ctx.checkbox("参与相位同步", s.sync_phase);
+                    if (ui_ctx.button("删除采样点")) {
+                        auto before = scene().to_json();
+                        bs.samples.erase(bs.samples.begin() + static_cast<std::ptrdiff_t>(i));
+                        anim_blend_selected_sample_ = -1;
+                        push_scene_undo("删除 Blend Space 采样点", before);
                         ui_ctx.pop_id();
                         break;
                     }

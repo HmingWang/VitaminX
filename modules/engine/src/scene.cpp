@@ -416,6 +416,43 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
                 an_obj.set("clip_id", std::string{clip_stable_id(anim->asset->clips[anim->clip_index])});
             }
             an_obj.set("clip_index", static_cast<i64>(anim->clip_index));
+            if (!anim->blend_spaces.empty()) {
+                auto bs_arr = io::JsonValue::array();
+                for (const auto& bs : anim->blend_spaces) {
+                    auto obj = io::JsonValue::object();
+                    obj.set("name", bs.name);
+                    obj.set("type", bs.type == BlendSpaceType::Blend2D ? "2d" : "1d");
+                    obj.set("param_x", bs.param_x);
+                    obj.set("param_y", bs.param_y);
+                    auto min_a = io::JsonValue::array();
+                    min_a.push(static_cast<f64>(bs.min_bounds.x));
+                    min_a.push(static_cast<f64>(bs.min_bounds.y));
+                    obj.set("min_bounds", std::move(min_a));
+                    auto max_a = io::JsonValue::array();
+                    max_a.push(static_cast<f64>(bs.max_bounds.x));
+                    max_a.push(static_cast<f64>(bs.max_bounds.y));
+                    obj.set("max_bounds", std::move(max_a));
+                    obj.set("phase_sync", bs.phase_sync);
+                    auto s_arr = io::JsonValue::array();
+                    for (const auto& s : bs.samples) {
+                        auto so = io::JsonValue::object();
+                        so.set("clip_id", s.clip_id);
+                        auto pa = io::JsonValue::array();
+                        pa.push(static_cast<f64>(s.position.x));
+                        pa.push(static_cast<f64>(s.position.y));
+                        so.set("pos", std::move(pa));
+                        so.set("speed_scale", static_cast<f64>(s.speed_scale));
+                        so.set("sync_phase", s.sync_phase);
+                        s_arr.push(std::move(so));
+                    }
+                    obj.set("samples", std::move(s_arr));
+                    bs_arr.push(std::move(obj));
+                }
+                an_obj.set("blend_spaces", std::move(bs_arr));
+            }
+            if (anim->active_blend_space >= 0) {
+                an_obj.set("active_blend_space", static_cast<i64>(anim->active_blend_space));
+            }
             an_obj.set("speed", static_cast<f64>(anim->speed));
             an_obj.set("playing", anim->playing);
             an_obj.set("looping", anim->looping);
@@ -475,10 +512,15 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             cc_obj.set("lock_air_momentum", cc->lock_air_momentum);
             cc_obj.set("drive_animator", cc->drive_animator);
             cc_obj.set("camera_relative_movement", cc->camera_relative_movement);
+            cc_obj.set("use_blend_space", cc->use_blend_space);
+            cc_obj.set("sprint_speed", static_cast<f64>(cc->sprint_speed));
             cc_obj.set("idle_clip_name", cc->idle_clip_name);
             cc_obj.set("walk_clip_name", cc->walk_clip_name);
             cc_obj.set("run_clip_name", cc->run_clip_name);
+            cc_obj.set("sprint_clip_name", cc->sprint_clip_name);
             cc_obj.set("backward_clip_name", cc->backward_clip_name);
+            cc_obj.set("strafe_left_clip_name", cc->strafe_left_clip_name);
+            cc_obj.set("strafe_right_clip_name", cc->strafe_right_clip_name);
             cc_obj.set("swim_idle_clip_name", cc->swim_idle_clip_name);
             cc_obj.set("swim_clip_name", cc->swim_clip_name);
             cc_obj.set("swim_back_clip_name", cc->swim_back_clip_name);
@@ -1092,6 +1134,53 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     anim.clip_event_overrides[clip_name] = std::move(events);
                 }
             }
+            if (const auto* bs_arr = an_val->find("blend_spaces"); bs_arr && bs_arr->as_array()) {
+                for (const auto& obj : *bs_arr->as_array()) {
+                    if (!obj.is_object()) continue;
+                    BlendSpace bs{};
+                    if (const auto* nm = obj.find("name"); nm && nm->as_string()) bs.name = std::string{*nm->as_string()};
+                    if (const auto* tp = obj.find("type"); tp && tp->as_string()) {
+                        bs.type = (*tp->as_string() == "2d") ? BlendSpaceType::Blend2D : BlendSpaceType::Blend1D;
+                    }
+                    if (const auto* px = obj.find("param_x"); px && px->as_string()) bs.param_x = std::string{*px->as_string()};
+                    if (const auto* py = obj.find("param_y"); py && py->as_string()) bs.param_y = std::string{*py->as_string()};
+                    auto load_v2 = [&](std::string_view key, math::Vec2& dst) {
+                        if (const auto* jv = obj.find(key); jv && jv->as_array() && jv->as_array()->size() >= 2) {
+                            const auto& a = *jv->as_array();
+                            dst.x = static_cast<f32>(a[0].as_f64().value_or(dst.x));
+                            dst.y = static_cast<f32>(a[1].as_f64().value_or(dst.y));
+                        }
+                    };
+                    load_v2("min_bounds", bs.min_bounds);
+                    load_v2("max_bounds", bs.max_bounds);
+                    if (const auto* ps = obj.find("phase_sync"); ps && ps->as_bool()) bs.phase_sync = *ps->as_bool();
+                    if (const auto* samples = obj.find("samples"); samples && samples->as_array()) {
+                        for (const auto& so : *samples->as_array()) {
+                            if (!so.is_object()) continue;
+                            BlendSpaceSample s{};
+                            if (const auto* cid = so.find("clip_id"); cid && cid->as_string()) {
+                                s.clip_id = std::string{*cid->as_string()};
+                            }
+                            if (const auto* pa = so.find("pos"); pa && pa->as_array() && pa->as_array()->size() >= 2) {
+                                const auto& a = *pa->as_array();
+                                s.position.x = static_cast<f32>(a[0].as_f64().value_or(0.0));
+                                s.position.y = static_cast<f32>(a[1].as_f64().value_or(0.0));
+                            }
+                            if (const auto* ss = so.find("speed_scale"); ss && ss->as_f64()) {
+                                s.speed_scale = static_cast<f32>(*ss->as_f64());
+                            }
+                            if (const auto* sp = so.find("sync_phase"); sp && sp->as_bool()) {
+                                s.sync_phase = *sp->as_bool();
+                            }
+                            bs.samples.push_back(std::move(s));
+                        }
+                    }
+                    anim.blend_spaces.push_back(std::move(bs));
+                }
+            }
+            if (const auto* abs = an_val->find("active_blend_space"); abs && abs->as_i64()) {
+                anim.active_blend_space = static_cast<i32>(*abs->as_i64());
+            }
             if (anim.asset) {
                 apply_animator_clip_overrides(anim);
                 if (const auto* cid = an_val->find("clip_id"); cid && cid->as_string() && !cid->as_string()->empty()) {
@@ -1187,6 +1276,8 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_bool("lock_air_momentum", cc.lock_air_momentum);
             load_bool("drive_animator", cc.drive_animator);
             load_bool("camera_relative_movement", cc.camera_relative_movement);
+            load_bool("use_blend_space", cc.use_blend_space);
+            load_f32("sprint_speed", cc.sprint_speed);
             auto load_str = [&](std::string_view key, std::string& dst) {
                 if (const auto* jv = cc_val->find(key)) {
                     if (auto s = jv->as_string()) dst = std::string{*s};
@@ -1195,7 +1286,10 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_str("idle_clip_name", cc.idle_clip_name);
             load_str("walk_clip_name", cc.walk_clip_name);
             load_str("run_clip_name", cc.run_clip_name);
+            load_str("sprint_clip_name", cc.sprint_clip_name);
             load_str("backward_clip_name", cc.backward_clip_name);
+            load_str("strafe_left_clip_name", cc.strafe_left_clip_name);
+            load_str("strafe_right_clip_name", cc.strafe_right_clip_name);
             load_str("swim_idle_clip_name", cc.swim_idle_clip_name);
             load_str("swim_clip_name", cc.swim_clip_name);
             load_str("swim_back_clip_name", cc.swim_back_clip_name);

@@ -9,6 +9,7 @@ import vx.io;
 import vx.async;
 import vx.math;
 import vx.ecs;
+import vx.physics;
 import vx.rhi;
 import vx.engine;
 import vx.test;
@@ -532,6 +533,289 @@ const test::TestRegistrar kAsyncMotionBatchImportProgressCancelAndFailures{
         const auto cancel_summary = batch.commit_to(anim);
         test::expect_eq(cancel_summary.succeeded + cancel_summary.failed + cancel_summary.cancelled, static_cast<usize>(8));
         test::expect_true(!batch.is_active());
+    }};
+
+const test::TestRegistrar kBlendSpace1DExactWeights{
+    "tools", "phase32_2_blend_space_1d_exact_weights", [] {
+        SkeletonAsset asset{};
+        asset.clips.push_back(AnimationClip{.name = "Idle", .source_id = "Idle", .duration = 1.0f});
+        asset.clips.push_back(AnimationClip{.name = "Walk", .source_id = "Walk", .duration = 1.0f});
+        asset.clips.push_back(AnimationClip{.name = "Run", .source_id = "Run", .duration = 0.8f});
+        asset.clips.push_back(AnimationClip{.name = "Sprint", .source_id = "Sprint", .duration = 0.6f});
+
+        BlendSpace bs{};
+        bs.name = "Locomotion1D";
+        bs.type = BlendSpaceType::Blend1D;
+        bs.param_x = "speed";
+        bs.min_bounds = {0.0f, 0.0f};
+        bs.max_bounds = {10.0f, 0.0f};
+        bs.samples = {
+            {"Idle", {0.0f, 0.0f}, 1.0f, false},
+            {"Walk", {2.5f, 0.0f}, 1.0f, true},
+            {"Run", {7.0f, 0.0f}, 1.0f, true},
+            {"Sprint", {10.0f, 0.0f}, 1.0f, true},
+        };
+
+        auto weight_of = [&](f32 speed, usize clip_idx) -> f32 {
+            const auto ws = compute_blend_space_weights(asset, bs, {speed, 0.0f});
+            f32 sum = 0.0f;
+            f32 found = 0.0f;
+            for (const auto& w : ws) {
+                sum += w.weight;
+                if (w.clip_index == clip_idx) found = w.weight;
+            }
+            test::expect_near(sum, 1.0f, 1e-4f);
+            return found;
+        };
+
+        test::expect_near(weight_of(0.0f, 0), 1.0f, 1e-4f);
+        test::expect_near(weight_of(-2.0f, 0), 1.0f, 1e-4f);
+        test::expect_near(weight_of(1.25f, 0), 0.5f, 1e-4f);
+        test::expect_near(weight_of(1.25f, 1), 0.5f, 1e-4f);
+        test::expect_near(weight_of(2.5f, 1), 1.0f, 1e-4f);
+        test::expect_near(weight_of(4.75f, 1), 0.5f, 1e-4f);
+        test::expect_near(weight_of(4.75f, 2), 0.5f, 1e-4f);
+        test::expect_near(weight_of(7.0f, 2), 1.0f, 1e-4f);
+        test::expect_near(weight_of(10.0f, 3), 1.0f, 1e-4f);
+        test::expect_near(weight_of(15.0f, 3), 1.0f, 1e-4f);
+    }};
+
+const test::TestRegistrar kBlendSpace2DEightWayGradientBand{
+    "tools", "phase32_2_blend_space_2d_eight_way_gradient_band", [] {
+        SkeletonAsset asset{};
+        asset.clips.push_back(AnimationClip{.name = "Idle", .source_id = "Idle", .duration = 1.0f});
+        asset.clips.push_back(AnimationClip{.name = "WalkFwd", .source_id = "WalkFwd", .duration = 1.0f});
+        asset.clips.push_back(AnimationClip{.name = "WalkBack", .source_id = "WalkBack", .duration = 1.0f});
+        asset.clips.push_back(AnimationClip{.name = "StrafeLeft", .source_id = "StrafeLeft", .duration = 1.0f});
+        asset.clips.push_back(AnimationClip{.name = "StrafeRight", .source_id = "StrafeRight", .duration = 1.0f});
+
+        BlendSpace bs{};
+        bs.name = "Locomotion2D";
+        bs.type = BlendSpaceType::Blend2D;
+        bs.param_x = "move_x";
+        bs.param_y = "move_y";
+        bs.min_bounds = {-2.5f, -2.5f};
+        bs.max_bounds = {2.5f, 2.5f};
+        bs.samples = {
+            {"Idle", {0.0f, 0.0f}, 1.0f, false},
+            {"WalkFwd", {0.0f, 2.5f}, 1.0f, true},
+            {"WalkBack", {0.0f, -2.5f}, 1.0f, true},
+            {"StrafeLeft", {-2.5f, 0.0f}, 1.0f, true},
+            {"StrafeRight", {2.5f, 0.0f}, 1.0f, true},
+        };
+
+        auto get_w = [&](math::Vec2 p, usize clip_idx) -> f32 {
+            const auto ws = compute_blend_space_weights(asset, bs, p);
+            f32 sum = 0.0f;
+            f32 found = 0.0f;
+            for (const auto& w : ws) {
+                sum += w.weight;
+                if (w.clip_index == clip_idx) found = w.weight;
+            }
+            test::expect_near(sum, 1.0f, 1e-4f);
+            return found;
+        };
+
+        // 精确命中各采样点
+        test::expect_near(get_w({0.0f, 0.0f}, 0), 1.0f, 1e-4f);
+        test::expect_near(get_w({0.0f, 2.5f}, 1), 1.0f, 1e-4f);
+        test::expect_near(get_w({0.0f, -2.5f}, 2), 1.0f, 1e-4f);
+        test::expect_near(get_w({-2.5f, 0.0f}, 3), 1.0f, 1e-4f);
+        test::expect_near(get_w({2.5f, 0.0f}, 4), 1.0f, 1e-4f);
+
+        // 前走半速：50% Idle + 50% WalkFwd
+        test::expect_near(get_w({0.0f, 1.25f}, 0), 0.5f, 1e-3f);
+        test::expect_near(get_w({0.0f, 1.25f}, 1), 0.5f, 1e-3f);
+
+        // 右前斜向：50% WalkFwd + 50% StrafeRight，后退与左移权重为 0
+        test::expect_near(get_w({2.5f, 2.5f}, 1), 0.5f, 1e-3f);
+        test::expect_near(get_w({2.5f, 2.5f}, 4), 0.5f, 1e-3f);
+        test::expect_near(get_w({2.5f, 2.5f}, 2), 0.0f, 1e-4f);
+        test::expect_near(get_w({2.5f, 2.5f}, 3), 0.0f, 1e-4f);
+    }};
+
+const test::TestRegistrar kGaitPhaseSyncAndMultiBlend{
+    "tools", "phase32_2_gait_phase_synchronization_and_multi_blend", [] {
+        Skeleton sk{};
+        Joint root{};
+        root.name = "Root";
+        root.parent_index = -1;
+        root.rest_local.scale = {1.0f, 1.0f, 1.0f};
+        root.inverse_bind_matrix = math::Mat4::identity();
+        sk.joints.push_back(root);
+
+        // 两个周期不同的移动剪辑（1.0s 与 0.5s），均在相位 0.5 达到峰值 y=2 与 y=4
+        AnimationClip walk{.name = "Walk", .source_id = "Walk", .duration = 1.0f};
+        walk.channels.push_back({0, {0.0f, 0.5f, 1.0f}, {{0, 0, 0}, {0, 2, 0}, {0, 0, 0}}, {}, {}, {}, {}});
+        AnimationClip run{.name = "Run", .source_id = "Run", .duration = 0.5f};
+        run.channels.push_back({0, {0.0f, 0.25f, 0.5f}, {{0, 0, 0}, {0, 4, 0}, {0, 0, 0}}, {}, {}, {}, {}});
+
+        auto asset = std::make_shared<SkeletonAsset>();
+        asset->skeleton = sk;
+        asset->clips = {walk, run};
+
+        BlendSpace bs{};
+        bs.name = "Sync1D";
+        bs.type = BlendSpaceType::Blend1D;
+        bs.phase_sync = true;
+        bs.samples = {
+            {"Walk", {0.0f, 0.0f}, 1.0f, true},
+            {"Run", {1.0f, 0.0f}, 1.0f, true},
+        };
+
+        AnimatorComponent anim{};
+        anim.asset = asset;
+        anim.playing = true;
+        // 50/50 混合的有效周期 = 0.5*1.0 + 0.5*0.5 = 0.75s，推进 0.375s 应恰好到达 phase=0.5
+        evaluate_blend_space_step(anim, bs, {0.5f, 0.0f}, 0.375f);
+        test::expect_near(anim.blend_phase, 0.5f, 1e-3f);
+        // 同步相位 0.5 时 Walk 处于 y=2，Run 处于 y=4，50/50 混合高度应恰好为 3.0
+        test::expect_near(anim.global_bone_poses[0].cols[3].y, 3.0f, 1e-3f);
+
+        // 直接测试 evaluate_multi_blended_animation
+        const std::array<const AnimationClip*, 2> clip_ptrs{&asset->clips[0], &asset->clips[1]};
+        const std::array<f32, 2> times{0.5f, 0.25f};
+        const std::array<f32, 2> weights{0.25f, 0.75f};
+        std::array<math::Mat4, kMaxSkinJoints> pal{}, gp{};
+        evaluate_multi_blended_animation(sk, clip_ptrs, times, weights, pal, &gp, true);
+        test::expect_near(gp[0].cols[3].y, 3.5f, 1e-3f);
+    }};
+
+const test::TestRegistrar kBlendSpaceStateMachineAndControllerDrive{
+    "tools", "phase32_2_blend_space_state_machine_and_controller_drive", [] {
+        physics::PhysicsWorld physics;
+        physics.create_body({
+            .type = physics::BodyType::Static,
+            .shape = physics::ColliderShape::make_box({20.0f, 0.5f, 20.0f}),
+            .position = {0.0f, -0.5f, 0.0f},
+        });
+        auto asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        ensure_clip_ids(asset->clips);
+
+        AnimatorComponent anim{};
+        anim.asset = asset;
+        CharacterControllerComponent cc{};
+        cc.use_blend_space = true;
+        cc.drive_animator = true;
+        cc.facing_yaw_rad = 0.0f;
+        cc.grounded = true;
+        apply_character_locomotion(anim, cc);
+
+        test::require_true(!anim.blend_spaces.empty());
+        test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Locomotion"});
+        test::expect_true(anim.state_machine.states[0].blend_space_index >= 0);
+
+        TransformComponent tf{};
+        tf.set_position({0.0f, 0.02f, 0.0f});
+        cc.move_input = {0.0f, 1.0f};
+        step_character_controller(tf, cc, &anim, physics, 0.05f);
+        advance_animator(anim, 0.05f);
+        test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Locomotion"});
+        test::expect_true(!anim.last_blend_weights.empty());
+        test::expect_true(anim.state_machine.get_float("speed") > 0.0f);
+        test::expect_true(anim.state_machine.get_float("move_y") > 0.0f);
+
+        // 触发攻击状态转移应正常离开 Locomotion
+        anim.state_machine.fire_trigger("attack");
+        advance_animator(anim, 0.02f);
+        test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Attack"});
+    }};
+
+const test::TestRegistrar kBlendSpaceSceneJsonRoundTrip{
+    "tools", "phase32_2_blend_space_scene_json_roundtrip", [] {
+        Scene src;
+        const auto hero = src.spawn("BsHero").entity();
+        AnimatorComponent anim{};
+        anim.asset_path = "procedural:demo_humanoid";
+        anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        ensure_clip_ids(anim.asset->clips);
+        anim.blend_spaces.push_back(BlendSpace{
+            .name = "Ground2D",
+            .type = BlendSpaceType::Blend2D,
+            .param_x = "move_x",
+            .param_y = "move_y",
+            .min_bounds = {-7.0f, -4.5f},
+            .max_bounds = {7.0f, 10.0f},
+            .phase_sync = true,
+            .samples = {
+                {"Idle", {0.0f, 0.0f}, 1.0f, false},
+                {"Walk", {0.0f, 2.5f}, 1.2f, true},
+            },
+        });
+        anim.active_blend_space = 0;
+
+        CharacterControllerComponent cc{};
+        cc.use_blend_space = true;
+        cc.sprint_speed = 11.5f;
+        cc.sprint_clip_name = "Run";
+        cc.strafe_left_clip_name = "Walk";
+        cc.strafe_right_clip_name = "Walk";
+        cc.drive_animator = false;
+
+        src.world().emplace<AnimatorComponent>(hero, std::move(anim));
+        src.world().emplace<CharacterControllerComponent>(hero, std::move(cc));
+
+        const std::string json_text = io::dump_json(src.to_json(), 2);
+        auto parsed = io::parse_json(json_text);
+        test::require_true(parsed.has_value());
+
+        Scene dst;
+        test::expect_ok(dst.from_json(*parsed));
+        const auto r_hero = dst.find_by_name("BsHero");
+        test::require_true(r_hero.is_valid());
+        const auto* r_anim = dst.world().try_get<AnimatorComponent>(r_hero);
+        const auto* r_cc = dst.world().try_get<CharacterControllerComponent>(r_hero);
+        test::require_true(r_anim != nullptr && r_cc != nullptr);
+
+        test::require_true(r_anim->blend_spaces.size() == 1);
+        const auto& bs = r_anim->blend_spaces[0];
+        test::expect_eq(bs.name, std::string{"Ground2D"});
+        test::expect_true(bs.type == BlendSpaceType::Blend2D);
+        test::expect_eq(bs.param_x, std::string{"move_x"});
+        test::expect_eq(bs.param_y, std::string{"move_y"});
+        test::expect_near(bs.max_bounds.y, 10.0f, 1e-4f);
+        test::expect_true(bs.phase_sync);
+        test::require_true(bs.samples.size() == 2);
+        test::expect_eq(bs.samples[1].clip_id, std::string{"Walk"});
+        test::expect_near(bs.samples[1].speed_scale, 1.2f, 1e-4f);
+        test::expect_eq(r_anim->active_blend_space, 0);
+
+        test::expect_true(r_cc->use_blend_space);
+        test::expect_near(r_cc->sprint_speed, 11.5f, 1e-4f);
+        test::expect_eq(r_cc->sprint_clip_name, std::string{"Run"});
+    }};
+
+const test::TestRegistrar kBlendSpaceEventFiring{
+    "tools", "phase32_2_blend_space_event_firing", [] {
+        auto asset = std::make_shared<SkeletonAsset>();
+        Joint root{};
+        root.name = "Root";
+        root.parent_index = -1;
+        root.rest_local.scale = {1.0f, 1.0f, 1.0f};
+        root.inverse_bind_matrix = math::Mat4::identity();
+        asset->skeleton.joints.push_back(root);
+
+        AnimationClip walk{.name = "Walk", .source_id = "Walk", .duration = 1.0f};
+        walk.events.push_back({0.25f, "left_footstep"});
+        AnimationClip run{.name = "Run", .source_id = "Run", .duration = 1.0f};
+        run.events.push_back({0.25f, "run_footstep"});
+        asset->clips = {walk, run};
+
+        BlendSpace bs{};
+        bs.name = "Evt1D";
+        bs.type = BlendSpaceType::Blend1D;
+        bs.phase_sync = true;
+        bs.samples = {
+            {"Walk", {0.0f, 0.0f}, 1.0f, true},
+            {"Run", {1.0f, 0.0f}, 1.0f, true},
+        };
+
+        AnimatorComponent anim{};
+        anim.asset = asset;
+        anim.playing = true;
+        evaluate_blend_space_step(anim, bs, {0.8f, 0.0f}, 0.30f);
+        test::require_true(!anim.fired_events.empty());
+        test::expect_eq(anim.fired_events[0], std::string{"run_footstep"});
     }};
 
 } // namespace

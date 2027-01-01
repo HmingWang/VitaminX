@@ -265,7 +265,12 @@ private:
     bool anim_highlight_humanoid_only_{false};
     bool anim_show_springs_{false};
     bool anim_hover_preview_{true};
-    int anim_inspector_tab_{0}; // 0=骨骼树, 1=骨骼映射, 2=剪辑与事件
+    int anim_inspector_tab_{0}; // 0=骨骼树, 1=骨骼映射, 2=剪辑与事件, 3=混合空间
+    int anim_selected_blend_space_{0};
+    bool anim_blend_preview_active_{false};
+    vx::math::Vec2 anim_blend_preview_pos_{0.0f, 0.0f};
+    bool anim_blend_dragging_{false};
+    int anim_blend_selected_sample_{-1};
     vx::i32 anim_selected_joint_{-1};
     vx::i32 anim_selected_event_{-1};
     vx::i32 anim_dragging_event_{-1};

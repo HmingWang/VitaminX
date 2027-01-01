@@ -21,6 +21,7 @@
 //   resolve_locomotion_clips(), resolve_socket_bone_name()
 //   WeaponSocketPose, resolve_left_socket_bone_name(), resolve_weapon_socket_pose()
 //   configure_locomotion_state_machine(), apply_character_locomotion()
+//   build_locomotion_blend_space()
 //   fit_capsule_to_bounds(), estimate_model_yaw_offset_deg(), apply_character_rotation()
 //   resolve_spring_arm_target(), preview_spring_arm_camera()
 //   step_character_controller(), step_spring_arm_camera()
@@ -74,7 +75,10 @@ struct LocomotionClipBindings {
     usize idle_clip{0};
     usize walk_clip{0};
     usize run_clip{0};
+    usize sprint_clip{0};
     usize backward_clip{0};
+    usize strafe_left_clip{0};
+    usize strafe_right_clip{0};
     usize swim_idle_clip{0};
     usize swim_clip{0};
     usize swim_back_clip{0};
@@ -89,7 +93,10 @@ struct LocomotionClipBindings {
     usize death_clip{0};
     bool has_walk{false};
     bool has_run{false};
+    bool has_sprint{false};
     bool has_backward{false};
+    bool has_strafe_left{false};
+    bool has_strafe_right{false};
     bool has_jump{false};
     bool has_jump_start{false};
     bool has_jump_end{false};
@@ -132,12 +139,17 @@ struct CharacterControllerComponent {
     bool lock_air_momentum{true};
     bool drive_animator{true};
     bool camera_relative_movement{true};
+    bool use_blend_space{false};
+    f32 sprint_speed{10.0f};
 
     // 可选手动覆写动作剪辑名称（空串表示按规则自动匹配）
     std::string idle_clip_name{};
     std::string walk_clip_name{};
     std::string run_clip_name{};
+    std::string sprint_clip_name{};
     std::string backward_clip_name{};
+    std::string strafe_left_clip_name{};
+    std::string strafe_right_clip_name{};
     std::string swim_idle_clip_name{};
     std::string swim_clip_name{};
     std::string swim_back_clip_name{};
@@ -501,6 +513,13 @@ void configure_locomotion_state_machine(
     const LocomotionClipBindings& bindings,
     f32 walk_threshold = 0.20f,
     f32 run_threshold = 3.6f);
+
+// 按已解析的动作绑定构建 1D（速度）或 2D（八方向）Locomotion Blend Space
+BlendSpace build_locomotion_blend_space(
+    const SkeletonAsset& asset,
+    const LocomotionClipBindings& bindings,
+    const CharacterControllerComponent& cc,
+    bool force_2d = false);
 
 // 根据角色控制器配置（含动作覆写与速度阈值）应用移动状态机
 void apply_character_locomotion(
