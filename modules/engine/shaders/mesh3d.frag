@@ -40,6 +40,7 @@ layout(location = 3) in vec2 in_uv;
 layout(location = 4) in vec4 in_light_clip_pos;
 layout(location = 5) in vec4 in_pbr_params;
 layout(location = 6) in vec4 in_extra_params;
+layout(location = 7) in vec4 in_world_tangent;
 
 layout(location = 0) out vec4 out_frag_color;
 
@@ -99,28 +100,68 @@ vec3 sample_sky_ibl(vec3 dir, vec3 sun_dir) {
     return col;
 }
 
-vec3 perturb_normal(vec3 world_pos, vec3 N, vec2 uv, float normal_scale) {
-    vec3 map_n = texture(u_normal_map, uv).xyz * 2.0 - 1.0;
-    map_n.xy *= normal_scale;
-    if (length(map_n.xy) < 1e-4) {
-        return N;
+void build_tangent_basis(
+    vec3 world_pos,
+    vec3 N,
+    vec2 uv,
+    vec4 world_tan,
+    bool flipped_backface,
+    out vec3 out_T,
+    out vec3 out_B,
+    out bool out_valid) {
+    if (abs(world_tan.w) > 0.5 && dot(world_tan.xyz, world_tan.xyz) > 1e-6) {
+        vec3 t = world_tan.xyz - N * dot(N, world_tan.xyz);
+        float t2 = dot(t, t);
+        if (t2 > 1e-10) {
+            out_T = t * inversesqrt(t2);
+            // 背面法线翻转后同步反转手性符号，保持表面真实的 (+U, +V) 切平面方向不变
+            float sign_w = flipped_backface ? -world_tan.w : world_tan.w;
+            out_B = normalize(cross(N, out_T) * (sign_w < 0.0 ? -1.0 : 1.0));
+            out_valid = true;
+            return;
+        }
     }
+
     vec3 q1 = dFdx(world_pos);
     vec3 q2 = dFdy(world_pos);
     vec2 st1 = dFdx(uv);
     vec2 st2 = dFdy(uv);
     float det = st1.x * st2.y - st2.x * st1.y;
     if (abs(det) < 1e-8) {
-        return N;
+        out_T = vec3(1.0, 0.0, 0.0);
+        out_B = vec3(0.0, 1.0, 0.0);
+        out_valid = false;
+        return;
     }
-    // 按实际 UV 导数恢复切线方向和镜像手性，避免对称脸部与反向发片的凹凸翻转。
     vec3 tangent = (q1 * st2.y - q2 * st1.y) / det;
     vec3 bitangent = (q2 * st1.x - q1 * st2.x) / det;
     tangent -= N * dot(N, tangent);
-    if (dot(tangent, tangent) < 1e-12) return N;
-    vec3 T = normalize(tangent);
-    vec3 B = cross(N, T);
-    if (dot(B, bitangent) < 0.0) B = -B;
+    if (dot(tangent, tangent) < 1e-12) {
+        out_T = vec3(1.0, 0.0, 0.0);
+        out_B = vec3(0.0, 1.0, 0.0);
+        out_valid = false;
+        return;
+    }
+    out_T = normalize(tangent);
+    out_B = cross(N, out_T);
+    if (dot(out_B, bitangent) < 0.0) out_B = -out_B;
+    out_valid = true;
+}
+
+vec3 perturb_normal_with_basis(
+    vec3 N,
+    vec2 uv,
+    float normal_scale,
+    vec3 T,
+    vec3 B,
+    bool basis_valid,
+    out float out_micro_shift) {
+    vec3 map_n = texture(u_normal_map, uv).xyz * 2.0 - 1.0;
+    out_micro_shift = clamp(map_n.x * 0.5 + map_n.y * 0.5, -1.0, 1.0);
+    map_n.xy *= normal_scale;
+    if (!basis_valid || length(map_n.xy) < 1e-4) {
+        return N;
+    }
     mat3 TBN = mat3(T, B, N);
     return normalize(TBN * normalize(map_n));
 }
@@ -138,6 +179,92 @@ vec3 eval_brdf(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float metalli
     vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
     float NdotL = max(dot(N, L), 0.0);
     return (kD * albedo / PI + specular) * radiance * NdotL;
+}
+
+// 皮肤次表面散射（RGB 波长能量守恒包裹漫反射 + 明暗交界线真皮散射 + 双叶皮脂高光）
+vec3 eval_skin_brdf(
+    vec3 N_high,
+    vec3 N_low,
+    vec3 V,
+    vec3 L,
+    vec3 radiance,
+    vec3 albedo,
+    float metallic,
+    float roughness,
+    float curvature,
+    float shadow_factor) {
+    float skin_weight = clamp(1.0 - metallic, 0.0, 1.0);
+    vec3 F0 = mix(vec3(0.028), albedo, metallic);
+    vec3 H = normalize(V + L);
+    vec3 F = fresnel_schlick(max(dot(H, V), 0.0), F0);
+
+    float r1 = clamp(roughness, 0.26, 0.78);
+    float r2 = clamp(r1 * 0.45, 0.13, 0.32);
+    float ndf = 0.82 * distribution_ggx(N_high, H, r1) + 0.18 * distribution_ggx(N_high, H, r2);
+    float vis = geometry_smith(N_high, V, L, r1);
+    float nl_high = max(dot(N_high, L), 0.0);
+    vec3 specular = (ndf * vis * F) / max(4.0 * max(dot(N_high, V), 0.0) * nl_high, 1e-5);
+
+    float nl_low = dot(N_low, L);
+    vec3 wrap = vec3(0.46, 0.22, 0.10) * (0.65 + 0.35 * curvature) * skin_weight;
+    vec3 diff_lobe = clamp((vec3(nl_low) + wrap) / ((vec3(1.0) + wrap) * (vec3(1.0) + wrap)), 0.0, 1.0);
+    float terminator = exp(-abs(nl_low + 0.06) * 5.2) * (0.45 + 0.55 * curvature) * skin_weight;
+    vec3 sss_band = vec3(0.20, 0.048, 0.020) * terminator;
+
+    float sh = clamp(shadow_factor, 0.0, 1.0);
+    vec3 sh_sss = mix(vec3(sh), vec3(pow(sh, 0.72), pow(sh, 0.88), sh), skin_weight);
+    vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+    vec3 diffuse_term = kD * (albedo / PI) * (diff_lobe + sss_band) * radiance * sh_sss;
+    vec3 spec_term = specular * radiance * nl_high * sh;
+    return diffuse_term + spec_term;
+}
+
+// 头发各向异性 Kajiya-Kay / Marschner 双移位高光（R 表皮白亮天使环 + TRT 发色内折射宽环）
+vec3 eval_hair_brdf(
+    vec3 N,
+    vec3 strand_dir,
+    vec3 V,
+    vec3 L,
+    vec3 radiance,
+    vec3 albedo,
+    float roughness,
+    float micro_shift) {
+    vec3 ts = strand_dir - N * dot(N, strand_dir);
+    if (dot(ts, ts) < 1e-8) {
+        vec3 up_ref = abs(N.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        ts = cross(N, up_ref);
+    }
+    ts = normalize(ts);
+
+    float nl_raw = dot(N, L);
+    float nl_wrap = clamp((nl_raw + 0.28) / (1.28 * 1.28), 0.0, 1.0);
+    vec3 H = normalize(V + L);
+
+    vec3 t1 = normalize(ts + N * (-0.14 + micro_shift * 0.14));
+    float th1 = clamp(dot(t1, H), -1.0, 1.0);
+    float sin_th1 = sqrt(max(0.0, 1.0 - th1 * th1));
+    float spec1 = smoothstep(-1.0, 0.0, th1) * pow(sin_th1, mix(128.0, 38.0, roughness)) * 0.105;
+
+    vec3 t2 = normalize(ts + N * (0.10 + micro_shift * 0.22));
+    float th2 = clamp(dot(t2, H), -1.0, 1.0);
+    float sin_th2 = sqrt(max(0.0, 1.0 - th2 * th2));
+    float spec2 = smoothstep(-1.0, 0.0, th2) * pow(sin_th2, mix(44.0, 16.0, roughness)) * 0.145;
+    vec3 trt_tint = mix(albedo * 2.1 + vec3(0.065, 0.045, 0.035), vec3(1.0), 0.22);
+
+    float facing = smoothstep(-0.15, 0.25, nl_raw);
+    return (albedo / PI * nl_wrap + (vec3(spec1) + trt_tint * spec2) * facing) * radiance;
+}
+
+// 眼球双层着色（虹膜柔和聚光包裹散射 + 几何球面清漆角膜眼神光）
+vec3 eval_eye_brdf(vec3 N_cornea, vec3 N_iris, vec3 V, vec3 L, vec3 radiance, vec3 albedo) {
+    float nl_iris = clamp((dot(N_iris, L) + 0.30) / (1.30 * 1.30), 0.0, 1.0);
+    vec3 H = normalize(V + L);
+    vec3 F_c = fresnel_schlick(max(dot(H, V), 0.0), vec3(0.025));
+    float ndf_c = distribution_ggx(N_cornea, H, 0.045);
+    float vis_c = geometry_smith(N_cornea, V, L, 0.045);
+    float nl_c = max(dot(N_cornea, L), 0.0);
+    vec3 spec_c = (ndf_c * vis_c * F_c) / max(4.0 * max(dot(N_cornea, V), 0.0) * nl_c, 1e-5) * nl_c * 1.35;
+    return ((vec3(1.0) - F_c) * albedo / PI * nl_iris + spec_c) * radiance;
 }
 
 // 3 级联 PSSM CSM + 3x3 PCF 软阴影图集采样
@@ -264,9 +391,20 @@ void main() {
     // 透明边缘与致密区域使用互斥覆盖，避免相同发丝二次上色。
     bool core = in_extra_params.y < -1.5 && in_extra_params.y > -2.5;
     bool fringe = in_extra_params.y <= -2.5;
-    bool masked = in_extra_params.y <= 0.5 && in_extra_params.w == 0.0 && in_extra_params.z > 0.0;
+    bool is_skin = abs(in_extra_params.w - (-4.0)) < 0.25;
+    bool is_hair = (abs(in_extra_params.w - (-5.0)) < 0.25) || core || fringe;
+    bool is_eye  = abs(in_extra_params.w - (-6.0)) < 0.25;
+    bool masked = in_extra_params.y <= 0.5 &&
+                  (in_extra_params.w == 0.0 || in_extra_params.w <= -4.0) &&
+                  in_extra_params.z > 0.0;
     const float solid = 0.90;
     float cutoff = masked ? in_extra_params.z : 0.02;
+    if (masked && is_hair) {
+        // 发丝半透明过渡窄带内使用低差异 IGN 亚像素微抖动，与 TAA 协同柔化硬裁剪锯齿
+        float frame_phase = (u_scene.env_params.x > 0.5) ? fract(u_scene.sky_zenith.w * 60.0) * 5.588238 : 0.0;
+        float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy + frame_phase, vec2(0.06711056, 0.00583715))));
+        cutoff = clamp(cutoff + (ign - 0.5) * 0.14, 0.05, 0.92);
+    }
     if (alpha < cutoff || (core && alpha < solid) || (fringe && alpha >= solid)) discard;
     if (masked || core) alpha = 1.0;
     if (fringe) alpha = mix(alpha, 1.0, smoothstep(0.72, solid, alpha));
@@ -274,6 +412,10 @@ void main() {
     vec4 mr_sample = texture(u_mr_map, in_uv);
     float metallic = clamp(in_pbr_params.x * mr_sample.b, 0.0, 1.0);
     float roughness = clamp(in_pbr_params.y * mr_sample.g, 0.04, 1.0);
+    if (is_eye) {
+        metallic = 0.0;
+        roughness = min(roughness, 0.08);
+    }
     // 薄片的高光随视角急剧变化，限制过亮的针状反射。
     if (core || fringe) roughness = max(roughness, 0.52);
     float ao = clamp(in_pbr_params.z, 0.0, 1.0);
@@ -281,8 +423,17 @@ void main() {
     vec3 emissive_col = texture(u_emissive_map, in_uv).rgb * albedo * emissive;
 
     vec3 geom_n = normalize(in_world_normal);
-    if (in_extra_params.y < -0.5 && !gl_FrontFacing) geom_n = -geom_n;
-    vec3 N = in_extra_params.y > 1.5 ? geom_n : perturb_normal(in_world_pos, geom_n, in_uv, in_extra_params.x);
+    bool flipped_backface = (in_extra_params.y < -0.5 && !gl_FrontFacing);
+    if (flipped_backface) geom_n = -geom_n;
+    vec3 T_basis = vec3(1.0, 0.0, 0.0);
+    vec3 B_basis = vec3(0.0, 1.0, 0.0);
+    bool basis_valid = false;
+    float micro_shift = 0.0;
+    vec3 N = geom_n;
+    if (in_extra_params.y <= 1.5) {
+        build_tangent_basis(in_world_pos, geom_n, in_uv, in_world_tangent, flipped_backface, T_basis, B_basis, basis_valid);
+        N = perturb_normal_with_basis(geom_n, in_uv, in_extra_params.x, T_basis, B_basis, basis_valid, micro_shift);
+    }
     if (in_extra_params.y > 0.5) {
         shade_ground(in_world_pos, in_extra_params.z, albedo, roughness, N);
         if (in_extra_params.y > 1.5) sample_ground(in_world_pos, in_extra_params.z, albedo, roughness, ao, N);
@@ -311,14 +462,28 @@ void main() {
         }
     }
     vec3 V = normalize(u_scene.camera_pos_light_count.xyz - in_world_pos);
-    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    float base_f0 = is_skin ? 0.028 : (is_eye ? 0.025 : 0.04);
+    vec3 F0 = mix(vec3(base_f0), albedo, metallic);
+    vec3 N_low = is_skin ? normalize(mix(N, geom_n, 0.35)) : N;
+    float skin_curvature = is_skin
+        ? clamp(length(fwidth(geom_n)) / max(length(fwidth(in_world_pos)), 1e-4) * 0.012, 0.0, 1.0)
+        : 0.0;
 
     // 方向光 + 3 级联 CSM PCF 软阴影
     vec3 Ld = normalize(u_scene.dir_light_dir_intensity.xyz);
     vec3 dir_rad = u_scene.dir_light_color_ambient.rgb * u_scene.dir_light_dir_intensity.w;
     int cascade_idx = 0;
     float shadow = compute_csm_shadow(in_world_pos, geom_n, Ld, cascade_idx);
-    vec3 Lo = eval_brdf(N, V, Ld, dir_rad, albedo, metallic, roughness, F0) * shadow;
+    vec3 Lo;
+    if (is_skin) {
+        Lo = eval_skin_brdf(N, N_low, V, Ld, dir_rad, albedo, metallic, roughness, skin_curvature, shadow);
+    } else if (is_hair) {
+        Lo = eval_hair_brdf(N, B_basis, V, Ld, dir_rad, albedo, roughness, micro_shift) * shadow;
+    } else if (is_eye) {
+        Lo = eval_eye_brdf(geom_n, N, V, Ld, dir_rad, albedo) * shadow;
+    } else {
+        Lo = eval_brdf(N, V, Ld, dir_rad, albedo, metallic, roughness, F0) * shadow;
+    }
 
     // 最多 4 盏距离衰减点光源
     int light_count = int(u_scene.camera_pos_light_count.w + 0.5);
@@ -335,31 +500,44 @@ void main() {
             att = (att * att) / max(dist * dist * 0.25 + 1.0, 0.1);
             vec3 rad = u_scene.point_lights[i].color_intensity.rgb *
                        u_scene.point_lights[i].color_intensity.w * att;
-            Lo += eval_brdf(N, V, Lp, rad, albedo, metallic, roughness, F0);
+            if (is_skin) {
+                Lo += eval_skin_brdf(N, N_low, V, Lp, rad, albedo, metallic, roughness, skin_curvature, 1.0);
+            } else if (is_hair) {
+                Lo += eval_hair_brdf(N, B_basis, V, Lp, rad, albedo, roughness, micro_shift);
+            } else if (is_eye) {
+                Lo += eval_eye_brdf(geom_n, N, V, Lp, rad, albedo);
+            } else {
+                Lo += eval_brdf(N, V, Lp, rad, albedo, metallic, roughness, F0);
+            }
         }
     }
 
     // 真实 Split-Sum IBL（未启用时回退解析天空半球）
     float env_strength = max(u_scene.env_params.y, 0.0);
-    vec3 R = reflect(-V, N);
-    float NdotV = max(dot(N, V), 0.0);
-    vec3 F_env = fresnel_schlick_roughness(NdotV, F0, roughness);
+    vec3 N_env = is_eye ? geom_n : N;
+    float rough_env = is_eye ? 0.045 : roughness;
+    vec3 R = reflect(-V, N_env);
+    float NdotV = max(dot(N_env, V), 0.0);
+    vec3 F_env = fresnel_schlick_roughness(NdotV, F0, rough_env);
     vec3 kD_env = (vec3(1.0) - F_env) * (1.0 - metallic);
+    vec3 env_albedo = is_skin
+        ? albedo * mix(vec3(1.0), vec3(1.06, 0.96, 0.93), 0.45 * (1.0 - metallic))
+        : albedo;
 
     vec3 ambient;
     if (u_scene.env_params.w > 0.5) {
-        vec3 irradiance = texture(u_ibl_irradiance, dir_to_equirect_uv(N)).rgb;
-        vec3 prefiltered = sample_prefiltered_ibl(R, roughness);
-        vec2 brdf = texture(u_ibl_brdf_lut, vec2(NdotV, roughness)).rg;
-        vec3 diffuse = irradiance * albedo;
-        vec3 specular = prefiltered * (F_env * brdf.x + brdf.y);
+        vec3 irradiance = texture(u_ibl_irradiance, dir_to_equirect_uv(is_skin ? N_low : N_env)).rgb;
+        vec3 prefiltered = sample_prefiltered_ibl(R, rough_env);
+        vec2 brdf = texture(u_ibl_brdf_lut, vec2(NdotV, rough_env)).rg;
+        vec3 diffuse = irradiance * env_albedo;
+        vec3 specular = prefiltered * (F_env * brdf.x + brdf.y) * (is_hair ? 0.65 : (is_eye ? 1.25 : 1.0));
         ambient = (kD_env * diffuse * (0.45 * env_strength) + specular * env_strength +
-                   kD_env * albedo * u_scene.dir_light_color_ambient.w * 0.35) * ao;
+                   kD_env * env_albedo * u_scene.dir_light_color_ambient.w * 0.35) * ao;
     } else {
-        vec3 irradiance = sample_sky_ibl(N, Ld);
+        vec3 irradiance = sample_sky_ibl(is_skin ? N_low : N_env, Ld);
         vec3 prefiltered = sample_sky_ibl(R, Ld);
-        float spec_fade = clamp(1.0 - roughness * 0.85, 0.12, 1.0);
-        ambient = (kD_env * albedo * (u_scene.dir_light_color_ambient.w + irradiance * env_strength * 0.35) +
+        float spec_fade = clamp(1.0 - rough_env * 0.85, 0.12, 1.0) * (is_hair ? 0.65 : (is_eye ? 1.25 : 1.0));
+        ambient = (kD_env * env_albedo * (u_scene.dir_light_color_ambient.w + irradiance * env_strength * 0.35) +
                    F_env * prefiltered * env_strength * spec_fade * 0.65) * ao;
     }
 

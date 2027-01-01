@@ -10,7 +10,7 @@ import vx.rhi;
 namespace vx::engine {
 namespace {
 // 本机派生缓存，只包含当前渲染路径使用的材质字段与贴图。布局或滤波算法变化时升级版本。
-constexpr u32 cache_version = 2;
+constexpr u32 cache_version = 3;
 constexpr u32 cache_magic = 0x444d5856;
 constexpr usize max_entries = 65536;
 
@@ -115,6 +115,7 @@ std::vector<byte> encode_model(const PreparedModel &model, u64 source) {
         out.write_bool(m.double_sided);
         const u8 amode = m.alpha_mode == "BLEND" ? 2u : (m.alpha_mode == "MASK" ? 1u : 0u);
         out.write_u8(amode);
+        out.write_u8(static_cast<u8>(m.shading_model));
         const auto c = m.base_color_factor;
         for (f32 v : {c.r, c.g, c.b, c.a, m.metallic_factor, m.roughness_factor, m.emissive_factor.x,
                       m.emissive_factor.y, m.emissive_factor.z, m.alpha_cutoff, m.normal_scale})
@@ -172,6 +173,10 @@ std::optional<PreparedModel> decode_model(std::span<const byte> bytes, u64 sourc
             if (amode == 2u) m.alpha_mode = "BLEND";
             else if (amode == 1u) m.alpha_mode = "MASK";
             else m.alpha_mode = "OPAQUE";
+            const u8 smodel = in.read_u8().value();
+            m.shading_model = (smodel <= static_cast<u8>(SurfaceShadingModel::Eye))
+                ? static_cast<SurfaceShadingModel>(smodel)
+                : SurfaceShadingModel::Standard;
             auto &c = m.base_color_factor;
             for (auto *v : {&c.r, &c.g, &c.b, &c.a, &m.metallic_factor, &m.roughness_factor, &m.emissive_factor.x,
                             &m.emissive_factor.y, &m.emissive_factor.z, &m.alpha_cutoff, &m.normal_scale})
@@ -318,6 +323,7 @@ Result<LoadedGltfScene> AssetManager::load_gltf_scene(std::string_view virtual_p
             part.metallic = mat.metallic_factor;
             part.roughness = mat.roughness_factor;
             part.emissive_strength = std::max({mat.emissive_factor.x, mat.emissive_factor.y, mat.emissive_factor.z});
+            part.shading_model = mat.shading_model;
             if (mat.base_color_image >= 0 && static_cast<usize>(mat.base_color_image) < base_tex_handles.size()) {
                 part.albedo_texture = base_tex_handles[static_cast<usize>(mat.base_color_image)];
                 part.albedo_key = base_tex_keys[static_cast<usize>(mat.base_color_image)];

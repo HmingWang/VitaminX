@@ -6,7 +6,8 @@
 // 核心接口：
 //   MeshAssetTag/MeshHandle, TextureAssetTag/TextureAssetHandle, ShaderAssetTag/ShaderAssetHandle
 //   NameComponent, TransformComponent, HierarchyComponent
-//   ProjectionType, CameraComponent, MaterialParams, MeshRendererComponent
+//   ProjectionType, CameraComponent, SurfaceShadingModel, classify_character_shading_model()
+//   MaterialParams, MeshRendererComponent
 //   PointLightComponent, RigidBodyComponent, AudioListenerComponent, AudioSourceComponent
 //   VelocityComponent, BoundsComponent
 //   register_builtin_components(registry)
@@ -115,6 +116,19 @@ struct CameraComponent {
     static math::Mat4 view_matrix(const math::Mat4& world_matrix) noexcept;
 };
 
+// 表面着色模型（区分常规 PBR 与角色皮肤 SSS、各向异性头发、双层角膜眼球）
+enum class SurfaceShadingModel : u8 {
+    Standard = 0,
+    Skin = 1,
+    Hair = 2,
+    Eye = 3,
+};
+
+// 根据材质名称与金属度因子智能识别角色表面着色模型
+SurfaceShadingModel classify_character_shading_model(
+    std::string_view material_name,
+    f32 metallic_factor = 0.0f) noexcept;
+
 // PBR 金属度-粗糙度材质参数
 struct MaterialParams {
     math::Color base_color{math::Color::white()};
@@ -122,6 +136,7 @@ struct MaterialParams {
     f32 roughness{0.5f};
     f32 ao{1.0f};
     f32 emissive_strength{0.0f};
+    SurfaceShadingModel shading_model{SurfaceShadingModel::Standard};
     std::optional<f32> terrain_sea_level{}; // 流式地形启用世界空间材质时的海平面
 };
 

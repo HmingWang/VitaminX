@@ -4,7 +4,7 @@
 //       立方体/金字塔/UV 球），以及通过 RHI 与 VFS 集中托管网格、纹理、采样器
 //       与 SPIR-V 着色器（含白色兜底纹理与按名缓存）的 AssetManager。
 // 核心接口：
-//   Vertex3D（position/normal/color/uv，48 字节平凡可拷贝）
+//   Vertex3D（position/normal/color/uv/tangent，64 字节平凡可拷贝）
 //   MeshData（recompute_bounds）, make_quad/make_cube/make_pyramid/make_uv_sphere
 //   GpuMesh, GpuTexture
 //   AssetManager（create/get_or_create/load/get/find/destroy 网格、纹理与着色器）
@@ -27,15 +27,16 @@ import :components;
 
 export namespace vx::engine {
 
-// 标准 3D 顶点布局（位置 12B + 法线 12B + RGBA 颜色 16B + UV 8B = 48B）
+// 标准 3D 顶点布局（位置 12B + 法线 12B + RGBA 颜色 16B + UV 8B + 切线及手性 16B = 64B）
 struct Vertex3D {
     math::Vec3 position{math::Vec3::zero()};
     math::Vec3 normal{math::Vec3::up()};
     math::Color color{math::Color::white()};
     math::Vec2 uv{0.0f, 0.0f};
+    math::Vec4 tangent{0.0f, 0.0f, 0.0f, 0.0f}; // xyz=切线，w=副切线手性(±1；0表示回退屏幕导数)
 };
 
-static_assert(std::is_trivially_copyable_v<Vertex3D> && sizeof(Vertex3D) == 48);
+static_assert(std::is_trivially_copyable_v<Vertex3D> && sizeof(Vertex3D) == 64);
 
 // CPU 侧网格数据（右手 Y-up，正面 CCW 外法线）
 struct MeshData {
@@ -116,6 +117,7 @@ struct LoadedGltfPart {
     f32 metallic{0.0f};
     f32 roughness{0.65f};
     f32 emissive_strength{0.0f};
+    SurfaceShadingModel shading_model{SurfaceShadingModel::Standard};
     math::Aabb bounds{math::Aabb::empty()};
 };
 

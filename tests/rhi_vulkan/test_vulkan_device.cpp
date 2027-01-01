@@ -176,12 +176,13 @@ const vx::test::TestRegistrar t_vk_headless{"vulkan", "cpp_raii_device_buffer_pi
         auto eng_pipe = dev->create_graphics_pipeline({
             .vertex_shader = *mvs,
             .fragment_shader = *mfs,
-            .vertex_bindings = {{0, 48, false}},
+            .vertex_bindings = {{0, 64, false}},
             .vertex_attributes = {
                 {0, 0, vx::rhi::Format::R32G32B32_Float, 0},
                 {1, 0, vx::rhi::Format::R32G32B32_Float, 12},
                 {2, 0, vx::rhi::Format::R32G32B32A32_Float, 24},
                 {3, 0, vx::rhi::Format::R32G32_Float, 40},
+                {4, 0, vx::rhi::Format::R32G32B32A32_Float, 48},
             },
             .cull_mode = vx::rhi::CullMode::None,
             .color_format = vx::rhi::Format::R8G8B8A8_Unorm,
@@ -195,10 +196,10 @@ const vx::test::TestRegistrar t_vk_headless{"vulkan", "cpp_raii_device_buffer_pi
         vx::test::require_true(eng_pipe.has_value());
 
         // 模拟起跳、腾空与落地，两个帧槽复用时都要反转中心像素的覆盖状态。
-        constexpr float triangle[][12] = {
-            {-1,-1,0.5f, 0,0,1, 1,1,1,1, 0,0},
-            { 3,-1,0.5f, 0,0,1, 1,1,1,1, 1,0},
-            {-1, 3,0.5f, 0,0,1, 1,1,1,1, 0,1},
+        constexpr float triangle[][16] = {
+            {-1,-1,0.5f, 0,0,1, 1,1,1,1, 0,0, 1,0,0,1},
+            { 3,-1,0.5f, 0,0,1, 1,1,1,1, 1,0, 1,0,0,1},
+            {-1, 3,0.5f, 0,0,1, 1,1,1,1, 0,1, 1,0,0,1},
         };
         vx::test::expect_ok(dev->write_buffer(*vb, std::as_bytes(std::span{triangle})));
         std::array<float, 112 / sizeof(float)> draw{};
@@ -259,7 +260,7 @@ const vx::test::TestRegistrar t_vk_headless{"vulkan", "cpp_raii_device_buffer_pi
         auto shadow_pipe = dev->create_graphics_pipeline({
             .vertex_shader = *svs,
             .fragment_shader = vx::rhi::ShaderHandle::invalid(),
-            .vertex_bindings = {{0, 48, false}},
+            .vertex_bindings = {{0, 64, false}},
             .vertex_attributes = {{0, 0, vx::rhi::Format::R32G32B32_Float, 0}},
             .cull_mode = vx::rhi::CullMode::Back,
             .color_format = vx::rhi::Format::Undefined,

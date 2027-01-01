@@ -290,6 +290,9 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             mat_obj.set("roughness", static_cast<f64>(mr->material.roughness));
             mat_obj.set("ao", static_cast<f64>(mr->material.ao));
             mat_obj.set("emissive_strength", static_cast<f64>(mr->material.emissive_strength));
+            if (mr->material.shading_model != SurfaceShadingModel::Standard) {
+                mat_obj.set("shading_model", static_cast<i64>(mr->material.shading_model));
+            }
             mr_obj.set("material", std::move(mat_obj));
             item.set("mesh_renderer", std::move(mr_obj));
         }
@@ -765,6 +768,11 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                 }
                 if (const auto* em = mat->find("emissive_strength")) {
                     if (auto v = em->as_f64()) mr.material.emissive_strength = static_cast<f32>(*v);
+                }
+                if (const auto* sm = mat->find("shading_model")) {
+                    if (auto v = sm->as_i64(); v && *v >= 0 && *v <= static_cast<i64>(SurfaceShadingModel::Eye)) {
+                        mr.material.shading_model = static_cast<SurfaceShadingModel>(*v);
+                    }
                 }
             }
             if (assets != nullptr) {

@@ -1291,6 +1291,7 @@ Result<GpuSkinnedMesh> create_gpu_skinned_mesh(
             gsm.alpha_cutoff = sm.alpha_cutoff;
             gsm.double_sided = sm.double_sided;
             gsm.layered = sm.layered;
+            gsm.shading_model = sm.shading_model;
             const bool use_cov = (sm.alpha_mode == AlphaMode::Mask || sm.layered);
             if (sm.albedo_image >= 0 && static_cast<usize>(sm.albedo_image) < albedo_tex.size()) {
                 gsm.albedo_texture = use_cov
@@ -2564,6 +2565,7 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
 
     // 3. 解析完整 PBR 材质元数据
     struct SkMatMeta {
+        std::string name{};
         math::Color base_color{math::Color::white()};
         f32 metallic{0.0f};
         f32 roughness{0.65f};
@@ -2572,6 +2574,7 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
         AlphaMode alpha_mode{AlphaMode::Opaque};
         f32 alpha_cutoff{0.5f};
         bool double_sided{false};
+        SurfaceShadingModel shading_model{SurfaceShadingModel::Standard};
         i32 albedo_image{-1};
         i32 normal_image{-1};
         i32 mr_image{-1};
@@ -2584,6 +2587,9 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
         mats.reserve(ma.size());
         for (const auto& mv : ma) {
             SkMatMeta mm{};
+            if (const auto* nv = mv.find("name")) {
+                if (auto s = nv->as_string()) mm.name = std::string{*s};
+            }
             if (const auto* pbr = mv.find("pbrMetallicRoughness"); pbr && pbr->is_object()) {
                 if (const auto* bc = pbr->find("baseColorFactor"); bc && bc->is_array() && bc->as_array()->size() == 4) {
                     const auto& a = *bc->as_array();
@@ -2635,7 +2641,8 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
             if (const auto* ds = mv.find("doubleSided")) {
                 mm.double_sided = ds->as_bool().value_or(false);
             }
-            mats.push_back(mm);
+            mm.shading_model = classify_character_shading_model(mm.name, mm.metallic);
+            mats.push_back(std::move(mm));
         }
     }
 
@@ -2828,9 +2835,11 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                 if (!pos_view) continue;
             }
 
-            std::optional<SkAccessorView> norm_view, uv_view, col_view, jnt_view, wgt_view;
+            std::optional<SkAccessorView> norm_view, tan_view, uv_view, col_view, jnt_view, wgt_view;
             std::vector<math::Vec3> morphed_norm;
+            std::vector<math::Vec4> morphed_tan;
             bool has_norm = false;
+            bool has_tan = false;
             if (const auto* v = attrs->find("NORMAL")) {
                 if (auto i = v->as_i64(); i && *i >= 0 && static_cast<usize>(*i) < accessors.size()) {
                     const auto& nacc = accessors[static_cast<usize>(*i)];
@@ -2844,8 +2853,19 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                     }
                 }
             }
+            if (const auto* v = attrs->find("TANGENT")) {
+                if (auto i = v->as_i64(); i && *i >= 0 && static_cast<usize>(*i) < accessors.size()) {
+                    const auto& tacc = accessors[static_cast<usize>(*i)];
+                    if (tacc.component_count == 4 && tacc.component_type == 5126 && !tacc.sparse && tacc.buffer_view >= 0) {
+                        if (auto r = sk_resolve_accessor(accessors, views, buffers, static_cast<usize>(*i))) {
+                            tan_view = *r;
+                            has_tan = true;
+                        }
+                    }
+                }
+            }
 
-            // 应用非零权重的 Morph Target（POSITION / NORMAL）
+            // 应用非零权重的 Morph Target（POSITION / NORMAL / TANGENT）
             if (weights_ptr) {
                 if (const auto* targets_val = prim.find("targets"); targets_val && targets_val->is_array()) {
                     const auto& targets_arr = *targets_val->as_array();
@@ -2872,6 +2892,16 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                                 morphed_norm[vi] = {sk_read_f32(np), sk_read_f32(np + 4), sk_read_f32(np + 8)};
                             }
                         }
+                        if (has_tan && morphed_tan.empty() && tan_view) {
+                            morphed_tan.resize(tan_view->count);
+                            for (usize vi = 0; vi < tan_view->count; ++vi) {
+                                const byte* tp = tan_view->base_ptr + vi * tan_view->stride;
+                                morphed_tan[vi] = {
+                                    sk_read_f32(tp), sk_read_f32(tp + 4),
+                                    sk_read_f32(tp + 8), sk_read_f32(tp + 12),
+                                };
+                            }
+                        }
                         for (usize ti = 0; ti < tcount; ++ti) {
                             const f32 w = (*weights_ptr)[ti];
                             if (std::abs(w) <= 1e-6f || !targets_arr[ti].is_object()) continue;
@@ -2884,6 +2914,19 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                                 if (const auto* tn = targets_arr[ti].find("NORMAL")) {
                                     if (auto ai = tn->as_i64(); ai && *ai >= 0) {
                                         sk_accumulate_morph_vec3(accessors, views, buffers, static_cast<usize>(*ai), w, morphed_norm);
+                                    }
+                                }
+                            }
+                            if (has_tan && !morphed_tan.empty()) {
+                                if (const auto* tt = targets_arr[ti].find("TANGENT")) {
+                                    if (auto ai = tt->as_i64(); ai && *ai >= 0) {
+                                        std::vector<math::Vec3> tan_deltas(morphed_tan.size(), math::Vec3::zero());
+                                        sk_accumulate_morph_vec3(accessors, views, buffers, static_cast<usize>(*ai), w, tan_deltas);
+                                        for (usize vi = 0; vi < morphed_tan.size(); ++vi) {
+                                            morphed_tan[vi].x += tan_deltas[vi].x;
+                                            morphed_tan[vi].y += tan_deltas[vi].y;
+                                            morphed_tan[vi].z += tan_deltas[vi].z;
+                                        }
                                     }
                                 }
                             }
@@ -2974,6 +3017,28 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                         col_view->component_count == 4 ? sk_read_scalar(cp + csz * 3u, col_view->component_type, col_view->normalized) : 1.0f,
                     };
                 }
+                if (has_tan) {
+                    math::Vec4 raw_t{1.0f, 0.0f, 0.0f, 1.0f};
+                    if (!morphed_tan.empty() && vi < morphed_tan.size()) {
+                        raw_t = morphed_tan[vi];
+                    } else if (tan_view && vi < tan_view->count) {
+                        const byte* tp = tan_view->base_ptr + vi * tan_view->stride;
+                        raw_t = {sk_read_f32(tp), sk_read_f32(tp + 4), sk_read_f32(tp + 8), sk_read_f32(tp + 12)};
+                    }
+                    f32 h_sign = 1.0f;
+                    math::Vec3 tw = raw_t.xyz();
+                    if (ref.skin_index < 0) {
+                        tw = rigid_pos_mat.transform_vector(tw);
+                        const f32 det3 = math::dot(
+                            math::cross(rigid_pos_mat.cols[0].xyz(), rigid_pos_mat.cols[1].xyz()),
+                            rigid_pos_mat.cols[2].xyz());
+                        if (det3 < 0.0f) h_sign = -1.0f;
+                    }
+                    const math::Vec3 ref_axis = (std::abs(v.normal.y) < 0.9f) ? math::Vec3::up() : math::Vec3::right();
+                    const math::Vec3 fallback_t = math::normalize_safe(math::cross(ref_axis, v.normal), math::Vec3::forward());
+                    const math::Vec3 ortho_t = math::normalize_safe(tw - v.normal * math::dot(v.normal, tw), fallback_t);
+                    v.tangent = {ortho_t.x, ortho_t.y, ortho_t.z, ((raw_t.w < 0.0f) ? -1.0f : 1.0f) * h_sign};
+                }
                 if (ref.skin_index < 0) {
                     v.joint_indices = {static_cast<f32>(rigid_joint), 0.0f, 0.0f, 0.0f};
                     v.joint_weights = {1.0f, 0.0f, 0.0f, 0.0f};
@@ -3024,6 +3089,8 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                 return v;
             };
 
+            const usize prim_vert_begin = asset.vertices.size();
+            const usize prim_idx_begin = mat_indices.size();
             if (const auto* idx_val = prim.find("indices")) {
                 auto iidx = idx_val->as_i64();
                 if (!iidx || *iidx < 0) continue;
@@ -3053,6 +3120,65 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                 for (usize i = 0; i < vertex_count; ++i) {
                     asset.vertices.push_back(read_sk_vert(i));
                     mat_indices.push_back(base_v + static_cast<u32>(i));
+                }
+            }
+
+            const usize prim_vert_end = asset.vertices.size();
+            const usize prim_idx_end = mat_indices.size();
+            if (!has_norm && prim_vert_end > prim_vert_begin) {
+                for (usize vi = prim_vert_begin; vi < prim_vert_end; ++vi) {
+                    asset.vertices[vi].normal = math::Vec3::zero();
+                }
+                for (usize i = prim_idx_begin; i + 2 < prim_idx_end; i += 3) {
+                    auto& v0 = asset.vertices[mat_indices[i + 0]];
+                    auto& v1 = asset.vertices[mat_indices[i + 1]];
+                    auto& v2 = asset.vertices[mat_indices[i + 2]];
+                    const math::Vec3 fn = math::cross(v1.position - v0.position, v2.position - v0.position);
+                    v0.normal += fn; v1.normal += fn; v2.normal += fn;
+                }
+                for (usize vi = prim_vert_begin; vi < prim_vert_end; ++vi) {
+                    asset.vertices[vi].normal = math::normalize_safe(asset.vertices[vi].normal, math::Vec3::up());
+                }
+            }
+            // 若蒙皮图元未提供显式 TANGENT 且有有效 UV，按三角形面积与 UV 梯度自动生成蒙皮前局部切线与手性
+            if (!has_tan && uv_view && prim_vert_end > prim_vert_begin) {
+                const usize nv = prim_vert_end - prim_vert_begin;
+                std::vector<math::Vec3> tan1(nv, math::Vec3::zero());
+                std::vector<math::Vec3> tan2(nv, math::Vec3::zero());
+                for (usize i = prim_idx_begin; i + 2 < prim_idx_end; i += 3) {
+                    const u32 g0 = mat_indices[i + 0];
+                    const u32 g1 = mat_indices[i + 1];
+                    const u32 g2 = mat_indices[i + 2];
+                    const auto& v0 = asset.vertices[g0];
+                    const auto& v1 = asset.vertices[g1];
+                    const auto& v2 = asset.vertices[g2];
+                    const math::Vec3 q1 = v1.position - v0.position;
+                    const math::Vec3 q2 = v2.position - v0.position;
+                    const f32 du1 = v1.uv.x - v0.uv.x;
+                    const f32 dv1 = v1.uv.y - v0.uv.y;
+                    const f32 du2 = v2.uv.x - v0.uv.x;
+                    const f32 dv2 = v2.uv.y - v0.uv.y;
+                    const f32 det = du1 * dv2 - du2 * dv1;
+                    if (std::abs(det) <= 1e-10f) continue;
+                    const f32 area = math::length(math::cross(q1, q2));
+                    if (area <= 1e-10f) continue;
+                    const f32 s = (det >= 0.0f) ? 1.0f : -1.0f;
+                    const math::Vec3 sdir = math::normalize_safe((q1 * dv2 - q2 * dv1) * s, math::Vec3::zero()) * area;
+                    const math::Vec3 tdir = math::normalize_safe((q2 * du1 - q1 * du2) * s, math::Vec3::zero()) * area;
+                    const usize l0 = g0 - prim_vert_begin;
+                    const usize l1 = g1 - prim_vert_begin;
+                    const usize l2 = g2 - prim_vert_begin;
+                    tan1[l0] += sdir; tan1[l1] += sdir; tan1[l2] += sdir;
+                    tan2[l0] += tdir; tan2[l1] += tdir; tan2[l2] += tdir;
+                }
+                for (usize li = 0; li < nv; ++li) {
+                    auto& v = asset.vertices[prim_vert_begin + li];
+                    const math::Vec3 n = v.normal;
+                    const math::Vec3 ref_axis = (std::abs(n.y) < 0.9f) ? math::Vec3::up() : math::Vec3::right();
+                    const math::Vec3 fallback_t = math::normalize_safe(math::cross(ref_axis, n), math::Vec3::forward());
+                    const math::Vec3 t = math::normalize_safe(tan1[li] - n * math::dot(n, tan1[li]), fallback_t);
+                    const f32 w = (math::dot(math::cross(n, t), tan2[li]) < 0.0f) ? -1.0f : 1.0f;
+                    v.tangent = {t.x, t.y, t.z, w};
                 }
             }
         }
@@ -3167,6 +3293,7 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                 sm.alpha_mode = m.alpha_mode;
                 sm.alpha_cutoff = m.alpha_cutoff;
                 sm.double_sided = m.double_sided;
+                sm.shading_model = m.shading_model;
                 sm.albedo_image = m.albedo_image;
                 sm.normal_image = m.normal_image;
                 sm.mr_image = m.mr_image;

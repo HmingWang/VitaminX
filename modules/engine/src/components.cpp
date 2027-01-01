@@ -35,6 +35,59 @@ math::Mat4 CameraComponent::view_matrix(const math::Mat4& world_matrix) noexcept
     return math::Mat4::identity();
 }
 
+SurfaceShadingModel classify_character_shading_model(
+    std::string_view material_name,
+    f32 metallic_factor) noexcept {
+    if (material_name.empty()) {
+        return SurfaceShadingModel::Standard;
+    }
+    std::string lower;
+    lower.reserve(material_name.size());
+    for (char c : material_name) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    auto has_any = [&](std::initializer_list<std::string_view> tokens) noexcept {
+        for (const auto tok : tokens) {
+            if (lower.find(tok) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // 1. 头发 / 眉毛 / 睫毛（排除发带、发卡等配饰）
+    if (has_any({"hair", "eyebrow", "eyelash", "ponytail", "bangs", "fur"}) &&
+        !has_any({"ribbon", "band", "pin", "clip", "ornament", "jewel"})) {
+        return SurfaceShadingModel::Hair;
+    }
+
+    // 2. 眼球 / 虹膜 / 巩膜 / 角膜（排除眼影、眼线、眼镜）
+    if (has_any({"eye", "iris", "sclera", "cornea"}) &&
+        !has_any({"eyebrow", "eyelash", "eyeshadow", "eyeliner", "eyepatch", "glass"})) {
+        return SurfaceShadingModel::Eye;
+    }
+
+    // 3. 皮肤（显式 skin/face，或低金属度的人体部位材质且排除服装/护甲/指甲/口腔/牙齿）
+    const bool excluded_non_skin = has_any({
+        "cloth", "skirt", "belt", "pant", "trouser", "short", "boot", "shoe",
+        "sock", "stocking", "armor", "suit", "top", "shirt", "coat", "dress",
+        "glove", "jewelry", "jewel", "nail", "mouth", "teeth", "tooth",
+        "tongue", "cavity", "gum", "lash", "brow", "hair", "eye", "tear",
+        "weapon", "sword", "metal", "iron", "steel", "gold", "wood", "stone",
+    });
+    if (!excluded_non_skin) {
+        if (has_any({"skin", "face", "complexion"})) {
+            return SurfaceShadingModel::Skin;
+        }
+        if (metallic_factor < 0.5f &&
+            has_any({"head", "body", "arm", "leg", "torso", "limb", "neck", "hand"})) {
+            return SurfaceShadingModel::Skin;
+        }
+    }
+
+    return SurfaceShadingModel::Standard;
+}
+
 void register_builtin_components(reflect::TypeRegistry& registry) {
     registry.register_type<NameComponent>("vx::engine::NameComponent")
         .property("name", &NameComponent::name);

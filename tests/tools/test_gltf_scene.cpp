@@ -943,6 +943,33 @@ const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regr
     test::expect_true(found_hair);
     test::expect_eq(valid_eye_count, usize{2});
 
+    // 验证 17 个合并材质子网格自动分配了精准角色着色模型（皮肤 4 / 头发眉毛共用材质+睫毛 2 / 左右眼球 2 / 服装首饰指甲口腔 9）
+    usize skin_sm_count = 0, hair_sm_count = 0, eye_sm_count = 0, std_sm_count = 0;
+    for (const auto& sm : sk.submeshes) {
+        if (sm.shading_model == SurfaceShadingModel::Skin) ++skin_sm_count;
+        else if (sm.shading_model == SurfaceShadingModel::Hair) ++hair_sm_count;
+        else if (sm.shading_model == SurfaceShadingModel::Eye) ++eye_sm_count;
+        else ++std_sm_count;
+    }
+    test::expect_eq(skin_sm_count, usize{4});
+    test::expect_eq(hair_sm_count, usize{2});
+    test::expect_eq(eye_sm_count, usize{2});
+    test::expect_eq(std_sm_count, usize{9});
+
+    // 验证全部 176808 个蒙皮顶点均自动生成了正交单位切线与合法手性 (±1)
+    usize valid_tan_count = 0;
+    f32 max_tan_ortho_err = 0.0f;
+    for (const auto& v : sk.vertices) {
+        const math::Vec3 t{v.tangent.x, v.tangent.y, v.tangent.z};
+        const f32 tlen = math::length(t);
+        if (std::abs(tlen - 1.0f) < 1e-3f && std::abs(std::abs(v.tangent.w) - 1.0f) < 1e-3f) {
+            ++valid_tan_count;
+            max_tan_ortho_err = std::max(max_tan_ortho_err, std::abs(math::dot(t, v.normal)));
+        }
+    }
+    test::expect_eq(valid_tan_count, sk.vertices.size());
+    test::expect_true(max_tan_ortho_err < 1e-3f);
+
     // 默认人形动作绑定已成功生成（Stand / Walk / Run）
     test::expect_true(sk.clips.size() >= 3);
     bool has_stand = false, has_walk = false, has_run = false;
@@ -1232,6 +1259,126 @@ const test::TestRegistrar kSpringChainCollision{"tools", "spring_chain_cloth_cap
     }
     test::expect_true(sp_b->position.z > -0.165f);
     test::expect_true(sp_b->position.y < 0.85f);
+}};
+
+const test::TestRegistrar kCharacterShadingAndTangents{"tools", "character_shading_model_and_tangents", [] {
+    // 1. 角色材质名与金属度智能分类验证
+    test::expect_eq(classify_character_shading_model("Head tifa", 0.0f), SurfaceShadingModel::Skin);
+    test::expect_eq(classify_character_shading_model("Body tifa", 0.0f), SurfaceShadingModel::Skin);
+    test::expect_eq(classify_character_shading_model("Arms tifa", 0.0f), SurfaceShadingModel::Skin);
+    test::expect_eq(classify_character_shading_model("Legs tifa", 0.0f), SurfaceShadingModel::Skin);
+    test::expect_eq(classify_character_shading_model("Face_Skin_01", 0.0f), SurfaceShadingModel::Skin);
+
+    // 服装、皮带（即使带 Legs 字样但 metallic >= 0.5）、指甲、口腔、牙齿、发带均应保持 Standard
+    test::expect_eq(classify_character_shading_model("PC0002_11_Legs", 1.0f), SurfaceShadingModel::Standard);
+    test::expect_eq(classify_character_shading_model("PC0002_11_Skirt", 1.0f), SurfaceShadingModel::Standard);
+    test::expect_eq(classify_character_shading_model("PC0002_11_Tops", 1.0f), SurfaceShadingModel::Standard);
+    test::expect_eq(classify_character_shading_model("Fingernails tifa", 0.0f), SurfaceShadingModel::Standard);
+    test::expect_eq(classify_character_shading_model("Toenails tifa", 0.0f), SurfaceShadingModel::Standard);
+    test::expect_eq(classify_character_shading_model("Mouth Cavity tifa", 0.0f), SurfaceShadingModel::Standard);
+    test::expect_eq(classify_character_shading_model("Teeth.001", 0.0f), SurfaceShadingModel::Standard);
+    test::expect_eq(classify_character_shading_model("Hair_Ribbon", 0.0f), SurfaceShadingModel::Standard);
+
+    // 头发、眉毛、睫毛 -> Hair；眼球、虹膜 -> Eye
+    test::expect_eq(classify_character_shading_model("PC0002_11_Hair", 0.0f), SurfaceShadingModel::Hair);
+    test::expect_eq(classify_character_shading_model("PC0002_11_Eyelash", 0.0f), SurfaceShadingModel::Hair);
+    test::expect_eq(classify_character_shading_model("Genesis9_Eyebrow", 0.0f), SurfaceShadingModel::Hair);
+    test::expect_eq(classify_character_shading_model("Eye Left cycles", 0.0f), SurfaceShadingModel::Eye);
+    test::expect_eq(classify_character_shading_model("Iris_Right", 0.0f), SurfaceShadingModel::Eye);
+
+    // 2. 静态 glTF（无显式 TANGENT 属性 + 镜像负缩放节点）自动生成正交切线与镜像手性验证
+    std::vector<f32> pos_data{
+        0.0f, 0.0f, 0.0f,
+        1.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f,
+    };
+    std::vector<f32> nrm_data{
+        0.0f, 0.0f, 1.0f,
+        0.0f, 0.0f, 1.0f,
+        0.0f, 0.0f, 1.0f,
+    };
+    std::vector<f32> uv_data{
+        0.0f, 0.0f,
+        1.0f, 0.0f,
+        0.0f, 1.0f,
+    };
+    std::vector<u16> idx_data{0, 1, 2, 0}; // 补齐 4 字节对齐
+
+    std::vector<byte> bin;
+    auto append_raw = [&](const void* p, usize bytes) {
+        const usize off = bin.size();
+        const auto* b = static_cast<const byte*>(p);
+        bin.insert(bin.end(), b, b + bytes);
+        return off;
+    };
+    const usize off_pos = append_raw(pos_data.data(), pos_data.size() * sizeof(f32));
+    const usize off_nrm = append_raw(nrm_data.data(), nrm_data.size() * sizeof(f32));
+    const usize off_uv  = append_raw(uv_data.data(), uv_data.size() * sizeof(f32));
+    const usize off_idx = append_raw(idx_data.data(), 3 * sizeof(u16));
+    while (bin.size() % 4u != 0u) bin.push_back(byte{0});
+
+    const std::string json_str = std::format(R"({{
+        "asset": {{"version": "2.0"}},
+        "scene": 0,
+        "scenes": [{{"nodes": [0, 1]}}],
+        "nodes": [
+            {{"name": "Head", "mesh": 0}},
+            {{"name": "HeadMirror", "mesh": 0, "scale": [-1.0, 1.0, 1.0]}}
+        ],
+        "materials": [{{"name": "Head_Skin", "pbrMetallicRoughness": {{"metallicFactor": 0.0, "roughnessFactor": 0.5}}}}],
+        "meshes": [{{
+            "primitives": [{{
+                "attributes": {{"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}},
+                "indices": 3,
+                "material": 0
+            }}]
+        }}],
+        "buffers": [{{"byteLength": {}}}],
+        "bufferViews": [
+            {{"buffer": 0, "byteOffset": {}, "byteLength": 36}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": 36}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": 24}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": 6}}
+        ],
+        "accessors": [
+            {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+            {{"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}},
+            {{"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"}},
+            {{"bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR"}}
+        ]
+    }})", bin.size(), off_pos, off_nrm, off_uv, off_idx);
+
+    std::string json_padded = json_str;
+    while (json_padded.size() % 4u != 0u) json_padded.push_back(' ');
+    io::ByteWriter glb{io::Endian::Little};
+    glb.write_u32(0x46546C67u);
+    glb.write_u32(2u);
+    glb.write_u32(static_cast<u32>(12u + 8u + json_padded.size() + 8u + bin.size()));
+    glb.write_u32(static_cast<u32>(json_padded.size()));
+    glb.write_u32(0x4E4F534Au);
+    glb.write_bytes(std::as_bytes(std::span{json_padded.data(), json_padded.size()}));
+    glb.write_u32(static_cast<u32>(bin.size()));
+    glb.write_u32(0x004E4942u);
+    glb.write_bytes(bin);
+
+    auto mem = std::make_shared<io::MemoryMount>();
+    test::expect_ok(mem->write_bytes("tan_test.glb", glb.bytes()));
+    io::VirtualFileSystem vfs;
+    test::expect_ok(vfs.mount("/mem", mem));
+
+    auto scene_res = load_gltf_scene(vfs, "/mem/tan_test.glb");
+    test::require_true(scene_res.has_value());
+    test::require_true(scene_res->materials.size() == 1u);
+    test::expect_eq(scene_res->materials[0].shading_model, SurfaceShadingModel::Skin);
+    test::require_true(scene_res->submeshes.size() == 2u);
+
+    const auto& v_norm = scene_res->submeshes[0].mesh.vertices[0];
+    const auto& v_mirr = scene_res->submeshes[1].mesh.vertices[0];
+    test::expect_near(v_norm.tangent.x, 1.0f, 1e-4f);
+    test::expect_near(std::abs(v_norm.tangent.w), 1.0f, 1e-4f);
+    test::expect_near(v_mirr.tangent.x, -1.0f, 1e-4f);
+    // 镜像缩放节点的手性符号相反
+    test::expect_near(v_mirr.tangent.w, -v_norm.tangent.w, 1e-4f);
 }};
 
 } // namespace

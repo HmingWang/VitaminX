@@ -107,6 +107,7 @@ struct GltfMaterialData {
     std::string alpha_mode{"OPAQUE"};
     f32 alpha_cutoff{0.5f};
     bool double_sided{false};
+    SurfaceShadingModel shading_model{SurfaceShadingModel::Standard};
 };
 
 // glTF 2.0 子网格（已应用节点世界变换并按索引压缩顶点）

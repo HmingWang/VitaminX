@@ -34,6 +34,7 @@ layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec3 in_normal;
 layout(location = 2) in vec4 in_color;
 layout(location = 3) in vec2 in_uv;
+layout(location = 4) in vec4 in_tangent;
 
 layout(location = 0) out vec3 out_world_pos;
 layout(location = 1) out vec3 out_world_normal;
@@ -42,10 +43,12 @@ layout(location = 3) out vec2 out_uv;
 layout(location = 4) out vec4 out_light_clip_pos;
 layout(location = 5) out vec4 out_pbr_params;
 layout(location = 6) out vec4 out_extra_params;
+layout(location = 7) out vec4 out_world_tangent;
 
 invariant gl_Position;
 
 void main() {
+    out_world_tangent = vec4(0.0);
     vec4 world_pos = pc.model * vec4(in_pos, 1.0);
     vec3 normal = in_normal;
     vec4 tint = in_color;
@@ -136,9 +139,14 @@ void main() {
         if (fern) tint.rgb *= vec3(0.48,0.94,0.53);
         }
     }
+    mat3 model3 = mat3(pc.model);
     gl_Position = u_scene.view_proj * world_pos;
     out_world_pos = world_pos.xyz;
-    out_world_normal = normalize(mat3(pc.model) * normal);
+    out_world_normal = normalize(model3 * normal);
+    if (pc.extra_params.w <= 0.0 && abs(in_tangent.w) > 0.5 && dot(in_tangent.xyz, in_tangent.xyz) > 1e-6) {
+        float det_sign = determinant(model3) < 0.0 ? -1.0 : 1.0;
+        out_world_tangent = vec4(normalize(model3 * in_tangent.xyz), in_tangent.w * det_sign);
+    }
     out_color = pc.extra_params.w > 0.0 ? tint : tint * pc.base_color;
     out_uv = in_uv;
     out_light_clip_pos = u_scene.light_view_proj[0] * world_pos;

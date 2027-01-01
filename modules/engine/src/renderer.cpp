@@ -37,6 +37,16 @@ struct DrawItem {
     bool layered{false};
 };
 
+constexpr f32 shading_model_to_extra_w(SurfaceShadingModel sm) noexcept {
+    switch (sm) {
+        case SurfaceShadingModel::Skin: return -4.0f;
+        case SurfaceShadingModel::Hair: return -5.0f;
+        case SurfaceShadingModel::Eye:  return -6.0f;
+        case SurfaceShadingModel::Standard:
+        default: return 0.0f;
+    }
+}
+
 struct SkinnedDrawItem {
     u64 entity{};
     AnimatorComponent* anim{nullptr};
@@ -321,6 +331,7 @@ Status SceneRenderer::initialize(
                 {1, 0, rhi::Format::R32G32B32_Float, static_cast<u32>(sizeof(math::Vec3))},
                 {2, 0, rhi::Format::R32G32B32A32_Float, static_cast<u32>(sizeof(math::Vec3) * 2)},
                 {3, 0, rhi::Format::R32G32_Float, static_cast<u32>(sizeof(math::Vec3) * 2 + sizeof(math::Color))},
+                {4, 0, rhi::Format::R32G32B32A32_Float, static_cast<u32>(sizeof(math::Vec3) * 2 + sizeof(math::Color) + sizeof(math::Vec2))},
             },
             .topology = rhi::PrimitiveTopology::TriangleList,
             .cull_mode = config_.enable_backface_culling ? rhi::CullMode::Back : rhi::CullMode::None,
@@ -586,6 +597,7 @@ Status SceneRenderer::initialize(
                     {5, 0, rhi::Format::R32G32B32A32_Float, 64},
                     {6, 0, rhi::Format::R32G32B32A32_Float, 80},
                     {7, 0, rhi::Format::R32G32B32A32_Float, 96},
+                    {8, 0, rhi::Format::R32G32B32A32_Float, 112},
                 },
                 .topology = rhi::PrimitiveTopology::TriangleList,
                 .cull_mode = rhi::CullMode::None,
@@ -1666,7 +1678,8 @@ Result<RenderStats> SceneRenderer::render_scene(
                     std::max(item.material.emissive_strength, 0.0f),
                 },
                 .extra_params = {item.normal_scale, item.material.terrain_sea_level ? 1.0f : 0.0f,
-                                     item.material.terrain_sea_level.value_or(0.0f), 0.0f},
+                                     item.material.terrain_sea_level.value_or(0.0f),
+                                     shading_model_to_extra_w(item.material.shading_model)},
             };
             if (item.mesh->double_sided) pc.extra_params.y = item.layered ? -2.0f : -1.0f;
             if (!grass && item.mesh->alpha_mask && !item.material.terrain_sea_level) {
@@ -1769,7 +1782,12 @@ Result<RenderStats> SceneRenderer::render_scene(
                                 1.0f,
                                 std::max(sub.emissive_strength, 0.0f),
                             },
-                            .extra_params = {sub.normal_scale, sub.double_sided ? -1.0f : 0.0f, 0.0f, 0.0f},
+                            .extra_params = {
+                                sub.normal_scale,
+                                sub.double_sided ? -1.0f : 0.0f,
+                                0.0f,
+                                shading_model_to_extra_w(sub.shading_model),
+                            },
                         };
                         if (sub.alpha_mode == AlphaMode::Mask) {
                             pc.extra_params.z = std::clamp(sub.alpha_cutoff, 0.001f, 0.999f);
@@ -1864,7 +1882,8 @@ Result<RenderStats> SceneRenderer::render_scene(
                             std::max(item.material.emissive_strength, 0.0f),
                         },
                         .extra_params = {item.normal_scale, item.material.terrain_sea_level ? 1.0f : 0.0f,
-                                     item.material.terrain_sea_level.value_or(0.0f), 0.0f},
+                                     item.material.terrain_sea_level.value_or(0.0f),
+                                     shading_model_to_extra_w(item.material.shading_model)},
                     };
                     c->push_constants(active_wp, std::as_bytes(std::span{&pc, 1}), 0);
                 }
@@ -1889,7 +1908,8 @@ Result<RenderStats> SceneRenderer::render_scene(
                     },
                     .extra_params = {item.normal_scale, item.layered ? -3.0f :
                                      (item.mesh->double_sided ? -1.0f : (item.material.terrain_sea_level ? 1.0f : 0.0f)),
-                                     item.material.terrain_sea_level.value_or(0.0f), 0.0f},
+                                     item.material.terrain_sea_level.value_or(0.0f),
+                                     shading_model_to_extra_w(item.material.shading_model)},
                 };
                 c->bind_group(active_tp, 0, trans_groups[i]);
                 c->bind_vertex_buffer(0, item.mesh->vertex_buffer, 0);

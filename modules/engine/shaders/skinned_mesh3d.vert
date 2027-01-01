@@ -41,6 +41,7 @@ layout(location = 4) in vec4 in_joints;
 layout(location = 5) in vec4 in_weights;
 layout(location = 6) in vec4 in_extra;
 layout(location = 7) in vec4 in_weight2;
+layout(location = 8) in vec4 in_tangent;
 
 layout(location = 0) out vec3 out_world_pos;
 layout(location = 1) out vec3 out_world_normal;
@@ -49,6 +50,7 @@ layout(location = 3) out vec2 out_uv;
 layout(location = 4) out vec4 out_light_clip_pos;
 layout(location = 5) out vec4 out_pbr_params;
 layout(location = 6) out vec4 out_extra_params;
+layout(location = 7) out vec4 out_world_tangent;
 
 #define VX_BLEND_SKIN blend_current
 #define VX_PALETTE u_skin.joints
@@ -57,12 +59,21 @@ invariant gl_Position;
 
 void main() {
     mat4 skin = blend_current();
+    mat3 skin3 = mat3(skin);
+    mat3 model3 = mat3(pc.model);
     vec4 local_pos = skin * vec4(in_pos, 1.0);
-    vec3 local_n = normalize(mat3(skin) * in_normal);
+    vec3 local_n = normalize(skin3 * in_normal);
     vec4 world_pos = pc.model * local_pos;
     gl_Position = u_scene.view_proj * world_pos;
     out_world_pos = world_pos.xyz;
-    out_world_normal = normalize(mat3(pc.model) * local_n);
+    out_world_normal = normalize(model3 * local_n);
+    if (abs(in_tangent.w) > 0.5 && dot(in_tangent.xyz, in_tangent.xyz) > 1e-6) {
+        vec3 world_t = model3 * (skin3 * in_tangent.xyz);
+        float det_sign = determinant(model3) < 0.0 ? -1.0 : 1.0;
+        out_world_tangent = vec4(normalize(world_t), in_tangent.w * det_sign);
+    } else {
+        out_world_tangent = vec4(0.0);
+    }
     out_color = in_color * pc.base_color;
     out_uv = in_uv;
     out_light_clip_pos = u_scene.light_view_proj[0] * world_pos;

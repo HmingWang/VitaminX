@@ -1,11 +1,11 @@
 // ============================================================================
 // 模块分区：vx.engine:animation（骨骼蒙皮动画、交叉融合、状态机与事件）
-// 功能：定义 112 字节蒙皮顶点布局、最多 1024 骨骼的 Skeleton / AnimationClip
+// 功能：定义 128 字节蒙皮顶点布局（含显式切线）、最多 1024 骨骼的 Skeleton / AnimationClip
 //       数据结构、关键帧事件、双剪辑交叉淡入淡出混合（Crossfade）、轻量动画
 //       状态机（AnimationStateMachine）、全局骨骼姿态导出（供骨骼挂点 Socket），
 //       多材质子网格蒙皮资产与完整 glTF 2.0 骨骼动画加载接口。
 // 核心接口：
-//   kMaxSkinJoints (1024), SkinnedVertex3D（112B）, Joint, Skeleton
+//   kMaxSkinJoints (1024), SkinnedVertex3D（128B）, Joint, Skeleton
 //   SkinnedSubMesh, GpuSkinnedSubMesh, AnimationEvent, AnimationChannel, AnimationClip
 //   SkeletonAsset, GpuSkinnedMesh, AnimationStateMachine, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation(), advance_animator()
@@ -36,7 +36,7 @@ export namespace vx::engine {
 inline constexpr usize kMaxSkinJoints = 1024;
 inline constexpr usize kDrawSkinJoints = 256;
 
-// GPU 骨骼蒙皮顶点布局：12 + 12 + 16 + 8 + 16 + 16 + 16 + 16 = 112 字节
+// GPU 骨骼蒙皮顶点布局：12 + 12 + 16 + 8 + 16 + 16 + 16 + 16 + 16 = 128 字节
 struct SkinnedVertex3D {
     math::Vec3 position{math::Vec3::zero()};
     math::Vec3 normal{math::Vec3::up()};
@@ -46,9 +46,10 @@ struct SkinnedVertex3D {
     math::Vec4 joint_weights{1.0f, 0.0f, 0.0f, 0.0f};
     math::Vec4 extra_indices{0,0,0,0};
     math::Vec4 extra_weights{0,0,0,0};
+    math::Vec4 tangent{0.0f, 0.0f, 0.0f, 0.0f}; // xyz=切线，w=副切线手性(±1；0表示回退屏幕导数)
 };
 
-static_assert(std::is_trivially_copyable_v<SkinnedVertex3D> && sizeof(SkinnedVertex3D) == 112);
+static_assert(std::is_trivially_copyable_v<SkinnedVertex3D> && sizeof(SkinnedVertex3D) == 128);
 
 // 骨骼节点定义（pre_transform 保存非骨骼中间 Pivot 父节点的累积变换）
 struct Joint {
@@ -103,6 +104,7 @@ struct SkinnedSubMesh {
     f32 alpha_cutoff{0.5f};
     bool double_sided{false};
     bool layered{false};
+    SurfaceShadingModel shading_model{SurfaceShadingModel::Standard};
     i32 albedo_image{-1};
     i32 normal_image{-1};
     i32 mr_image{-1};
@@ -127,6 +129,7 @@ struct GpuSkinnedSubMesh {
     f32 alpha_cutoff{0.5f};
     bool double_sided{false};
     bool layered{false};
+    SurfaceShadingModel shading_model{SurfaceShadingModel::Standard};
 };
 
 // 完整 CPU 蒙皮资产（网格 + 骨架 + 动画片段 + 可选多材质子网格与贴图）

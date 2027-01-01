@@ -193,6 +193,7 @@ void VitaminXEditorApp::spawn_gltf_from_vfs(
                 .roughness = std::clamp(part.roughness, 0.04f, 1.0f),
                 .ao = 1.0f,
                 .emissive_strength = part.emissive_strength,
+                .shading_model = part.shading_model,
             },
         });
         if (part.bounds.is_valid()) {

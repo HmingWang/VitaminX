@@ -1158,6 +1158,7 @@ Result<GltfSceneData> parse_gltf_scene(const io::VirtualFileSystem& vfs, std::st
             if (const auto* ds = mat_val.find("doubleSided")) {
                 m.double_sided = ds->as_bool().value_or(false);
             }
+            m.shading_model = classify_character_shading_model(m.name, m.metallic_factor);
             scene_out.materials.push_back(std::move(m));
         }
     }
@@ -1256,11 +1257,18 @@ Result<GltfSceneData> parse_gltf_scene(const io::VirtualFileSystem& vfs, std::st
         const math::Mat4& world = ref.world_matrix;
         const bool is_identity = (world == math::Mat4::identity());
         math::Mat4 normal_mat = math::Mat4::identity();
+        f32 handedness_sign = 1.0f;
         if (!is_identity) {
             if (auto inv = world.inverse()) {
                 normal_mat = inv->transpose();
             } else {
                 normal_mat = world;
+            }
+            const f32 det3 = math::dot(
+                math::cross(world.cols[0].xyz(), world.cols[1].xyz()),
+                world.cols[2].xyz());
+            if (det3 < 0.0f) {
+                handedness_sign = -1.0f;
             }
         }
 
@@ -1319,6 +1327,21 @@ Result<GltfSceneData> parse_gltf_scene(const io::VirtualFileSystem& vfs, std::st
                 }
             }
 
+            std::optional<AccessorView> tan_view;
+            std::vector<math::Vec4> morphed_tan;
+            bool has_tan = false;
+            if (const auto* tv = attrs->find("TANGENT")) {
+                if (auto idx = tv->as_i64(); idx && *idx >= 0 && static_cast<usize>(*idx) < raw_accessors.size()) {
+                    const auto& tacc = raw_accessors[static_cast<usize>(*idx)];
+                    if (tacc.component_count == 4 && tacc.component_type == 5126 && !tacc.sparse && tacc.buffer_view >= 0) {
+                        if (auto r = resolve_raw_accessor(raw_accessors, raw_views, buffers, static_cast<usize>(*idx))) {
+                            tan_view = *r;
+                            has_tan = true;
+                        }
+                    }
+                }
+            }
+
             // 应用 Morph Target 默认权重（优先 node.weights，否则 mesh.weights）
             if (const auto* targets_val = prim.find("targets"); targets_val && targets_val->is_array()) {
                 std::vector<f32> mesh_weights;
@@ -1357,6 +1380,16 @@ Result<GltfSceneData> parse_gltf_scene(const io::VirtualFileSystem& vfs, std::st
                                 morphed_norm[vi] = {read_f32_le(n), read_f32_le(n + 4), read_f32_le(n + 8)};
                             }
                         }
+                        if (has_tan && morphed_tan.empty() && tan_view) {
+                            morphed_tan.resize(tan_view->count);
+                            for (usize vi = 0; vi < tan_view->count; ++vi) {
+                                const byte* tp = tan_view->base_ptr + vi * tan_view->stride;
+                                morphed_tan[vi] = {
+                                    read_f32_le(tp), read_f32_le(tp + 4),
+                                    read_f32_le(tp + 8), read_f32_le(tp + 12),
+                                };
+                            }
+                        }
                         for (usize ti = 0; ti < tcount; ++ti) {
                             const f32 w = (*weights_ptr)[ti];
                             if (std::abs(w) <= 1e-6f || !targets_arr[ti].is_object()) continue;
@@ -1371,6 +1404,20 @@ Result<GltfSceneData> parse_gltf_scene(const io::VirtualFileSystem& vfs, std::st
                                     if (auto ai = tn->as_i64(); ai && *ai >= 0) {
                                         accumulate_morph_vec3_accessor(
                                             raw_accessors, raw_views, buffers, static_cast<usize>(*ai), w, morphed_norm);
+                                    }
+                                }
+                            }
+                            if (has_tan && !morphed_tan.empty()) {
+                                if (const auto* tt = targets_arr[ti].find("TANGENT")) {
+                                    if (auto ai = tt->as_i64(); ai && *ai >= 0) {
+                                        std::vector<math::Vec3> tan_deltas(morphed_tan.size(), math::Vec3::zero());
+                                        accumulate_morph_vec3_accessor(
+                                            raw_accessors, raw_views, buffers, static_cast<usize>(*ai), w, tan_deltas);
+                                        for (usize vi = 0; vi < morphed_tan.size(); ++vi) {
+                                            morphed_tan[vi].x += tan_deltas[vi].x;
+                                            morphed_tan[vi].y += tan_deltas[vi].y;
+                                            morphed_tan[vi].z += tan_deltas[vi].z;
+                                        }
                                     }
                                 }
                             }
@@ -1437,6 +1484,21 @@ Result<GltfSceneData> parse_gltf_scene(const io::VirtualFileSystem& vfs, std::st
                             ? read_attr_scalar(c + csz * 3u, col_view->component_type, col_view->normalized)
                             : 1.0f,
                     };
+                }
+                if (has_tan) {
+                    math::Vec4 raw_t{1.0f, 0.0f, 0.0f, 1.0f};
+                    if (!morphed_tan.empty() && vi < morphed_tan.size()) {
+                        raw_t = morphed_tan[vi];
+                    } else if (tan_view && vi < tan_view->count) {
+                        const byte* tp = tan_view->base_ptr + vi * tan_view->stride;
+                        raw_t = {read_f32_le(tp), read_f32_le(tp + 4), read_f32_le(tp + 8), read_f32_le(tp + 12)};
+                    }
+                    const math::Vec3 tw = is_identity ? raw_t.xyz() : world.transform_vector(raw_t.xyz());
+                    const math::Vec3 ref_axis = (std::abs(v.normal.y) < 0.9f) ? math::Vec3::up() : math::Vec3::right();
+                    const math::Vec3 fallback_t = math::normalize_safe(math::cross(ref_axis, v.normal), math::Vec3::forward());
+                    const math::Vec3 ortho_t = math::normalize_safe(tw - v.normal * math::dot(v.normal, tw), fallback_t);
+                    const f32 sign_w = ((raw_t.w < 0.0f) ? -1.0f : 1.0f) * handedness_sign;
+                    v.tangent = {ortho_t.x, ortho_t.y, ortho_t.z, sign_w};
                 }
                 return v;
             };
@@ -1541,6 +1603,45 @@ Result<GltfSceneData> parse_gltf_scene(const io::VirtualFileSystem& vfs, std::st
                 }
                 for (auto& v : sub.mesh.vertices) {
                     v.normal = math::normalize_safe(v.normal, math::Vec3::up());
+                }
+            }
+
+            // 若 glTF 未提供显式 TANGENT 且包含有效 UV，按三角形面积与 UV 梯度自动生成正交切线与手性
+            if (!has_tan && uv_view) {
+                const usize nv = sub.mesh.vertices.size();
+                std::vector<math::Vec3> tan1(nv, math::Vec3::zero());
+                std::vector<math::Vec3> tan2(nv, math::Vec3::zero());
+                for (usize i = 0; i + 2 < sub.mesh.indices.size(); i += 3) {
+                    const u32 i0 = sub.mesh.indices[i + 0];
+                    const u32 i1 = sub.mesh.indices[i + 1];
+                    const u32 i2 = sub.mesh.indices[i + 2];
+                    const auto& v0 = sub.mesh.vertices[i0];
+                    const auto& v1 = sub.mesh.vertices[i1];
+                    const auto& v2 = sub.mesh.vertices[i2];
+                    const math::Vec3 q1 = v1.position - v0.position;
+                    const math::Vec3 q2 = v2.position - v0.position;
+                    const f32 du1 = v1.uv.x - v0.uv.x;
+                    const f32 dv1 = v1.uv.y - v0.uv.y;
+                    const f32 du2 = v2.uv.x - v0.uv.x;
+                    const f32 dv2 = v2.uv.y - v0.uv.y;
+                    const f32 det = du1 * dv2 - du2 * dv1;
+                    if (std::abs(det) <= 1e-10f) continue;
+                    const f32 area = math::length(math::cross(q1, q2));
+                    if (area <= 1e-10f) continue;
+                    const f32 s = (det >= 0.0f) ? 1.0f : -1.0f;
+                    const math::Vec3 sdir = math::normalize_safe((q1 * dv2 - q2 * dv1) * s, math::Vec3::zero()) * area;
+                    const math::Vec3 tdir = math::normalize_safe((q2 * du1 - q1 * du2) * s, math::Vec3::zero()) * area;
+                    tan1[i0] += sdir; tan1[i1] += sdir; tan1[i2] += sdir;
+                    tan2[i0] += tdir; tan2[i1] += tdir; tan2[i2] += tdir;
+                }
+                for (usize vi = 0; vi < nv; ++vi) {
+                    auto& v = sub.mesh.vertices[vi];
+                    const math::Vec3 n = v.normal;
+                    const math::Vec3 ref_axis = (std::abs(n.y) < 0.9f) ? math::Vec3::up() : math::Vec3::right();
+                    const math::Vec3 fallback_t = math::normalize_safe(math::cross(ref_axis, n), math::Vec3::forward());
+                    const math::Vec3 t = math::normalize_safe(tan1[vi] - n * math::dot(n, tan1[vi]), fallback_t);
+                    const f32 w = (math::dot(math::cross(n, t), tan2[vi]) < 0.0f) ? -1.0f : 1.0f;
+                    v.tangent = {t.x, t.y, t.z, w};
                 }
             }
 
