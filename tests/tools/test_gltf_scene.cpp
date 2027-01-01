@@ -1041,7 +1041,7 @@ const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regr
     test::expect_true(min_out_r > 0.04f);
     test::expect_true(max_knee_bend_l > 0.4f);
 
-    // 验证 Tifa_Test.glb 链式物理骨骼与人体胶囊碰撞器在 Walk 步进中保持稳定、保长且无 NaN
+    // 验证 Tifa_Test.glb 链式物理骨骼与完整全身胶囊碰撞器在 Walk 全周期中零穿模、保长且柔顺
     auto anim = std::make_unique<AnimatorComponent>();
     anim->asset = std::make_shared<SkeletonAsset>(sk);
     for (usize i = 0; i < sk.clips.size(); ++i) {
@@ -1052,30 +1052,92 @@ const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regr
     }
     anim->playing = true;
     anim->looping = true;
-    advance_animator(*anim, 0.016f);
+    advance_animator(*anim, 1.0f / 60.0f);
     test::expect_true(anim->springs.size() >= 100u);
-    test::expect_true(anim->spring_colliders.size() >= 4u);
+    test::expect_true(anim->spring_colliders.size() >= 12u);
 
-    usize j_skirt_la = sk.skeleton.joints.size();
-    usize j_skirt_lc = sk.skeleton.joints.size();
-    for (usize i = 0; i < sk.skeleton.joints.size(); ++i) {
-        if (sk.skeleton.joints[i].name == "L_SkirtA_a_Phy") j_skirt_la = i;
-        if (sk.skeleton.joints[i].name == "L_SkirtA_c_Phy") j_skirt_lc = i;
-    }
-    test::require_true(j_skirt_la < sk.skeleton.joints.size() && j_skirt_lc < sk.skeleton.joints.size());
+    const usize j_th_r = find_joint("thigh.R");
+    const usize j_skirt_la = find_joint("L_SkirtA_a_Phy");
+    const usize j_skirt_lb = find_joint("L_SkirtA_b_Phy");
+    const usize j_skirt_lc = find_joint("L_SkirtA_c_Phy");
+    const usize j_skirt_rc = find_joint("R_SkirtA_c_Phy");
+    const usize j_hair_back = find_joint("C_HairD_g_Phy");
+    const usize j_hair_front = find_joint("R_HairB_e_Phy");
+    test::require_true(j_th_r < sk.skeleton.joints.size() &&
+                       j_skirt_la < sk.skeleton.joints.size() &&
+                       j_skirt_lb < sk.skeleton.joints.size() &&
+                       j_skirt_lc < sk.skeleton.joints.size() &&
+                       j_skirt_rc < sk.skeleton.joints.size() &&
+                       j_hair_back < sk.skeleton.joints.size() &&
+                       j_hair_front < sk.skeleton.joints.size());
 
-    // 记录纯动画帧下的裙摆末梢位置，再步进 30 帧检查动态响应与有限性
-    f32 max_dyn_delta = 0.0f;
-    for (int f = 0; f < 30; ++f) {
+    auto seg_dist = [](math::Vec3 p, math::Vec3 a, math::Vec3 b) {
+        const math::Vec3 ab = b - a;
+        const f32 l2 = math::length_sq(ab);
+        if (l2 <= 1e-8f) return math::length(p - a);
+        const f32 t = std::clamp(math::dot(p - a, ab) / l2, 0.0f, 1.0f);
+        return math::length(p - (a + ab * t));
+    };
+
+    f32 max_skirt_dyn_delta = 0.0f;
+    f32 max_hair_dyn_delta = 0.0f;
+    f32 min_skirt_l_dist = 999.0f;
+    f32 min_skirt_r_dist = 999.0f;
+    f32 max_skirt_l_push = 0.0f;
+    f32 max_hair_penetration = 0.0f;
+
+    // 步进 90 帧（1.5s，覆盖完整左右迈步循环）逐帧检测防穿模与柔顺度
+    for (int f = 0; f < 90; ++f) {
         advance_animator(*anim, 1.0f / 60.0f);
         std::array<math::Mat4, kMaxSkinJoints> raw_pal{}, raw_poses{};
         evaluate_animation_ex(sk.skeleton, sk.clips[anim->clip_index], anim->time_sec, raw_pal, &raw_poses);
-        const auto dyn_p = anim->global_bone_poses[j_skirt_lc].cols[3].xyz();
-        const auto raw_p = raw_poses[j_skirt_lc].cols[3].xyz();
-        test::expect_true(std::isfinite(dyn_p.x) && std::isfinite(dyn_p.y) && std::isfinite(dyn_p.z));
-        max_dyn_delta = std::max(max_dyn_delta, math::length(dyn_p - raw_p));
+
+        const auto dyn_sk = anim->global_bone_poses[j_skirt_lc].cols[3].xyz();
+        const auto raw_sk = raw_poses[j_skirt_lc].cols[3].xyz();
+        const auto dyn_hr = anim->global_bone_poses[j_hair_back].cols[3].xyz();
+        const auto raw_hr = raw_poses[j_hair_back].cols[3].xyz();
+        test::expect_true(std::isfinite(dyn_sk.x) && std::isfinite(dyn_sk.y) && std::isfinite(dyn_sk.z));
+        test::expect_true(std::isfinite(dyn_hr.x) && std::isfinite(dyn_hr.y) && std::isfinite(dyn_hr.z));
+        max_skirt_dyn_delta = std::max(max_skirt_dyn_delta, math::length(dyn_sk - raw_sk));
+        max_hair_dyn_delta = std::max(max_hair_dyn_delta, math::length(dyn_hr - raw_hr));
+
+        // 1. 裙摆末梢距离同侧大腿骨骼轴线全程不穿入大腿前表面（皮肤半径 ~0.095m），前迈峰值被推开至 >= 0.120m
+        const f32 dl = seg_dist(
+            dyn_sk,
+            anim->global_bone_poses[j_th_l].cols[3].xyz(),
+            anim->global_bone_poses[j_sh_l].cols[3].xyz());
+        const f32 dr = seg_dist(
+            anim->global_bone_poses[j_skirt_rc].cols[3].xyz(),
+            anim->global_bone_poses[j_th_r].cols[3].xyz(),
+            anim->global_bone_poses[j_sh_r].cols[3].xyz());
+        min_skirt_l_dist = std::min(min_skirt_l_dist, dl);
+        min_skirt_r_dist = std::min(min_skirt_r_dist, dr);
+        max_skirt_l_push = std::max(max_skirt_l_push, dl);
+
+        // 2. 全部头发物理链节尾部相对于上半身/头/颈/胸/肩胶囊绝不向内刺入
+        for (const auto& sp : anim->springs) {
+            if (sp.bone_length <= 0.0f || sp.collider_mask != 2u) continue;
+            for (usize ci = 0; ci < anim->spring_colliders.size(); ++ci) {
+                const auto& c = anim->spring_colliders[ci];
+                if ((c.group & 2u) == 0u) continue;
+                const math::Vec3 ca = anim->global_bone_poses[c.joint_a].transform_point(c.offset_a);
+                const math::Vec3 cb = anim->global_bone_poses[c.joint_b].transform_point(c.offset_b);
+                const f32 d = seg_dist(sp.position, ca, cb);
+                const f32 d_rest = (ci < sp.rest_collider_dists.size()) ? sp.rest_collider_dists[ci] : 999.0f;
+                const f32 allowed_min = std::min(c.radius, std::max(0.01f, d_rest - 0.001f));
+                if (d < allowed_min) {
+                    max_hair_penetration = std::max(max_hair_penetration, allowed_min - d);
+                }
+            }
+        }
     }
-    test::expect_true(max_dyn_delta > 0.005f && max_dyn_delta < 0.35f);
+
+    test::expect_true(max_skirt_dyn_delta > 0.015f && max_skirt_dyn_delta < 0.35f);
+    test::expect_true(max_hair_dyn_delta > 0.002f && max_hair_dyn_delta < 0.25f);
+    test::expect_true(min_skirt_l_dist > 0.095f);
+    test::expect_true(min_skirt_r_dist > 0.095f);
+    test::expect_true(max_skirt_l_push > 0.120f);
+    test::expect_true(max_hair_penetration < 0.005f);
 }};
 
 const test::TestRegistrar kSpringChainCollision{"tools", "spring_chain_cloth_capsule_collision", [] {

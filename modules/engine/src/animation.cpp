@@ -597,7 +597,15 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                 }
             }
             const usize j_chest = find_bone({"chest", "upperchest", "spine2", "spine02", "cchest"});
+            const usize j_upper_chest = find_bone({"chest1", "upperchest", "spine2", "spine02", "chest", "cchest"});
+            const usize j_neck = find_bone({"neck", "neck1", "cneck"});
             const usize j_head = find_bone({"head", "chead"});
+            const usize j_clav_l = find_bone({"claviclel", "lclavicle", "leftshoulder", "shoulderl", "lshoulder"});
+            const usize j_clav_r = find_bone({"clavicler", "rclavicle", "rightshoulder", "shoulderr", "rshoulder"});
+            const usize j_ua_l = find_bone({"leftupperarm", "leftarm", "upperarml", "lupperarm", "larm"});
+            const usize j_ua_r = find_bone({"rightupperarm", "rightarm", "upperarmr", "rupperarm", "rarm"});
+            const usize j_fa_l = find_bone({"leftforearm", "leftlowerarm", "forearml", "lowerarml", "lforearm", "llowerarm"});
+            const usize j_fa_r = find_bone({"rightforearm", "rightlowerarm", "forearmr", "lowerarmr", "rforearm", "rlowerarm"});
             const usize j_thigh_l = find_bone({"leftupleg", "leftupperleg", "thighl", "lthigh", "lupperleg", "leftleg"});
             const usize j_thigh_r = find_bone({"rightupleg", "rightupperleg", "thighr", "rthigh", "rupperleg", "rightleg"});
             const usize j_shin_l = find_bone_excl(
@@ -609,20 +617,47 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             const usize j_foot_l = find_bone({"leftfoot", "footl", "lfoot", "leftankle", "anklel"});
             const usize j_foot_r = find_bone({"rightfoot", "footr", "rfoot", "rightankle", "ankler"});
 
+            // 推断角色静息朝向与人体肩宽基准尺度 sw
+            const math::Vec3 up_axis = math::Vec3::up();
+            math::Vec3 right_axis = math::Vec3::right();
+            if (j_thigh_l < joint_count && j_thigh_r < joint_count) {
+                right_axis = math::normalize_safe(
+                    (rest_pos(j_thigh_r) - rest_pos(j_thigh_l)) * math::Vec3{1.0f, 0.0f, 1.0f},
+                    math::Vec3::right());
+            } else if (j_ua_l < joint_count && j_ua_r < joint_count) {
+                right_axis = math::normalize_safe(
+                    (rest_pos(j_ua_r) - rest_pos(j_ua_l)) * math::Vec3{1.0f, 0.0f, 1.0f},
+                    math::Vec3::right());
+            }
+            const math::Vec3 back_axis = math::cross(right_axis, up_axis);
+            const math::Vec3 fwd_axis = -back_axis;
+
+            f32 sw = 0.25f;
+            if (j_ua_l < joint_count && j_ua_r < joint_count) {
+                const f32 d = math::length(rest_pos(j_ua_r) - rest_pos(j_ua_l));
+                if (d > 0.08f) sw = d;
+            } else if (j_thigh_l < joint_count && j_thigh_r < joint_count) {
+                const f32 d = math::length(rest_pos(j_thigh_r) - rest_pos(j_thigh_l));
+                if (d > 0.05f) sw = 1.65f * d;
+            }
+
+            // 1. 下肢防穿模胶囊组（group 1：含相邻裙骨链之间的圆弧弦切余量）
             auto add_leg_colliders = [&](usize j_thigh, usize j_shin, usize j_foot) {
                 if (j_thigh < joint_count && j_shin < joint_count) {
                     const math::Vec3 p_th = rest_pos(j_thigh);
                     const math::Vec3 p_sh = rest_pos(j_shin);
                     const f32 thigh_len = math::length(p_sh - p_th);
                     if (thigh_len > 0.05f) {
-                        const math::Vec3 p_mid_hi = math::lerp(p_th, p_sh, 0.45f);
+                        const math::Vec3 leg_dir = (p_sh - p_th) / thigh_len;
+                        const math::Vec3 p_top = p_th - leg_dir * (0.04f * thigh_len);
+                        const math::Vec3 p_mid_hi = math::lerp(p_th, p_sh, 0.50f);
                         const math::Vec3 p_mid_lo = math::lerp(p_th, p_sh, 0.35f);
                         anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
                             .joint_a = j_thigh,
                             .joint_b = j_thigh,
-                            .offset_a = math::Vec3::zero(),
+                            .offset_a = to_joint_local(j_thigh, p_top),
                             .offset_b = to_joint_local(j_thigh, p_mid_hi),
-                            .radius = 0.26f * thigh_len,
+                            .radius = 0.32f * thigh_len,
                             .group = 1u,
                         });
                         anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
@@ -630,7 +665,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                             .joint_b = j_shin,
                             .offset_a = to_joint_local(j_thigh, p_mid_lo),
                             .offset_b = math::Vec3::zero(),
-                            .radius = 0.22f * thigh_len,
+                            .radius = 0.28f * thigh_len,
                             .group = 1u,
                         });
                     }
@@ -643,7 +678,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                             .joint_b = j_foot,
                             .offset_a = math::Vec3::zero(),
                             .offset_b = math::Vec3::zero(),
-                            .radius = 0.15f * shin_len,
+                            .radius = 0.16f * shin_len,
                             .group = 1u,
                         });
                     }
@@ -652,31 +687,133 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             add_leg_colliders(j_thigh_l, j_shin_l, j_foot_l);
             add_leg_colliders(j_thigh_r, j_shin_r, j_foot_r);
 
-            const usize torso_top = (j_chest < joint_count) ? j_chest : j_spine;
-            if (j_hips < joint_count && torso_top < joint_count) {
-                const f32 torso_len = math::length(rest_pos(torso_top) - rest_pos(j_hips));
-                if (torso_len > 0.05f) {
-                    anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
-                        .joint_a = j_hips,
-                        .joint_b = torso_top,
-                        .offset_a = math::Vec3::zero(),
-                        .offset_b = math::Vec3::zero(),
-                        .radius = 0.22f * torso_len,
-                        .group = 2u,
-                    });
-                }
-            }
-            if (j_head < joint_count) {
-                const math::Vec3 off = to_joint_local(j_head, rest_pos(j_head) + math::Vec3{0.0f, 0.08f, 0.0f});
+            // 2. 骨盆与后臀横向胶囊（group 1 | 2：同时防止后裙摆与垂至腰臀的长马尾穿臀）
+            if (j_hips < joint_count) {
+                const math::Vec3 p_hip = rest_pos(j_hips) - fwd_axis * (0.08f * sw);
                 anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
-                    .joint_a = j_head,
-                    .joint_b = j_head,
-                    .offset_a = off,
-                    .offset_b = off,
-                    .radius = 0.105f,
+                    .joint_a = j_hips,
+                    .joint_b = j_hips,
+                    .offset_a = to_joint_local(j_hips, p_hip - right_axis * (0.22f * sw)),
+                    .offset_b = to_joint_local(j_hips, p_hip + right_axis * (0.22f * sw)),
+                    .radius = 0.46f * sw,
+                    .group = 3u,
+                });
+            }
+
+            // 3. 完整上半身与头部胶囊组（group 2：全面防止长发、胸前垂发、披肩发穿模）
+            const usize torso_upper = (j_upper_chest < joint_count)
+                ? j_upper_chest
+                : ((j_chest < joint_count) ? j_chest : j_spine);
+            const usize neck_or_head = (j_neck < joint_count) ? j_neck : j_head;
+            if (j_hips < joint_count && torso_upper < joint_count) {
+                // 中腰腹胶囊
+                anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                    .joint_a = j_hips,
+                    .joint_b = torso_upper,
+                    .offset_a = math::Vec3::zero(),
+                    .offset_b = math::Vec3::zero(),
+                    .radius = 0.42f * sw,
                     .group = 2u,
                 });
             }
+            if (torso_upper < joint_count) {
+                const math::Vec3 p_low = (j_hips < joint_count) ? rest_pos(j_hips) : (rest_pos(torso_upper) - up_axis * (0.9f * sw));
+                const math::Vec3 p_top = (neck_or_head < joint_count) ? rest_pos(neck_or_head) : (rest_pos(torso_upper) + up_axis * (0.5f * sw));
+                // 上胸腔与后背肩胛横向胶囊
+                const math::Vec3 p_rib = math::lerp(p_low, p_top, 0.72f);
+                anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                    .joint_a = torso_upper,
+                    .joint_b = torso_upper,
+                    .offset_a = to_joint_local(torso_upper, p_rib - right_axis * (0.24f * sw)),
+                    .offset_b = to_joint_local(torso_upper, p_rib + right_axis * (0.24f * sw)),
+                    .radius = 0.46f * sw,
+                    .group = 2u,
+                });
+                // 胸前 Bust 横向胶囊（阻挡胸前刘海/两侧垂发刺入胸部）
+                const math::Vec3 p_bust = math::lerp(p_low, p_top, 0.68f) + fwd_axis * (0.20f * sw);
+                anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                    .joint_a = torso_upper,
+                    .joint_b = torso_upper,
+                    .offset_a = to_joint_local(torso_upper, p_bust - right_axis * (0.22f * sw)),
+                    .offset_b = to_joint_local(torso_upper, p_bust + right_axis * (0.22f * sw)),
+                    .radius = 0.42f * sw,
+                    .group = 2u,
+                });
+                // 锁骨与斜方肌横向胶囊（填补脖颈到双肩之间的斜坡空隙）
+                const math::Vec3 p_clav_bar = math::lerp(p_rib, p_top, 0.65f);
+                anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                    .joint_a = torso_upper,
+                    .joint_b = torso_upper,
+                    .offset_a = to_joint_local(torso_upper, p_clav_bar - right_axis * (0.34f * sw)),
+                    .offset_b = to_joint_local(torso_upper, p_clav_bar + right_axis * (0.34f * sw)),
+                    .radius = 0.32f * sw,
+                    .group = 2u,
+                });
+            }
+            // 颈部胶囊
+            const usize neck_base = (j_neck < joint_count) ? j_neck : torso_upper;
+            if (neck_base < joint_count && j_head < joint_count && neck_base != j_head) {
+                anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                    .joint_a = neck_base,
+                    .joint_b = j_head,
+                    .offset_a = math::Vec3::zero(),
+                    .offset_b = math::Vec3::zero(),
+                    .radius = 0.30f * sw,
+                    .group = 2u,
+                });
+            }
+            // 头部竖向胶囊（完整包裹头颅与面颊）
+            if (j_head < joint_count) {
+                const math::Vec3 p_hd = rest_pos(j_head);
+                const math::Vec3 off_lo = to_joint_local(j_head, p_hd + up_axis * (0.12f * sw) + fwd_axis * (0.04f * sw));
+                const math::Vec3 off_hi = to_joint_local(j_head, p_hd + up_axis * (0.34f * sw) + fwd_axis * (0.04f * sw));
+                anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                    .joint_a = j_head,
+                    .joint_b = j_head,
+                    .offset_a = off_lo,
+                    .offset_b = off_hi,
+                    .radius = 0.42f * sw,
+                    .group = 2u,
+                });
+            }
+            // 左右肩锁与上臂胶囊（阻挡披肩发在摆臂时穿肩、穿臂）
+            auto add_arm_colliders = [&](usize j_clav, usize j_ua, usize j_fa, f32 side_sign) {
+                if (j_ua < joint_count) {
+                    if (j_clav < joint_count) {
+                        anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                            .joint_a = j_clav,
+                            .joint_b = j_ua,
+                            .offset_a = math::Vec3::zero(),
+                            .offset_b = math::Vec3::zero(),
+                            .radius = 0.28f * sw,
+                            .group = 2u,
+                        });
+                    } else {
+                        const math::Vec3 p_ua = rest_pos(j_ua);
+                        const math::Vec3 p_in = p_ua - right_axis * (side_sign * 0.35f * sw);
+                        anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                            .joint_a = j_ua,
+                            .joint_b = j_ua,
+                            .offset_a = to_joint_local(j_ua, p_in),
+                            .offset_b = math::Vec3::zero(),
+                            .radius = 0.28f * sw,
+                            .group = 2u,
+                        });
+                    }
+                }
+                if (j_ua < joint_count && j_fa < joint_count) {
+                    anim.spring_colliders.push_back(AnimatorComponent::SpringCollider{
+                        .joint_a = j_ua,
+                        .joint_b = j_fa,
+                        .offset_a = math::Vec3::zero(),
+                        .offset_b = math::Vec3::zero(),
+                        .radius = 0.23f * sw,
+                        .group = 2u,
+                    });
+                }
+            };
+            add_arm_colliders(j_clav_l, j_ua_l, j_fa_l, -1.0f);
+            add_arm_colliders(j_clav_r, j_ua_r, j_fa_r,  1.0f);
 
             // 识别孤立 _Phy 节点与链式 _Phy 节点
             std::vector<u8> is_chain(joint_count, 0u);
@@ -717,6 +854,15 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                 return a < b;
             });
 
+            // 预计算静息空间各碰撞胶囊的世界端点
+            std::vector<std::pair<math::Vec3, math::Vec3>> rest_colliders;
+            rest_colliders.reserve(anim.spring_colliders.size());
+            for (const auto& c : anim.spring_colliders) {
+                rest_colliders.emplace_back(
+                    rest_globals[c.joint_a].transform_point(c.offset_a),
+                    rest_globals[c.joint_b].transform_point(c.offset_b));
+            }
+
             for (const usize i : ordered) {
                 AnimatorComponent::Spring sp{};
                 sp.index = i;
@@ -724,7 +870,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                 if (!is_chain[i]) {
                     sp.position = sp_location(i);
                     sp.bone_length = 0.0f;
-                    anim.springs.push_back(sp);
+                    anim.springs.push_back(std::move(sp));
                     continue;
                 }
 
@@ -749,13 +895,15 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                 if (bone_len <= 1e-4f) {
                     sp.position = sp_location(i);
                     sp.bone_length = 0.0f;
-                    anim.springs.push_back(sp);
+                    anim.springs.push_back(std::move(sp));
                     continue;
                 }
 
                 sp.bone_length = bone_len;
                 sp.rest_tail_local = to_joint_local(i, tail_rest);
+                sp.gravity = 0.0f; // 静息姿态本身已处于重力平衡位置，避免额外常驻下坠刺入胸背
 
+                const f32 depth_f = static_cast<f32>(chain_depth[i]);
                 const std::string lower = sp_lower_ascii(joints[i].name);
                 auto has_tok = [&](std::initializer_list<std::string_view> toks) {
                     for (const auto tok : toks) {
@@ -764,40 +912,35 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                     return false;
                 };
                 if (has_tok({"skirt", "belt", "cloth", "cape", "coat", "dress", "ribbon", "sash"})) {
-                    sp.stiffness = 135.0f;
-                    sp.damping = 13.5f;
-                    sp.gravity = 1.6f;
-                    sp.max_angle_rad = math::to_radians(65.0f);
+                    sp.stiffness = std::max(115.0f, 175.0f - 14.0f * depth_f);
+                    sp.damping = 16.5f;
+                    sp.max_angle_rad = math::to_radians(45.0f);
                     sp.collider_mask = 1u;
                 } else if (has_tok({"hair", "ponytail", "bang"})) {
-                    sp.stiffness = 105.0f;
-                    sp.damping = 11.0f;
-                    sp.gravity = 2.0f;
-                    sp.max_angle_rad = math::to_radians(55.0f);
+                    sp.stiffness = std::max(135.0f, 250.0f - 16.0f * depth_f);
+                    sp.damping = 19.5f;
+                    sp.max_angle_rad = math::to_radians(22.0f);
                     sp.collider_mask = 2u;
                 } else {
-                    sp.stiffness = 175.0f;
-                    sp.damping = 15.0f;
-                    sp.gravity = 1.8f;
-                    sp.max_angle_rad = math::to_radians(40.0f);
+                    sp.stiffness = 190.0f;
+                    sp.damping = 17.0f;
+                    sp.max_angle_rad = math::to_radians(35.0f);
                     sp.collider_mask = 0u;
                 }
 
-                // 静息贴合自适应缩放，防止站立时被过大的胶囊体直接顶起鼓包
-                sp.collider_scale = 1.0f;
-                for (const auto& c : anim.spring_colliders) {
-                    if ((c.group & sp.collider_mask) == 0u) continue;
-                    const math::Vec3 ca = rest_globals[c.joint_a].transform_point(c.offset_a);
-                    const math::Vec3 cb = rest_globals[c.joint_b].transform_point(c.offset_b);
-                    const math::Vec3 closest = sp_closest_on_segment(tail_rest, ca, cb);
-                    const f32 d_rest = math::length(tail_rest - closest);
-                    if (d_rest < c.radius && d_rest > 0.02f) {
-                        sp.collider_scale = std::min(sp.collider_scale, std::max(0.65f, (d_rest - 0.002f) / c.radius));
-                    }
+                // 精确记录该链节尾部与骨段中点到每个碰撞胶囊的静息距离基线
+                const math::Vec3 mid_rest = 0.5f * (head_rest + tail_rest);
+                sp.rest_collider_dists.resize(anim.spring_colliders.size(), 999.0f);
+                sp.rest_mid_collider_dists.resize(anim.spring_colliders.size(), 999.0f);
+                for (usize ci = 0; ci < anim.spring_colliders.size(); ++ci) {
+                    if ((anim.spring_colliders[ci].group & sp.collider_mask) == 0u) continue;
+                    const auto& [ca, cb] = rest_colliders[ci];
+                    sp.rest_collider_dists[ci] = math::length(tail_rest - sp_closest_on_segment(tail_rest, ca, cb));
+                    sp.rest_mid_collider_dists[ci] = math::length(mid_rest - sp_closest_on_segment(mid_rest, ca, cb));
                 }
 
                 sp.position = anim.global_bone_poses[i].transform_point(sp.rest_tail_local);
-                anim.springs.push_back(sp);
+                anim.springs.push_back(std::move(sp));
             }
         }
     }
@@ -806,7 +949,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         return;
     }
 
-    // 备份纯动画求值姿态，供链节继承父级弹簧旋转
+    // 备份纯动画求值姿态，供链节继承父级弹簧旋转并计算相对胶囊逼近量
     bool has_chain_spring = false;
     for (const auto& sp : anim.springs) {
         if (sp.bone_length > 0.0f) {
@@ -831,21 +974,63 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         }
     }
 
+    // 根据静息距离基线与当前纯动画逼近量动态计算有效防穿模半径：
+    // - 静息站立时 d_raw == d_rest => r_eff = d_rest - 1mm（零鼓包）
+    // - 惯性晃动时 dist >= d_rest - 1mm（零向内穿透）
+    // - 大腿/胸肩主动逼近时平滑膨胀至完整含弦切余量半径 r_full（圆润托起相邻骨链）
+    auto compute_effective_radius = [](f32 r_full, f32 d_rest, f32 d_raw_target) noexcept {
+        if (d_rest >= r_full) {
+            return r_full;
+        }
+        const f32 base_clear = std::max(0.01f, d_rest - 0.001f);
+        const f32 approach = math::saturate((d_rest - d_raw_target) / 0.018f);
+        return math::lerp(base_clear, r_full, approach);
+    };
+
     auto resolve_colliders = [&](const AnimatorComponent::Spring& sp,
+                                 math::Vec3 head,
+                                 math::Vec3 raw_head,
+                                 math::Vec3 raw_tail,
                                  math::Vec3& pos,
                                  math::Vec3& vel,
                                  math::Vec3 fallback_dir) {
         if (sp.collider_mask == 0u) return;
+        const math::Vec3 raw_mid = 0.5f * (raw_head + raw_tail);
         for (usize ci = 0; ci < anim.spring_colliders.size(); ++ci) {
             const auto& c = anim.spring_colliders[ci];
             if ((c.group & sp.collider_mask) == 0u) continue;
             const auto& [ca, cb] = world_colliders[ci];
+            const f32 d_rest = (ci < sp.rest_collider_dists.size()) ? sp.rest_collider_dists[ci] : 999.0f;
+            const f32 d_rest_mid = (ci < sp.rest_mid_collider_dists.size()) ? sp.rest_mid_collider_dists[ci] : 999.0f;
+
+            // 1. 骨段中点防切入推离（防止骨头首尾在外但中段切入大腿/膝盖/胸口）
+            const math::Vec3 mid = 0.5f * (head + pos);
+            const math::Vec3 closest_mid = sp_closest_on_segment(mid, ca, cb);
+            const f32 d_raw_mid = math::length(raw_mid - sp_closest_on_segment(raw_mid, ca, cb));
+            const f32 r_eff_mid = compute_effective_radius(c.radius * 0.96f, d_rest_mid, d_raw_mid);
+            const math::Vec3 diff_mid = mid - closest_mid;
+            const f32 dist_mid_sq = math::length_sq(diff_mid);
+            if (dist_mid_sq < r_eff_mid * r_eff_mid) {
+                const f32 dist_mid = std::sqrt(std::max(0.0f, dist_mid_sq));
+                const math::Vec3 n_mid = (dist_mid > 1e-5f)
+                    ? (diff_mid / dist_mid)
+                    : math::normalize_safe(head - sp_closest_on_segment(head, ca, cb), fallback_dir);
+                const f32 pen_mid = r_eff_mid - dist_mid;
+                pos += n_mid * (1.5f * pen_mid);
+                const f32 vn = math::dot(vel, n_mid);
+                if (vn < 0.0f) vel -= n_mid * vn;
+            }
+
+            // 2. 骨段尾部精确表面推离
             const math::Vec3 closest = sp_closest_on_segment(pos, ca, cb);
-            const f32 r_eff = c.radius * sp.collider_scale + 0.008f;
+            const f32 d_raw_tail = math::length(raw_tail - sp_closest_on_segment(raw_tail, ca, cb));
+            const f32 r_eff = compute_effective_radius(c.radius, d_rest, d_raw_tail);
             const math::Vec3 diff = pos - closest;
             const f32 dist_sq = math::length_sq(diff);
             if (dist_sq < r_eff * r_eff) {
-                const math::Vec3 normal = (dist_sq > 1e-8f) ? (diff / std::sqrt(dist_sq)) : fallback_dir;
+                const math::Vec3 normal = (dist_sq > 1e-8f)
+                    ? (diff / std::sqrt(dist_sq))
+                    : math::normalize_safe(head - sp_closest_on_segment(head, ca, cb), fallback_dir);
                 pos = closest + normal * r_eff;
                 const f32 vn = math::dot(vel, normal);
                 if (vn < 0.0f) {
@@ -853,6 +1038,21 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                 }
             }
         }
+    };
+
+    auto clamp_cone_dir = [](math::Vec3 target_dir, math::Vec3 dir, f32 max_rad) noexcept {
+        const f32 cos_ang = std::clamp(math::dot(target_dir, dir), -1.0f, 1.0f);
+        const f32 ang = std::acos(cos_ang);
+        if (ang > max_rad && ang > 1e-4f) {
+            const math::Vec3 ortho = dir - target_dir * cos_ang;
+            const f32 ortho_len = math::length(ortho);
+            if (ortho_len > 1e-5f) {
+                return math::normalize_safe(
+                    target_dir * std::cos(max_rad) + (ortho / ortho_len) * std::sin(max_rad),
+                    target_dir);
+            }
+        }
+        return dir;
     };
 
     for (auto& spring : anim.springs) {
@@ -883,7 +1083,11 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             continue;
         }
 
-        // 链式柔体模式：先继承父级弹簧摆动
+        // 纯动画未偏转头尾（用于计算碰撞体相对原位的真实逼近量）
+        const math::Vec3 raw_head = base_globals[i].cols[3].xyz();
+        const math::Vec3 raw_tail = base_globals[i].transform_point(spring.rest_tail_local);
+
+        // 链式柔体模式：继承父级弹簧摆动后的参考姿态
         math::Mat4 anim_pose = base_globals[i];
         if (spring.parent_index >= 0 && static_cast<usize>(spring.parent_index) < joint_count) {
             const usize p = static_cast<usize>(spring.parent_index);
@@ -900,8 +1104,6 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         if (!anim.playing || dt <= 0.0f || dt > 0.15f || math::length_sq(target_tail - spring.position) > 0.64f) {
             spring.position = target_tail;
             spring.velocity = math::Vec3::zero();
-            resolve_colliders(spring, spring.position, spring.velocity, target_dir);
-            spring.position = head + math::normalize_safe(spring.position - head, target_dir) * len;
         } else {
             const int steps = std::clamp(static_cast<int>(std::ceil(dt * 120.0f)), 1, 12);
             const f32 h = dt / static_cast<f32>(steps);
@@ -913,26 +1115,30 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                 spring.velocity += acc * h;
                 spring.position += spring.velocity * h;
                 spring.position = head + math::normalize_safe(spring.position - head, target_dir) * len;
-                resolve_colliders(spring, spring.position, spring.velocity, target_dir);
+                resolve_colliders(spring, head, raw_head, raw_tail, spring.position, spring.velocity, target_dir);
                 spring.position = head + math::normalize_safe(spring.position - head, target_dir) * len;
             }
         }
 
-        // 最大偏转角限制
-        math::Vec3 dir = math::normalize_safe(spring.position - head, target_dir);
-        const f32 cos_ang = std::clamp(math::dot(target_dir, dir), -1.0f, 1.0f);
-        const f32 ang = std::acos(cos_ang);
-        if (ang > spring.max_angle_rad && ang > 1e-4f) {
-            math::Vec3 ortho = dir - target_dir * cos_ang;
-            const f32 ortho_len = math::length(ortho);
-            if (ortho_len > 1e-5f) {
-                ortho = ortho / ortho_len;
-                dir = math::normalize_safe(
-                    target_dir * std::cos(spring.max_angle_rad) + ortho * std::sin(spring.max_angle_rad),
-                    target_dir);
-            }
-        }
+        // 1. 先限制自由惯性摆角，防止多节长发过度甩飞
+        math::Vec3 dir = clamp_cone_dir(
+            target_dir,
+            math::normalize_safe(spring.position - head, target_dir),
+            spring.max_angle_rad);
         spring.position = head + dir * len;
+
+        // 2. 再执行 4 次「胶囊推离 <-> 球面定长」PBD 交替投影，确保防穿模拥有最高优先级且不因定长回缩再次刺入
+        if (spring.collider_mask != 0u) {
+            for (int iter = 0; iter < 4; ++iter) {
+                resolve_colliders(spring, head, raw_head, raw_tail, spring.position, spring.velocity, target_dir);
+                spring.position = head + math::normalize_safe(spring.position - head, target_dir) * len;
+            }
+            dir = clamp_cone_dir(
+                target_dir,
+                math::normalize_safe(spring.position - head, target_dir),
+                math::to_radians(85.0f));
+            spring.position = head + dir * len;
+        }
 
         // 绕根位置 head 旋转对齐至新骨骼方向 dir
         const math::Quat dq = sp_shortest_arc(target_dir, dir);

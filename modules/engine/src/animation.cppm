@@ -243,11 +243,12 @@ struct AnimatorComponent {
         math::Vec3 rest_tail_local{}; // 链节在自身静息局部空间的尾部偏移
         f32 bone_length{0.0f};        // 链节长度（> 0 为链式柔体模式，== 0 为孤立质点模式）
         f32 stiffness{140.0f};
-        f32 damping{14.0f};
-        f32 gravity{1.6f};
-        f32 max_angle_rad{1.1f};
+        f32 damping{16.0f};
+        f32 gravity{0.0f};
+        f32 max_angle_rad{0.8f};
         u8 collider_mask{0};          // 位掩码匹配 SpringCollider::group
-        f32 collider_scale{1.0f};     // 静息贴合自适应缩放，防止站立时鼓包
+        std::vector<f32> rest_collider_dists{};     // 静息尾部到各碰撞胶囊的基线距离
+        std::vector<f32> rest_mid_collider_dists{}; // 静息骨段中点到各碰撞胶囊的基线距离
     };
     std::vector<Spring> springs{};
     std::vector<SpringCollider> spring_colliders{};
