@@ -6,8 +6,10 @@
 import std;
 import vx.core;
 import vx.io;
+import vx.async;
 import vx.math;
 import vx.ecs;
+import vx.rhi;
 import vx.engine;
 import vx.test;
 
@@ -382,6 +384,154 @@ const test::TestRegistrar kCrossfadeFromNonLoopingPreservesEndPose{
         anim.prev_looping = false;
         advance_animator(anim, 0.2f);
         test::expect_near(anim.global_bone_poses[0].cols[3].y, 2.0f, 1e-4f);
+    }};
+
+const test::TestRegistrar kAutoMatchAfterRenameWithoutManualSlot{
+    "tools", "phase32_1_1_auto_match_after_rename_without_manual_slot", [] {
+        AnimatorComponent anim{};
+        anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        ensure_clip_ids(anim.asset->clips);
+
+        const auto walk_idx = find_clip_by_id(*anim.asset, "Walk");
+        const auto swim_idx = find_clip_by_id(*anim.asset, "Swim");
+        test::require_true(walk_idx.has_value() && swim_idx.has_value());
+
+        test::require_true(rename_animator_clip(anim, *walk_idx, "优雅步行"));
+        test::require_true(rename_animator_clip(anim, *swim_idx, "自由泳"));
+
+        // 不配置任何手动槽位，仍应通过稳定 ID 自动匹配到重命名后的步行与游泳剪辑
+        const auto binds = resolve_locomotion_clips(*anim.asset);
+        test::expect_true(binds.has_walk);
+        test::expect_eq(binds.walk_clip, *walk_idx);
+        test::expect_eq(binds.swim_clip, *swim_idx);
+    }};
+
+const test::TestRegistrar kFindClipByIdVsDisplayNameConflict{
+    "tools", "phase32_1_1_find_clip_by_id_vs_display_name_conflict", [] {
+        SkeletonAsset asset{};
+        asset.clips.push_back(AnimationClip{.name = "Run", .source_id = "Walk", .duration = 1.0f});
+        asset.clips.push_back(AnimationClip{.name = "快速奔跑", .source_id = "Run", .duration = 1.0f});
+
+        const auto by_id = find_clip_by_id(asset, "Run");
+        const auto by_display = find_clip_by_display_name(asset, "Run");
+        const auto by_compat = find_clip_index(asset, "Run");
+        test::require_true(by_id.has_value() && by_display.has_value() && by_compat.has_value());
+        test::expect_eq(*by_id, static_cast<usize>(1));
+        test::expect_eq(*by_display, static_cast<usize>(0));
+        test::expect_eq(*by_compat, static_cast<usize>(1));
+    }};
+
+const test::TestRegistrar kRestoreDeletedClipsAtomicOnFailureAndSuccess{
+    "tools", "phase32_1_1_restore_deleted_clips_atomic_on_failure_and_success", [] {
+        io::VirtualFileSystem vfs;
+        AnimatorComponent anim{};
+        anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        ensure_clip_ids(anim.asset->clips);
+
+        const auto walk_idx = find_clip_by_id(*anim.asset, "Walk");
+        const auto run_idx = find_clip_by_id(*anim.asset, "Run");
+        test::require_true(walk_idx.has_value() && run_idx.has_value());
+        test::require_true(delete_animator_clip(anim, *run_idx));
+        const auto kept_walk_idx = find_clip_by_id(*anim.asset, "Walk");
+        test::require_true(kept_walk_idx.has_value());
+        anim.clip_index = *kept_walk_idx;
+
+        const usize clips_before_fail = anim.asset->clips.size();
+        const usize deleted_before_fail = anim.deleted_clip_ids.size();
+
+        // 挂接一个不存在的外部动作库，恢复必须失败并保持原有状态完好无损
+        anim.motion_libraries.push_back({"/missing/non_existent.fbx", true});
+        const auto fail_st = restore_deleted_clips(vfs, anim, make_demo_skinned_humanoid());
+        test::expect_true(!fail_st.has_value());
+        test::expect_eq(anim.asset->clips.size(), clips_before_fail);
+        test::expect_eq(anim.deleted_clip_ids.size(), deleted_before_fail);
+        test::expect_true(!find_clip_by_id(*anim.asset, "Run").has_value());
+
+        // 移除无效路径后再次恢复，应原子成功恢复 Run 并保留当前 Walk 选中项
+        anim.motion_libraries.clear();
+        const auto ok_st = restore_deleted_clips(vfs, anim, make_demo_skinned_humanoid());
+        test::expect_ok(ok_st);
+        test::expect_true(anim.deleted_clip_ids.empty());
+        test::expect_true(find_clip_by_id(*anim.asset, "Run").has_value());
+        test::expect_eq(clip_stable_id(anim.asset->clips[anim.clip_index]), std::string_view{"Walk"});
+    }};
+
+const test::TestRegistrar kCloneAnimationAssetZeroGeometryCopy{
+    "tools", "phase32_1_2_clone_animation_asset_zero_geometry_copy", [] {
+        auto orig = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        orig->images.push_back(make_solid_image(4, 4, {1.0f, 0.5f, 0.25f, 1.0f}));
+        orig->morph_targets.push_back(MorphTargetChannel{
+            .name = "Smile",
+            .default_weight = 0.0f,
+            .deltas = {{0u, {0.0f, 0.02f, 0.0f}, {0.0f, 0.0f, 0.0f}}},
+        });
+        const usize orig_geom_bytes = orig->owned_geometry_bytes();
+        test::expect_true(orig_geom_bytes > 0);
+        test::expect_true(!orig->shares_geometry());
+
+        auto cloned = clone_animation_asset(orig);
+        test::require_true(cloned != nullptr);
+        test::expect_true(cloned->shares_geometry());
+        test::expect_eq(cloned->owned_geometry_bytes(), static_cast<usize>(0));
+        test::expect_true(&cloned->geometry() == orig.get());
+
+        // 修改克隆体动画剪辑不影响原资产
+        const usize orig_clip_count = orig->clips.size();
+        cloned->clips.push_back(AnimationClip{.name = "Extra", .source_id = "Extra", .duration = 0.5f});
+        test::expect_eq(orig->clips.size(), orig_clip_count);
+
+        // 共享几何副本仍可正常创建 GPU 蒙皮网格
+        auto dev = rhi::create_null_device("NullSharedGeomTest");
+        auto gpu = create_gpu_skinned_mesh(*dev, *cloned);
+        test::expect_ok(gpu);
+        destroy_gpu_skinned_mesh(*dev, *gpu);
+    }};
+
+const test::TestRegistrar kAsyncMotionBatchImportProgressCancelAndFailures{
+    "tools", "phase32_1_2_async_motion_batch_import_progress_cancel_and_failures", [] {
+        async::JobSystem jobs{2};
+        io::VirtualFileSystem vfs;
+        auto mem = std::make_shared<io::MemoryMount>();
+        test::expect_ok(vfs.mount("/mem", mem));
+        test::expect_ok(vfs.write_text("/mem/corrupt.fbx", "not a valid fbx payload"));
+
+        AnimatorComponent anim{};
+        auto shared = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        anim.asset = shared;
+        const usize orig_clips = shared->clips.size();
+
+        // 1. 验证失败记录与进度统计
+        std::vector<MotionLibraryRef> requests{
+            {"/mem/missing.fbx", true},
+            {"/mem/corrupt.fbx", true},
+            {"relative/invalid.glb", true},
+        };
+        AsyncMotionBatchImport batch;
+        batch.start(jobs, vfs, anim.asset->skeleton, anim.humanoid_bone_overrides, requests, anim.motion_libraries);
+        while (batch.is_active() && !batch.is_finished()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        test::expect_eq(batch.completed_count(), static_cast<usize>(3));
+        test::expect_near(batch.progress(), 1.0f, 1e-4f);
+        test::expect_eq(batch.failed_items().size(), static_cast<usize>(3));
+
+        const auto summary = batch.commit_to(anim);
+        test::expect_eq(summary.succeeded, static_cast<usize>(0));
+        test::expect_eq(summary.failed, static_cast<usize>(3));
+        test::expect_eq(summary.failures.size(), static_cast<usize>(3));
+        test::expect_eq(shared->clips.size(), orig_clips);
+        test::expect_true(!batch.is_active());
+
+        // 2. 验证取消接口可安全收尾且计总数一致
+        std::vector<MotionLibraryRef> cancel_requests;
+        for (int i = 0; i < 8; ++i) {
+            cancel_requests.push_back({std::format("/mem/missing_{}.fbx", i), true});
+        }
+        batch.start(jobs, vfs, anim.asset->skeleton, anim.humanoid_bone_overrides, cancel_requests, anim.motion_libraries);
+        batch.cancel();
+        const auto cancel_summary = batch.commit_to(anim);
+        test::expect_eq(cancel_summary.succeeded + cancel_summary.failed + cancel_summary.cancelled, static_cast<usize>(8));
+        test::expect_true(!batch.is_active());
     }};
 
 } // namespace

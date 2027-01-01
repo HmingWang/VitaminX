@@ -359,10 +359,10 @@ void evaluate_blended_animation(
 }
 
 void update_facial_morphs(AnimatorComponent& anim, f32 dt) {
-    if (!anim.asset || anim.asset->morph_targets.empty()) {
+    if (!anim.asset || anim.asset->geometry().morph_targets.empty()) {
         return;
     }
-    const auto& targets = anim.asset->morph_targets;
+    const auto& targets = anim.asset->geometry().morph_targets;
     const usize tcount = targets.size();
     auto& facial = anim.facial;
 
@@ -478,9 +478,9 @@ void update_facial_morphs(AnimatorComponent& anim, f32 dt) {
     }
 
     // 4. 延迟克隆顶点缓冲并增量累加受影响顶点与法线，记录最小脏区间
-    const usize vcount = anim.asset->vertices.size();
+    const usize vcount = anim.asset->geometry().vertices.size();
     if (facial.morphed_vertices.size() != vcount) {
-        facial.morphed_vertices = anim.asset->vertices;
+        facial.morphed_vertices = anim.asset->geometry().vertices;
     }
     u32 min_vi = static_cast<u32>(vcount);
     u32 max_vi = 0;
@@ -503,7 +503,7 @@ void update_facial_morphs(AnimatorComponent& anim, f32 dt) {
     }
     for (const u32 vi : touched_verts) {
         auto& v = facial.morphed_vertices[vi];
-        v.normal = math::normalize_safe(v.normal, anim.asset->vertices[vi].normal);
+        v.normal = math::normalize_safe(v.normal, anim.asset->geometry().vertices[vi].normal);
     }
     if (min_vi <= max_vi && min_vi < vcount) {
         const u32 new_begin = min_vi;
@@ -544,22 +544,45 @@ void ensure_clip_ids(std::vector<AnimationClip>& clips) {
     }
 }
 
-std::optional<usize> find_clip_index(const SkeletonAsset& asset, std::string_view name_or_id) noexcept {
-    if (name_or_id.empty()) return std::nullopt;
+std::shared_ptr<SkeletonAsset> clone_animation_asset(const std::shared_ptr<SkeletonAsset>& source) {
+    if (!source) return {};
+    auto copy = std::make_shared<SkeletonAsset>();
+    copy->geometry_owner = source->geometry_owner ? source->geometry_owner : source;
+    copy->bounds = source->bounds;
+    copy->skeleton = source->skeleton;
+    copy->clips = source->clips;
+    copy->default_clip_index = source->default_clip_index;
+    return copy;
+}
+
+std::optional<usize> find_clip_by_id(const SkeletonAsset& asset, std::string_view stable_id) noexcept {
+    if (stable_id.empty()) return std::nullopt;
     const auto& clips = asset.clips;
     for (usize i = 0; i < clips.size(); ++i) {
-        if (clips[i].name == name_or_id) return i;
+        if (clip_stable_id(clips[i]) == stable_id) return i;
     }
     for (usize i = 0; i < clips.size(); ++i) {
-        if (clip_stable_id(clips[i]) == name_or_id) return i;
-    }
-    for (usize i = 0; i < clips.size(); ++i) {
-        if (equals_ignore_case_ascii_anim(clips[i].name, name_or_id)) return i;
-    }
-    for (usize i = 0; i < clips.size(); ++i) {
-        if (equals_ignore_case_ascii_anim(clip_stable_id(clips[i]), name_or_id)) return i;
+        if (equals_ignore_case_ascii_anim(clip_stable_id(clips[i]), stable_id)) return i;
     }
     return std::nullopt;
+}
+
+std::optional<usize> find_clip_by_display_name(const SkeletonAsset& asset, std::string_view display_name) noexcept {
+    if (display_name.empty()) return std::nullopt;
+    const auto& clips = asset.clips;
+    for (usize i = 0; i < clips.size(); ++i) {
+        if (clips[i].name == display_name) return i;
+    }
+    for (usize i = 0; i < clips.size(); ++i) {
+        if (equals_ignore_case_ascii_anim(clips[i].name, display_name)) return i;
+    }
+    return std::nullopt;
+}
+
+std::optional<usize> find_clip_index(const SkeletonAsset& asset, std::string_view name_or_id) noexcept {
+    if (name_or_id.empty()) return std::nullopt;
+    if (auto index = find_clip_by_id(asset, name_or_id)) return index;
+    return find_clip_by_display_name(asset, name_or_id);
 }
 
 void sort_animation_events(std::vector<AnimationEvent>& events) {
@@ -595,15 +618,19 @@ void apply_animator_clip_overrides(AnimatorComponent& anim) {
     if (!needs_mutation) return;
 
     if (anim.asset.use_count() > 1) {
-        anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
+        anim.asset = clone_animation_asset(anim.asset);
     }
     auto& clips = anim.asset->clips;
     ensure_clip_ids(clips);
 
     if (!anim.deleted_clip_ids.empty()) {
+        const auto default_index = anim.asset->default_clip_index;
+        const std::string default_id = default_index < clips.size()
+            ? std::string{clip_stable_id(clips[default_index])} : std::string{};
         std::erase_if(clips, [&](const AnimationClip& clip) {
             return anim.deleted_clip_ids.contains(std::string{clip_stable_id(clip)});
         });
+        anim.asset->default_clip_index = find_clip_by_id(*anim.asset, default_id).value_or(0);
     }
 
     for (auto& clip : clips) {
@@ -642,9 +669,17 @@ bool rename_animator_clip(AnimatorComponent& anim, usize clip_index, std::string
     const std::string clean = trim_ascii_whitespace(new_name);
     if (clean.empty()) return false;
     if (clean == anim.asset->clips[clip_index].name) return false;
+    for (usize i = 0; i < anim.asset->clips.size(); ++i) {
+        const auto& other = anim.asset->clips[i];
+        if (i != clip_index && (equals_ignore_case_ascii_anim(other.name, clean) ||
+            equals_ignore_case_ascii_anim(clip_stable_id(other), clean))) return false;
+    }
+    for (const auto& hidden : anim.deleted_clip_ids) {
+        if (equals_ignore_case_ascii_anim(hidden, clean)) return false;
+    }
 
     if (anim.asset.use_count() > 1) {
-        anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
+        anim.asset = clone_animation_asset(anim.asset);
     }
     ensure_clip_ids(anim.asset->clips);
     auto& clip = anim.asset->clips[clip_index];
@@ -663,7 +698,7 @@ bool rename_animator_clip(AnimatorComponent& anim, usize clip_index, std::string
             if (!anim.clip_event_overrides.contains(id)) {
                 anim.clip_event_overrides[id] = std::move(it->second);
             }
-            anim.clip_event_overrides.erase(it);
+            anim.clip_event_overrides.erase(old_name);
         }
     }
     return true;
@@ -674,7 +709,7 @@ bool delete_animator_clip(AnimatorComponent& anim, usize clip_index) {
         return false;
     }
     if (anim.asset.use_count() > 1) {
-        anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
+        anim.asset = clone_animation_asset(anim.asset);
     }
     ensure_clip_ids(anim.asset->clips);
     const std::string id{clip_stable_id(anim.asset->clips[clip_index])};
@@ -684,7 +719,11 @@ bool delete_animator_clip(AnimatorComponent& anim, usize clip_index) {
     anim.clip_event_overrides.erase(id);
     anim.clip_event_overrides.erase(old_name);
     anim.asset->clips.erase(anim.asset->clips.begin() + static_cast<std::ptrdiff_t>(clip_index));
-    anim.clip_index = std::min(anim.clip_index, anim.asset->clips.size() - 1u);
+    const auto adjust = [&](usize index) {
+        return std::min(index > clip_index ? index - 1 : index, anim.asset->clips.size() - 1u);
+    };
+    anim.clip_index = adjust(anim.clip_index);
+    anim.asset->default_clip_index = adjust(anim.asset->default_clip_index);
     anim.time_sec = 0.0f;
     anim.blending = false;
     return true;
@@ -1644,9 +1683,10 @@ void draw_animator_spring_debug(
 
 Result<GpuSkinnedMesh> create_gpu_skinned_mesh(
     rhi::IDevice& device,
-    const SkeletonAsset& asset,
+    const SkeletonAsset& source,
     AssetManager* assets,
     std::string_view asset_key) {
+    const auto& asset = source.geometry();
     if (asset.vertices.empty() || asset.indices.empty()) {
         return err(ErrorCode::InvalidArgument, "蒙皮网格顶点或索引为空");
     }

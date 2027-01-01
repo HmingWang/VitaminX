@@ -13,8 +13,10 @@
 //   apply_wow_character_preset(), apply_action_character_preset(), apply_wow_camera_preset()
 //   make_demo_skinned_humanoid(), make_demo_combat_humanoid()
 //   RetargetOptions, retarget_humanoid_clips(), retarget_gltf_clips_into()
+//   AsyncMotionImportFailure, AsyncMotionBatchCommitSummary, AsyncMotionBatchImport
 //   HumanoidBoneSlotInfo, ResolvedHumanoidBone
 //   humanoid_bone_slots(), inspect_humanoid_mapping(), reapply_motion_libraries()
+//   restore_deleted_clips()
 //   apply_character_ik()
 //   resolve_locomotion_clips(), resolve_socket_bone_name()
 //   WeaponSocketPose, resolve_left_socket_bone_name(), resolve_weapon_socket_pose()
@@ -22,7 +24,7 @@
 //   fit_capsule_to_bounds(), estimate_model_yaw_offset_deg(), apply_character_rotation()
 //   resolve_spring_arm_target(), preview_spring_arm_camera()
 //   step_character_controller(), step_spring_arm_camera()
-// 依赖：vx.core, vx.math, vx.io, vx.ecs, vx.physics, vx.platform, :components, :animation
+// 依赖：vx.core, vx.math, vx.io, vx.async, vx.ecs, vx.physics, vx.platform, :components, :animation
 // 用法：
 //   import vx.engine;
 //   auto asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_humanoid());
@@ -37,6 +39,7 @@ import std;
 import vx.core;
 import vx.math;
 import vx.io;
+import vx.async;
 import vx.ecs;
 import vx.physics;
 import vx.platform;
@@ -374,6 +377,58 @@ std::vector<ResolvedHumanoidBone> inspect_humanoid_mapping(
 Result<usize> reapply_motion_libraries(
     const io::VirtualFileSystem& vfs,
     AnimatorComponent& anim);
+
+// 仅在原始剪辑和外部库均可恢复时替换动画数据。
+Status restore_deleted_clips(const io::VirtualFileSystem& vfs, AnimatorComponent& anim, SkeletonAsset&& base);
+
+struct AsyncMotionImportFailure {
+    std::string path{};
+    std::string error_message{};
+};
+
+struct AsyncMotionBatchCommitSummary {
+    usize succeeded{0};
+    usize failed{0};
+    usize cancelled{0};
+    std::optional<usize> first_clip_index{};
+    std::vector<AsyncMotionImportFailure> failures{};
+};
+
+// 多线程异步外部动画批量导入器（后台线程解码与重定向，主线程轮询进度并提交）
+class AsyncMotionBatchImport : public NonMovable {
+public:
+    AsyncMotionBatchImport() = default;
+    ~AsyncMotionBatchImport();
+
+    void start(
+        async::JobSystem& jobs,
+        const io::VirtualFileSystem& vfs,
+        const Skeleton& target_skeleton,
+        const std::unordered_map<std::string, std::string>& bone_overrides,
+        std::vector<MotionLibraryRef> requests,
+        const std::vector<MotionLibraryRef>& existing_libraries);
+
+    void cancel() noexcept;
+    void wait_and_reset();
+
+    bool is_active() const noexcept;
+    bool is_finished() const noexcept;
+    bool is_cancel_requested() const noexcept;
+    usize total_count() const noexcept;
+    usize completed_count() const noexcept;
+    usize succeeded_count() const noexcept;
+    usize failed_count() const noexcept;
+    f32 progress() const noexcept;
+    std::string current_item_path() const;
+    std::vector<AsyncMotionImportFailure> failed_items() const;
+
+    // 主线程调用：将已完成的成功条目按原顺序合并至 AnimatorComponent（共享几何零拷贝）
+    AsyncMotionBatchCommitSummary commit_to(AnimatorComponent& anim);
+
+private:
+    struct SharedState;
+    std::shared_ptr<SharedState> state_{};
+};
 
 // 为可识别且尚无动画的人形骨架绑定默认动作。
 bool bind_default_humanoid_clips(SkeletonAsset& asset);

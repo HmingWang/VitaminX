@@ -245,6 +245,8 @@ private:
     void focus_anim_camera(vx::ecs::Entity target, vx::f32 yaw_deg = 180.0f, vx::f32 pitch_deg = -6.0f);
     void refresh_anim_library_files();
     void batch_import_anim_files(vx::ecs::Entity target, const std::vector<std::string>& paths);
+    void poll_anim_batch_import();
+    void cancel_anim_batch_import();
     void draw_anim_viewport_bar(vx::ui::UiContext& ui_ctx);
     void draw_anim_viewport_hud(vx::ui::UiContext& ui_ctx, vx::math::Vec2 origin, vx::math::Vec2 size);
     void draw_anim_library_panel(vx::ui::UiContext& ui_ctx);
@@ -280,6 +282,10 @@ private:
     std::vector<bool> anim_batch_selected_{};
     bool anim_batch_in_place_{true};
     std::string anim_batch_status_{};
+    vx::engine::AsyncMotionBatchImport anim_batch_import_{};
+    vx::ecs::Entity anim_batch_target_{vx::ecs::Entity::invalid()};
+    vx::io::JsonValue anim_batch_before_json_{};
+    std::vector<vx::engine::AsyncMotionImportFailure> anim_batch_failures_{};
     std::string anim_new_event_name_{"footstep"};
     vx::f32 anim_new_event_time_{0.0f};
     std::string anim_clip_rename_buf_{};

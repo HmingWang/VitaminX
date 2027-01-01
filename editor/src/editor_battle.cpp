@@ -189,10 +189,13 @@ void VitaminXEditorApp::draw_battle_inspector(vx::ui::UiContext& ui) {
             auto& clips = cfg.weapons[edit_greatsword_ ? 1 : 0].clips;
             for (vx::usize j = 0; j < clips.size(); ++j) {
                 const auto title = j == 3 ? std::string{"重击"} : std::format("轻击 {}",j+1);
-                if (ui.begin_combo(title, clips[j].empty() ? "跟随角色默认攻击" : clips[j])) {
+                const auto bound = vx::engine::find_clip_index(*anim->asset, clips[j]);
+                if (ui.begin_combo(title, bound ? anim->asset->clips[*bound].name :
+                                   (clips[j].empty() ? "跟随角色默认攻击" : clips[j]))) {
                     if (ui.selectable("跟随角色默认攻击",clips[j].empty())) clips[j].clear();
                     for (const auto& clip : anim->asset->clips)
-                        if (!clip.name.empty() && ui.selectable(clip.name, clip.name == clips[j])) clips[j] = clip.name;
+                        if (!clip.name.empty() && ui.selectable(clip.name, bound && &clip == &anim->asset->clips[*bound]))
+                            clips[j] = vx::engine::clip_stable_id(clip);
                     ui.end_combo();
                 }
             }

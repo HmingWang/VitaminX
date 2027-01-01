@@ -32,6 +32,7 @@ void VitaminXEditorApp::load_scene(std::string_view vfs_path) {
         vx::log::error("[Editor] 解析场景 JSON 失败 ({}): {}", vfs_path, json_res.error().format());
         return;
     }
+    cancel_anim_batch_import();
     cleanup_animator_gpu_meshes();
     audio().stop_all();
     seamless_world().reset(scene(), &assets(), &physics());
@@ -160,13 +161,13 @@ void VitaminXEditorApp::spawn_model_from_vfs(
         set_inspected_entity(selected_);
         push_scene_undo("导入骨骼动画角色", before);
         import_status_ = std::format("已载入 {}，{} 个三角形，{} 个动作", base_name,
-                                     skel_asset->indices.size() / 3, skel_asset->clips.size());
+                                     skel_asset->geometry().indices.size() / 3, skel_asset->clips.size());
         vx::log::info("[Editor] 已导入骨骼动画角色: {} | 骨骼={} | 动作={} | 子网格={} | 顶点={} | 默认动作={} | 自动朝向修正={:.0f}°",
                       base_name,
                       skel_asset->skeleton.joints.size(),
                       skel_asset->clips.size(),
-                      skel_asset->submeshes.size(),
-                      skel_asset->vertices.size(),
+                      skel_asset->geometry().submeshes.size(),
+                      skel_asset->geometry().vertices.size(),
                       skel_asset->clips.empty() ? "(无)" : skel_asset->clips[skel_asset->default_clip_index].name,
                       auto_yaw_offset);
         return;
@@ -376,7 +377,7 @@ vx::engine::ProjectPackageConfig VitaminXEditorApp::build_editor_package_config(
     };
     collect(collect,scene().to_json());
     scene().world().view<vx::engine::AnimatorComponent>().each([&](const vx::engine::AnimatorComponent& anim) {
-        if (anim.asset) for (const auto& image : anim.asset->external_images) add(image);
+        if (anim.asset) for (const auto& image : anim.asset->geometry().external_images) add(image);
     });
     add(active_hdr);
     const auto roots = referenced;

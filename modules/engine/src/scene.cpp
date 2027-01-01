@@ -1095,7 +1095,7 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             if (anim.asset) {
                 apply_animator_clip_overrides(anim);
                 if (const auto* cid = an_val->find("clip_id"); cid && cid->as_string() && !cid->as_string()->empty()) {
-                    if (auto resolved = find_clip_index(*anim.asset, *cid->as_string())) {
+                    if (auto resolved = find_clip_by_id(*anim.asset, *cid->as_string())) {
                         anim.clip_index = *resolved;
                     }
                 }

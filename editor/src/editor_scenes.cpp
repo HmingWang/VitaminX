@@ -32,6 +32,7 @@ vx::engine::TextureAssetHandle VitaminXEditorApp::make_floor_normal() {
 }
 
 void VitaminXEditorApp::create_scene(SceneTemplate scene_template) {
+    cancel_anim_batch_import();
     stop_play_mode();
     renderer().reset_temporal_history();
     cleanup_animator_gpu_meshes();
@@ -268,8 +269,8 @@ void VitaminXEditorApp::build_third_person_scene() {
                 loaded->disk_hit ? "磁盘命中" : "源文件导入",
                 loaded->load_ms,
                 static_cast<double>(loaded->cache_bytes) / 1048576.0,
-                hero_asset->skeleton.joints.size(),hero_asset->clips.size(),hero_asset->submeshes.size(),
-                std::ranges::count_if(hero_asset->images,[](const auto& img){return img.is_valid();}));
+                hero_asset->skeleton.joints.size(),hero_asset->clips.size(),hero_asset->geometry().submeshes.size(),
+                std::ranges::count_if(hero_asset->geometry().images,[](const auto& img){return img.is_valid();}));
         }
     }
     if (!hero_asset) {

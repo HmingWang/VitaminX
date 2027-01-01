@@ -21,7 +21,7 @@ import vx.engine;
 namespace vx::editor_app {
 namespace {
 
-constexpr std::array<std::string_view, 13> kLocomotionBindLabels{{
+constexpr std::array<std::string_view, 16> kLocomotionBindLabels{{
     "待机 (Idle)",
     "步行 (Walk)",
     "奔跑 (Run)",
@@ -35,6 +35,7 @@ constexpr std::array<std::string_view, 13> kLocomotionBindLabels{{
     "施法 (Cast)",
     "受击 (Hit)",
     "死亡 (Death)",
+    "向后游泳", "向左游泳", "向右游泳",
 }};
 
 std::string* locomotion_slot_ptr(vx::engine::CharacterControllerComponent& cc, int slot) noexcept {
@@ -52,6 +53,9 @@ std::string* locomotion_slot_ptr(vx::engine::CharacterControllerComponent& cc, i
     case 10: return &cc.cast_clip_name;
     case 11: return &cc.hit_clip_name;
     case 12: return &cc.death_clip_name;
+    case 13: return &cc.swim_back_clip_name;
+    case 14: return &cc.swim_left_clip_name;
+    case 15: return &cc.swim_right_clip_name;
     default: return nullptr;
     }
 }
@@ -90,7 +94,7 @@ void collect_unique_keyframe_times(const vx::engine::AnimationClip& clip, std::v
 
 void ensure_unique_skeleton_asset(vx::engine::AnimatorComponent& anim) {
     if (anim.asset && anim.asset.use_count() > 1) {
-        anim.asset = std::make_shared<vx::engine::SkeletonAsset>(*anim.asset);
+        anim.asset = vx::engine::clone_animation_asset(anim.asset);
     }
 }
 
@@ -250,8 +254,65 @@ void VitaminXEditorApp::refresh_anim_library_files() {
     }
 }
 
+void VitaminXEditorApp::cancel_anim_batch_import() {
+    if (!anim_batch_import_.is_active()) return;
+    anim_batch_import_.cancel();
+    anim_batch_import_.wait_and_reset();
+    anim_batch_target_ = vx::ecs::Entity::invalid();
+    anim_batch_before_json_ = {};
+}
+
+void VitaminXEditorApp::poll_anim_batch_import() {
+    if (!anim_batch_import_.is_active() || !anim_batch_import_.is_finished()) return;
+
+    auto* anim = (editor_state_ == EditorState::Edit &&
+                  anim_batch_target_.is_valid() &&
+                  scene().world().alive(anim_batch_target_))
+                     ? scene().world().try_get<vx::engine::AnimatorComponent>(anim_batch_target_)
+                     : nullptr;
+    if (!anim || !anim->asset) {
+        anim_batch_import_.wait_and_reset();
+        anim_batch_target_ = vx::ecs::Entity::invalid();
+        anim_batch_before_json_ = {};
+        anim_batch_status_ = "导入目标已失效，已丢弃本次批量导入结果";
+        return;
+    }
+
+    auto summary = anim_batch_import_.commit_to(*anim);
+    anim_batch_target_ = vx::ecs::Entity::invalid();
+    anim_batch_failures_ = std::move(summary.failures);
+
+    if (summary.succeeded > 0) {
+        if (summary.first_clip_index && *summary.first_clip_index < anim->asset->clips.size()) {
+            anim->clip_index = *summary.first_clip_index;
+            anim->time_sec = 0.0f;
+            anim->blending = false;
+            anim->playing = true;
+            anim->looping = true;
+            vx::engine::advance_animator(*anim, 0.0f);
+        }
+        anim_thumb_cache_.asset_ptr = nullptr;
+        push_scene_undo("异步批量导入动画", std::move(anim_batch_before_json_));
+    }
+    anim_batch_before_json_ = {};
+
+    if (summary.cancelled > 0) {
+        anim_batch_status_ = std::format("已取消：成功 {} 个，失败 {} 个，取消 {} 个",
+                                         summary.succeeded, summary.failed, summary.cancelled);
+    } else if (summary.failed == 0) {
+        anim_batch_status_ = std::format("已异步导入 {} 个动画文件", summary.succeeded);
+    } else {
+        anim_batch_status_ = std::format("导入完成：成功 {} 个，失败 {} 个（详见下方失败明细）",
+                                         summary.succeeded, summary.failed);
+    }
+}
+
 void VitaminXEditorApp::batch_import_anim_files(vx::ecs::Entity target, const std::vector<std::string>& paths) {
     if (paths.empty()) return;
+    if (anim_batch_import_.is_active()) {
+        anim_batch_status_ = "当前已有异步导入任务正在进行，请等待完成或先取消";
+        return;
+    }
     auto* anim = (target.is_valid() && scene().world().alive(target))
                      ? scene().world().try_get<vx::engine::AnimatorComponent>(target)
                      : nullptr;
@@ -260,42 +321,22 @@ void VitaminXEditorApp::batch_import_anim_files(vx::ecs::Entity target, const st
         return;
     }
 
-    const auto before = scene().to_json();
-    vx::usize ok_count = 0;
-    vx::usize fail_count = 0;
-    std::string last_error;
-    std::optional<vx::usize> first_clip;
+    anim_batch_failures_.clear();
+    anim_batch_target_ = target;
+    anim_batch_before_json_ = scene().to_json();
 
+    std::vector<vx::engine::MotionLibraryRef> requests;
+    requests.reserve(paths.size());
     for (const auto& path : paths) {
-        auto res = vx::engine::attach_motion_library(vfs(), *anim, {path, anim_batch_in_place_});
-        if (!res) {
-            ++fail_count;
-            last_error = res.error().format();
-            vx::log::warn("[动画编辑器] 批量导入失败 {}: {}", path, last_error);
-        } else {
-            ++ok_count;
-            if (!first_clip) first_clip = *res;
-        }
+        requests.push_back({path, anim_batch_in_place_});
     }
-
-    if (ok_count > 0) {
-        if (first_clip && *first_clip < anim->asset->clips.size()) {
-            anim->clip_index = *first_clip;
-            anim->time_sec = 0.0f;
-            anim->blending = false;
-            anim->playing = true;
-            anim->looping = true;
-            vx::engine::advance_animator(*anim, 0.0f);
-        }
-        anim_thumb_cache_.asset_ptr = nullptr;
-        push_scene_undo("批量导入动画", before);
-    }
-
-    if (fail_count == 0) {
-        anim_batch_status_ = std::format("已成功导入 {} 个动画文件", ok_count);
-    } else {
-        anim_batch_status_ = std::format("成功 {} 个，失败 {} 个（{}）", ok_count, fail_count, last_error);
-    }
+    anim_batch_import_.start(
+        jobs(), vfs(),
+        anim->asset->skeleton,
+        anim->humanoid_bone_overrides,
+        std::move(requests),
+        anim->motion_libraries);
+    anim_batch_status_ = std::format("正在异步导入 {} 个动作文件…", paths.size());
 }
 
 void VitaminXEditorApp::update_anim_workspace(vx::f32 fdt) {
@@ -689,10 +730,12 @@ void VitaminXEditorApp::draw_anim_library_panel(vx::ui::UiContext& ui_ctx) {
             if (ui_ctx.button("将当前动作绑定到该槽位") && anim->clip_index < asset.clips.size()) {
                 if (std::string* dst = locomotion_slot_ptr(*cc, anim_bind_slot_)) {
                     auto before = scene().to_json();
-                    *dst = asset.clips[anim->clip_index].name;
+                    *dst = vx::engine::clip_stable_id(asset.clips[anim->clip_index]);
                     cc->drive_animator = true;
                     vx::engine::apply_character_locomotion(*anim, *cc);
-                    anim_batch_status_ = std::format("已将「{}」绑定为 {}", *dst, kLocomotionBindLabels[static_cast<vx::usize>(anim_bind_slot_)]);
+                    anim_batch_status_ = std::format("已将「{}」绑定为 {}",
+                                                     asset.clips[anim->clip_index].name,
+                                                     kLocomotionBindLabels[static_cast<vx::usize>(anim_bind_slot_)]);
                     push_scene_undo("绑定角色动作槽位", before);
                 }
             }
@@ -745,6 +788,37 @@ void VitaminXEditorApp::draw_anim_library_panel(vx::ui::UiContext& ui_ctx) {
         }
         if (!anim_batch_status_.empty()) {
             ui_ctx.label_wrapped(anim_batch_status_, {0.68f, 0.88f, 0.72f, 1.0f});
+        }
+        if (anim_batch_import_.is_active()) {
+            const vx::usize done = anim_batch_import_.completed_count();
+            const vx::usize total = anim_batch_import_.total_count();
+            const vx::f32 pct = anim_batch_import_.progress();
+            ui_ctx.progress_bar(pct, std::format("导入中 {}/{} ({:.0f}%)", done, total, pct * 100.0f));
+            const std::string cur = anim_batch_import_.current_item_path();
+            if (!cur.empty()) {
+                const auto slash = cur.rfind('/');
+                const std::string_view fname = (slash == std::string::npos) ? std::string_view{cur} : std::string_view{cur}.substr(slash + 1);
+                ui_ctx.label(std::format("当前: {}", fname), {0.72f, 0.82f, 0.94f, 1.0f});
+            }
+            const bool cancelling = anim_batch_import_.is_cancel_requested();
+            if (ui_ctx.button(cancelling ? "正在取消…" : "取消导入") && !cancelling) {
+                anim_batch_import_.cancel();
+            }
+        }
+        if (!anim_batch_failures_.empty()) {
+            if (ui_ctx.collapsing_header(std::format("失败明细 ({})", anim_batch_failures_.size()), true)) {
+                for (const auto& fail : anim_batch_failures_) {
+                    const auto slash = fail.path.rfind('/');
+                    const std::string_view fname = (slash == std::string::npos)
+                                                       ? std::string_view{fail.path}
+                                                       : std::string_view{fail.path}.substr(slash + 1);
+                    ui_ctx.label_wrapped(std::format("{} — {}", fname, fail.error_message),
+                                         {1.0f, 0.45f, 0.40f, 1.0f});
+                }
+                if (ui_ctx.button("清空失败记录")) {
+                    anim_batch_failures_.clear();
+                }
+            }
         }
         if (ui_ctx.begin_child("anim_library_files", {0.0f, 0.0f}, true)) {
             if (anim_library_files_.empty()) {
@@ -963,7 +1037,7 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
                     if (auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(target)) {
                         for (int s = 0; s < static_cast<int>(kLocomotionBindLabels.size()); ++s) {
                             if (std::string* dst = locomotion_slot_ptr(*cc, s)) {
-                                if (*dst == old_name || *dst == stable_id) *dst = clean;
+                                if (*dst == old_name || *dst == stable_id) *dst = stable_id;
                             }
                         }
                         if (cc->drive_animator) vx::engine::apply_character_locomotion(*anim, *cc);
@@ -971,7 +1045,7 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
                     if (auto* unit = scene().world().try_get<vx::engine::CombatantComponent>(target)) {
                         for (auto& weapon : unit->battle.weapons) {
                             for (auto& slot_name : weapon.clips) {
-                                if (slot_name == old_name || slot_name == stable_id) slot_name = clean;
+                                if (slot_name == old_name || slot_name == stable_id) slot_name = stable_id;
                             }
                         }
                     }
@@ -1010,7 +1084,6 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
         if (!anim->deleted_clip_ids.empty()) {
             if (ui_ctx.button(std::format("恢复已删除剪辑 ({})", anim->deleted_clip_ids.size()))) {
                 auto before = scene().to_json();
-                anim->deleted_clip_ids.clear();
                 std::shared_ptr<vx::engine::SkeletonAsset> base_asset;
                 if (anim->asset_path == "procedural:demo_beacon") {
                     base_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_beacon());
@@ -1025,18 +1098,19 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
                     }
                 }
                 if (base_asset) {
-                    ensure_unique_skeleton_asset(*anim);
-                    anim->asset->clips = std::move(base_asset->clips);
-                    vx::engine::ensure_clip_ids(anim->asset->clips);
-                    if (!anim->motion_libraries.empty()) {
-                        (void)vx::engine::reapply_motion_libraries(vfs(), *anim);
+                    auto result = vx::engine::restore_deleted_clips(vfs(), *anim, std::move(*base_asset));
+                    if (!result) {
+                        anim_batch_status_ = "恢复失败，已保留当前动画。" + result.error().format();
+                    } else {
+                        if (auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(target);
+                            cc && cc->drive_animator) vx::engine::apply_character_locomotion(*anim, *cc);
+                        vx::engine::advance_animator(*anim, 0.0f);
+                        anim_selected_event_ = -1;
+                        anim_clip_rename_source_idx_ = std::numeric_limits<vx::usize>::max();
+                        anim_thumb_cache_.asset_ptr = nullptr;
+                        anim_batch_status_ = "已恢复全部被删除的剪辑";
+                        push_scene_undo("恢复已删除剪辑", before);
                     }
-                    vx::engine::apply_animator_clip_overrides(*anim);
-                    anim_selected_event_ = -1;
-                    anim_clip_rename_source_idx_ = std::numeric_limits<vx::usize>::max();
-                    anim_thumb_cache_.asset_ptr = nullptr;
-                    anim_batch_status_ = "已恢复全部被删除的剪辑";
-                    push_scene_undo("恢复已删除剪辑", before);
                 } else {
                     anim_batch_status_ = "无法重新读取原始资产以恢复已删除剪辑";
                 }

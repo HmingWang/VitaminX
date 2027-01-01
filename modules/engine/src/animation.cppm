@@ -12,7 +12,8 @@
 //   LookAtIkConfig, FootIkConfig, FacialExpressionState, SpringPhysicsConfig
 //   SkinnedLoadResult, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation()
-//   clip_stable_id(), ensure_clip_ids(), find_clip_index()
+//   clip_stable_id(), ensure_clip_ids(), clone_animation_asset()
+//   find_clip_by_id(), find_clip_by_display_name(), find_clip_index()
 //   apply_animator_clip_overrides(), rename_animator_clip(), delete_animator_clip()
 //   sort_animation_events(), sync_animator_clip_events(), sample_channel_local_transform()
 //   update_facial_morphs(), advance_animator(), draw_animator_spring_debug()
@@ -171,6 +172,21 @@ struct SkeletonAsset {
     std::vector<std::string> external_images{}; // 供项目打包收集 FBX 的外链贴图
     std::vector<MorphTargetChannel> morph_targets{};
     usize default_clip_index{0};
+
+    // 编辑副本只保留动画数据，几何、贴图和表情通道始终指向原始资源。
+    std::shared_ptr<const SkeletonAsset> geometry_owner{};
+    const SkeletonAsset& geometry() const noexcept {
+        return geometry_owner ? *geometry_owner : *this;
+    }
+    bool shares_geometry() const noexcept { return geometry_owner != nullptr; }
+    usize owned_geometry_bytes() const noexcept {
+        usize total = vertices.size() * sizeof(SkinnedVertex3D) +
+                      indices.size() * sizeof(u32) +
+                      submeshes.size() * sizeof(SkinnedSubMesh);
+        for (const auto& img : images) total += img.rgba8.size();
+        for (const auto& mt : morph_targets) total += mt.deltas.size() * sizeof(MorphDelta);
+        return total;
+    }
 };
 
 // GPU 蒙皮网格缓冲资源
@@ -431,7 +447,13 @@ std::string_view clip_stable_id(const AnimationClip& clip) noexcept;
 // 为缺少 source_id 的剪辑生成唯一稳定标识
 void ensure_clip_ids(std::vector<AnimationClip>& clips);
 
-// 按显示名或稳定 source_id 查找剪辑索引（精确优先，忽略 ASCII 大小写回退）
+// 共享几何资源，仅复制骨架和动画数据。
+std::shared_ptr<SkeletonAsset> clone_animation_asset(const std::shared_ptr<SkeletonAsset>& source);
+// 仅按稳定标识 source_id 查找剪辑索引（精确优先，忽略 ASCII 大小写回退，避免与显示名称冲突）
+std::optional<usize> find_clip_by_id(const SkeletonAsset& asset, std::string_view stable_id) noexcept;
+// 仅按当前显示名称 name 查找剪辑索引（精确优先，忽略 ASCII 大小写回退）
+std::optional<usize> find_clip_by_display_name(const SkeletonAsset& asset, std::string_view display_name) noexcept;
+// 兼容查找：先按稳定 ID 查找，未命中再按显示名称查找
 std::optional<usize> find_clip_index(const SkeletonAsset& asset, std::string_view name_or_id) noexcept;
 
 // 将 deleted_clip_ids、clip_renames 与 clip_event_overrides 统一应用到 asset->clips（必要时写时拷贝）

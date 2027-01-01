@@ -225,6 +225,9 @@ vx::Status VitaminXEditorApp::on_init() {
 }
 
 void VitaminXEditorApp::on_update(vx::f64 dt) {
+    if (editor_state_ == EditorState::Edit) {
+        poll_anim_batch_import();
+    }
     if (editor_state_ == EditorState::Edit && (converter_.valid() || !import_queue_.empty())) process_imports();
     if (options_.verify_character && editor_state_==EditorState::Play) {
         const auto hero = find_first_character_entity();
@@ -581,6 +584,7 @@ void VitaminXEditorApp::on_pre_render() {
 }
 
 void VitaminXEditorApp::on_shutdown() {
+    cancel_anim_batch_import();
     const auto& st = last_render_stats();
     vx::log::CategoryLogger log{"editor"};
     if (ui_color_.is_valid()) {
@@ -672,12 +676,14 @@ void VitaminXEditorApp::push_scene_undo(std::string label, vx::io::JsonValue bef
 }
 
 void VitaminXEditorApp::perform_undo() {
+    cancel_anim_batch_import();
     if (undo_stack_.undo()) {
         vx::log::info("[Editor] 已撤销");
     }
 }
 
 void VitaminXEditorApp::perform_redo() {
+    cancel_anim_batch_import();
     if (undo_stack_.redo()) {
         vx::log::info("[Editor] 已重做");
     }
@@ -712,6 +718,7 @@ void VitaminXEditorApp::reparent_with_undo(vx::ecs::Entity child, vx::ecs::Entit
 
 void VitaminXEditorApp::enter_play_mode() {
     if (editor_state_ == EditorState::Play) return;
+    cancel_anim_batch_import();
     if (editor_state_ == EditorState::Edit) {
         if (preview_voice_.is_valid()) {
             (void)audio().stop(preview_voice_);
@@ -760,6 +767,7 @@ void VitaminXEditorApp::toggle_pause_mode() {
 
 void VitaminXEditorApp::stop_play_mode() {
     if (editor_state_ == EditorState::Edit) return;
+    cancel_anim_batch_import();
     editor_state_ = EditorState::Edit;
     set_simulation_paused(true);
     audio().stop_all();

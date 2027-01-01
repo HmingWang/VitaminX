@@ -774,8 +774,8 @@ void draw_animator_panel(ui::UiContext& ui, AnimatorComponent& anim) {
         ui.label("最近事件: (无)", {0.56f, 0.64f, 0.74f, 1.0f});
     }
 
-    if (anim.asset && !anim.asset->morph_targets.empty()) {
-        if (ui.collapsing_header(std::format("面部表情与自动眨眼 ({} 通道)", anim.asset->morph_targets.size()), false)) {
+    if (anim.asset && !anim.asset->geometry().morph_targets.empty()) {
+        if (ui.collapsing_header(std::format("面部表情与自动眨眼 ({} 通道)", anim.asset->geometry().morph_targets.size()), false)) {
             bool changed = false;
             ui.checkbox("自动眨眼", anim.facial.auto_blink);
             ui.same_line();
@@ -946,9 +946,10 @@ void draw_locomotion_clip_slot(
     const SkeletonAsset& asset,
     std::string& shared_filter,
     bool& changed) {
+    const auto bound = find_clip_index(asset, override_name);
     const std::string preview = override_name.empty()
                                     ? std::format("[自动] {}", auto_name)
-                                    : override_name;
+                                    : (bound ? asset.clips[*bound].name : override_name);
     ui.push_id(label);
     if (ui.begin_combo(label, preview)) {
         if (ui.selectable(std::format("[自动] {}", auto_name), override_name.empty())) {
@@ -963,8 +964,8 @@ void draw_locomotion_clip_slot(
                 continue;
             }
             ui.push_id(static_cast<i32>(i));
-            if (ui.selectable(std::format("[{:03}] {}", i, cname), override_name == cname)) {
-                override_name = cname;
+            if (ui.selectable(std::format("[{:03}] {}", i, cname), bound == i)) {
+                override_name = clip_stable_id(asset.clips[i]);
                 changed = true;
             }
             ui.pop_id();

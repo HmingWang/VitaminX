@@ -4,6 +4,7 @@ import std;
 import vx.core;
 import vx.math;
 import vx.io;
+import vx.async;
 import vx.ecs;
 import vx.physics;
 import vx.platform;
@@ -1601,7 +1602,7 @@ Result<usize> attach_motion_library(const io::VirtualFileSystem& vfs,
             .name_prefix = prefix,
             .target_bone_overrides = &anim.humanoid_bone_overrides}))
         return err(ErrorCode::InvalidArgument, "无法匹配人形骨架或没有有效动作");
-    if (anim.asset.use_count() > 1) anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
+    if (anim.asset.use_count() > 1) anim.asset = clone_animation_asset(anim.asset);
     ensure_clip_ids(anim.asset->clips);
     auto& clips = anim.asset->clips;
     usize first = clips.size();
@@ -1639,24 +1640,26 @@ Result<usize> reapply_motion_libraries(
     usize total_refreshed = 0;
     for (usize i = 0; i < anim.motion_libraries.size(); ++i) {
         const auto& ref = anim.motion_libraries[i];
-        if (!ref.path.starts_with('/')) continue;
+        if (!ref.path.starts_with('/')) return err(ErrorCode::InvalidArgument, "无效的动作库路径");
         auto source = to_lower_ascii(ref.path).ends_with(".fbx")
             ? load_fbx_animation_library(vfs, ref.path)
             : load_gltf_animation_library(vfs, ref.path);
         if (!source) return std::unexpected(source.error());
         const auto prefix = std::format("动作{}_", i + 1);
-        total_refreshed += retarget_humanoid_clips(*source, staged, {
+        const auto refreshed = retarget_humanoid_clips(*source, staged, {
             .overwrite_existing = true,
             .in_place = ref.in_place,
             .name_prefix = prefix,
             .target_bone_overrides = &anim.humanoid_bone_overrides,
         });
+        if (!refreshed) return err(ErrorCode::InvalidArgument, "动作库无法映射到当前骨架");
+        total_refreshed += refreshed;
     }
     if (total_refreshed == 0) {
         return err(ErrorCode::InvalidArgument, "当前骨骼映射无法匹配已挂接的外部动作库");
     }
     if (anim.asset.use_count() > 1) {
-        anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
+        anim.asset = clone_animation_asset(anim.asset);
     }
     anim.asset->skeleton = std::move(staged.skeleton);
     ensure_clip_ids(anim.asset->clips);
@@ -1671,6 +1674,281 @@ Result<usize> reapply_motion_libraries(
     }
     apply_animator_clip_overrides(anim);
     return total_refreshed;
+}
+
+Status restore_deleted_clips(const io::VirtualFileSystem& vfs, AnimatorComponent& anim, SkeletonAsset&& base) {
+    if (!anim.asset) return err(ErrorCode::InvalidArgument, "未绑定骨骼资产");
+    AnimatorComponent staged{};
+    staged.asset = clone_animation_asset(anim.asset);
+    staged.asset->clips = std::move(base.clips);
+    staged.asset->default_clip_index = base.default_clip_index;
+    staged.motion_libraries = anim.motion_libraries;
+    staged.humanoid_bone_overrides = anim.humanoid_bone_overrides;
+    staged.clip_renames = anim.clip_renames;
+    staged.clip_event_overrides = anim.clip_event_overrides;
+    auto result = reapply_motion_libraries(vfs, staged);
+    if (!result) return std::unexpected(result.error());
+    for (const auto& id : anim.deleted_clip_ids) {
+        if (!find_clip_by_id(*staged.asset, id))
+            return err(ErrorCode::InvalidArgument, std::format("原始资源中缺少剪辑 {}", id));
+    }
+    for (const auto& clip : anim.asset->clips) {
+        if (!find_clip_by_id(*staged.asset, clip_stable_id(clip)))
+            return err(ErrorCode::InvalidArgument, "原始资源已变化，无法保留当前剪辑");
+    }
+    if (anim.clip_index < anim.asset->clips.size()) {
+        anim.clip_index = *find_clip_by_id(*staged.asset, clip_stable_id(anim.asset->clips[anim.clip_index]));
+    } else anim.clip_index = 0;
+    anim.asset = std::move(staged.asset);
+    anim.deleted_clip_ids.clear();
+    anim.blending = false;
+    return {};
+}
+
+struct AsyncMotionBatchImport::SharedState {
+    struct Item {
+        MotionLibraryRef ref{};
+        std::string prefix{};
+        bool succeeded{false};
+        bool cancelled{false};
+        std::string error_message{};
+        std::vector<AnimationClip> clips{};
+        Skeleton retargeted_skeleton{};
+        bool has_skeleton{false};
+    };
+
+    Skeleton target_skeleton{};
+    std::unordered_map<std::string, std::string> bone_overrides{};
+    std::vector<Item> items{};
+    async::JobCounter counter{};
+    std::atomic<bool> cancel_requested{false};
+    std::atomic<usize> completed{0};
+    std::atomic<usize> succeeded{0};
+    std::atomic<usize> failed{0};
+    mutable std::mutex mutex{};
+    std::string current_path{};
+};
+
+AsyncMotionBatchImport::~AsyncMotionBatchImport() {
+    cancel();
+    wait_and_reset();
+}
+
+void AsyncMotionBatchImport::start(
+    async::JobSystem& jobs,
+    const io::VirtualFileSystem& vfs,
+    const Skeleton& target_skeleton,
+    const std::unordered_map<std::string, std::string>& bone_overrides,
+    std::vector<MotionLibraryRef> requests,
+    const std::vector<MotionLibraryRef>& existing_libraries) {
+    cancel();
+    wait_and_reset();
+    if (requests.empty()) return;
+
+    auto state = std::make_shared<SharedState>();
+    state->target_skeleton = target_skeleton;
+    state->bone_overrides = bone_overrides;
+    state->items.reserve(requests.size());
+
+    // 模拟串行 attach_motion_library 的前缀分配，保证同一路径稳定复用同一前缀
+    std::vector<std::string> simulated_paths;
+    simulated_paths.reserve(existing_libraries.size() + requests.size());
+    for (const auto& lib : existing_libraries) {
+        simulated_paths.push_back(lib.path);
+    }
+    for (auto& req : requests) {
+        auto it = std::ranges::find(simulated_paths, req.path);
+        const usize slot_idx = static_cast<usize>(it - simulated_paths.begin());
+        if (it == simulated_paths.end()) {
+            simulated_paths.push_back(req.path);
+        }
+        SharedState::Item item{};
+        item.ref = std::move(req);
+        item.prefix = std::format("动作{}_", slot_idx + 1);
+        state->items.push_back(std::move(item));
+    }
+
+    state_ = state;
+    const usize count = state->items.size();
+    for (usize i = 0; i < count; ++i) {
+        jobs.submit([state, &vfs, i]() {
+            auto& item = state->items[i];
+            if (state->cancel_requested.load(std::memory_order_acquire)) {
+                item.cancelled = true;
+                state->completed.fetch_add(1, std::memory_order_release);
+                return;
+            }
+
+            {
+                std::lock_guard lock(state->mutex);
+                state->current_path = item.ref.path;
+            }
+
+            if (!item.ref.path.starts_with('/')) {
+                item.error_message = "无效的动作路径";
+                state->failed.fetch_add(1, std::memory_order_release);
+                state->completed.fetch_add(1, std::memory_order_release);
+                return;
+            }
+
+            auto source = to_lower_ascii(item.ref.path).ends_with(".fbx")
+                ? load_fbx_animation_library(vfs, item.ref.path)
+                : load_gltf_animation_library(vfs, item.ref.path);
+            if (!source) {
+                item.error_message = source.error().format();
+                state->failed.fetch_add(1, std::memory_order_release);
+                state->completed.fetch_add(1, std::memory_order_release);
+                return;
+            }
+
+            if (state->cancel_requested.load(std::memory_order_acquire)) {
+                item.cancelled = true;
+                state->completed.fetch_add(1, std::memory_order_release);
+                return;
+            }
+
+            SkeletonAsset staged{};
+            staged.skeleton = state->target_skeleton;
+            const usize added = retarget_humanoid_clips(*source, staged, {
+                .in_place = item.ref.in_place,
+                .name_prefix = item.prefix,
+                .target_bone_overrides = &state->bone_overrides,
+            });
+            if (added == 0 || staged.clips.empty()) {
+                item.error_message = "无法匹配人形骨架或没有有效动作";
+                state->failed.fetch_add(1, std::memory_order_release);
+                state->completed.fetch_add(1, std::memory_order_release);
+                return;
+            }
+
+            item.clips = std::move(staged.clips);
+            item.retargeted_skeleton = std::move(staged.skeleton);
+            item.has_skeleton = true;
+            item.succeeded = true;
+            state->succeeded.fetch_add(1, std::memory_order_release);
+            state->completed.fetch_add(1, std::memory_order_release);
+        }, state->counter);
+    }
+}
+
+void AsyncMotionBatchImport::cancel() noexcept {
+    if (state_) {
+        state_->cancel_requested.store(true, std::memory_order_release);
+    }
+}
+
+void AsyncMotionBatchImport::wait_and_reset() {
+    if (state_) {
+        state_->counter.wait();
+        state_.reset();
+    }
+}
+
+bool AsyncMotionBatchImport::is_active() const noexcept {
+    return state_ != nullptr;
+}
+
+bool AsyncMotionBatchImport::is_finished() const noexcept {
+    return state_ != nullptr && state_->counter.is_complete();
+}
+
+bool AsyncMotionBatchImport::is_cancel_requested() const noexcept {
+    return state_ != nullptr && state_->cancel_requested.load(std::memory_order_acquire);
+}
+
+usize AsyncMotionBatchImport::total_count() const noexcept {
+    return state_ ? state_->items.size() : 0;
+}
+
+usize AsyncMotionBatchImport::completed_count() const noexcept {
+    return state_ ? state_->completed.load(std::memory_order_acquire) : 0;
+}
+
+usize AsyncMotionBatchImport::succeeded_count() const noexcept {
+    return state_ ? state_->succeeded.load(std::memory_order_acquire) : 0;
+}
+
+usize AsyncMotionBatchImport::failed_count() const noexcept {
+    return state_ ? state_->failed.load(std::memory_order_acquire) : 0;
+}
+
+f32 AsyncMotionBatchImport::progress() const noexcept {
+    if (!state_ || state_->items.empty()) return 0.0f;
+    return static_cast<f32>(state_->completed.load(std::memory_order_acquire)) /
+           static_cast<f32>(state_->items.size());
+}
+
+std::string AsyncMotionBatchImport::current_item_path() const {
+    if (!state_) return {};
+    std::lock_guard lock(state_->mutex);
+    return state_->current_path;
+}
+
+std::vector<AsyncMotionImportFailure> AsyncMotionBatchImport::failed_items() const {
+    std::vector<AsyncMotionImportFailure> out;
+    if (!state_ || !state_->counter.is_complete()) return out;
+    for (const auto& item : state_->items) {
+        if (!item.succeeded && !item.cancelled) {
+            out.push_back({item.ref.path, item.error_message});
+        }
+    }
+    return out;
+}
+
+AsyncMotionBatchCommitSummary AsyncMotionBatchImport::commit_to(AnimatorComponent& anim) {
+    AsyncMotionBatchCommitSummary summary{};
+    if (!state_) return summary;
+    state_->counter.wait();
+
+    bool any_success = false;
+    for (const auto& item : state_->items) {
+        if (item.succeeded) any_success = true;
+        else if (item.cancelled) ++summary.cancelled;
+        else {
+            ++summary.failed;
+            summary.failures.push_back({item.ref.path, item.error_message});
+        }
+    }
+
+    if (any_success && anim.asset) {
+        if (anim.asset.use_count() > 1) {
+            anim.asset = clone_animation_asset(anim.asset);
+        }
+        ensure_clip_ids(anim.asset->clips);
+        auto& clips = anim.asset->clips;
+        usize first = clips.size();
+        bool skeleton_applied = false;
+
+        for (auto& item : state_->items) {
+            if (!item.succeeded) continue;
+            ++summary.succeeded;
+            if (!skeleton_applied && item.has_skeleton) {
+                anim.asset->skeleton = std::move(item.retargeted_skeleton);
+                skeleton_applied = true;
+            }
+            for (auto& clip : item.clips) {
+                clip.source_id = clip.name;
+                anim.deleted_clip_ids.erase(clip.source_id);
+                auto found = std::ranges::find_if(clips, [&](const AnimationClip& existing) {
+                    return clip_stable_id(existing) == clip.source_id;
+                });
+                first = std::min(first, static_cast<usize>(found - clips.begin()));
+                if (found == clips.end()) clips.push_back(std::move(clip));
+                else *found = std::move(clip);
+            }
+            auto lib_it = std::ranges::find(anim.motion_libraries, item.ref.path, &MotionLibraryRef::path);
+            if (lib_it == anim.motion_libraries.end()) anim.motion_libraries.push_back(std::move(item.ref));
+            else *lib_it = std::move(item.ref);
+        }
+
+        apply_animator_clip_overrides(anim);
+        if (first < anim.asset->clips.size()) {
+            summary.first_clip_index = first;
+        }
+    }
+
+    state_.reset();
+    return summary;
 }
 
 void apply_character_ik(
@@ -2006,12 +2284,20 @@ SkeletonAsset make_demo_combat_humanoid(math::Color armor_color) {
 static void resolve_swim_clips(LocomotionClipBindings& out, const SkeletonAsset& asset,
                                const CharacterControllerComponent* cc) {
     // 忽略导出器附加的编号、空格与下划线，避免把 SwimBackwards 当成 Swim。
-    std::vector<std::string> names;
-    for (const auto& clip : asset.clips) {
-        auto name = to_lower_ascii(clip.name);
+    // 优先匹配所有剪辑的稳定 ID，未命中时再回退匹配显示名称，防止重命名冲突。
+    auto normalize = [](std::string_view key) {
+        auto name = to_lower_ascii(key);
         if (const auto suffix = name.find('('); suffix != std::string::npos) name.resize(suffix);
         std::erase_if(name, [](char ch) { return ch == ' ' || ch == '_' || ch == '-'; });
-        names.push_back(std::move(name));
+        return name;
+    };
+    std::vector<std::string> stable_names;
+    std::vector<std::string> display_names;
+    stable_names.reserve(asset.clips.size());
+    display_names.reserve(asset.clips.size());
+    for (const auto& clip : asset.clips) {
+        stable_names.push_back(normalize(clip_stable_id(clip)));
+        display_names.push_back(normalize(clip.name));
     }
     const auto pick = [&](const std::string CharacterControllerComponent::* slot,
                           std::initializer_list<std::string_view> aliases) -> std::optional<usize> {
@@ -2019,8 +2305,13 @@ static void resolve_swim_clips(LocomotionClipBindings& out, const SkeletonAsset&
             if (auto idx = find_clip_by_name(asset, cc->*slot)) return idx;
         }
         for (auto alias : aliases) {
-            for (usize i = 0; i < names.size(); ++i) {
-                if (names[i] == alias) return i;
+            for (usize i = 0; i < stable_names.size(); ++i) {
+                if (stable_names[i] == alias) return i;
+            }
+        }
+        for (auto alias : aliases) {
+            for (usize i = 0; i < display_names.size(); ++i) {
+                if (display_names[i] == alias) return i;
             }
         }
         return std::nullopt;
@@ -2042,16 +2333,22 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
     }
 
     std::vector<std::string> lower_names;
-    lower_names.reserve(asset.clips.size());
+    std::vector<std::string> display_names;
     for (const auto& c : asset.clips) {
-        lower_names.push_back(to_lower_ascii(c.name));
+        lower_names.push_back(to_lower_ascii(clip_stable_id(c)));
+        display_names.push_back(to_lower_ascii(c.name));
     }
+    using Tokens = std::span<const std::string_view>;
+    const auto match = [&](Tokens exact, Tokens prefix, Tokens part, Tokens excluded) {
+        auto idx = find_clip_by_priority(lower_names, exact, prefix, part, excluded);
+        return idx ? idx : find_clip_by_priority(display_names, exact, prefix, part, excluded);
+    };
 
     const std::array<std::string_view, 2> idle_exact{"stand", "idle"};
     const std::array<std::string_view, 2> idle_prefix{"stand", "idle"};
     const std::array<std::string_view, 2> idle_sub{"stand", "idle"};
     const std::array<std::string_view, 4> idle_excl{"wound", "dead", "stun", "combat"};
-    if (auto idx = find_clip_by_priority(lower_names, idle_exact, idle_prefix, idle_sub, idle_excl)) {
+    if (auto idx = match(idle_exact, idle_prefix, idle_sub, idle_excl)) {
         out.idle_clip = *idx;
     } else {
         out.idle_clip = std::min(asset.default_clip_index, asset.clips.size() - 1u);
@@ -2061,7 +2358,7 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
     const std::array<std::string_view, 1> walk_prefix{"walk"};
     const std::array<std::string_view, 1> walk_sub{"walk"};
     const std::array<std::string_view, 3> dir_excl{"back", "left", "right"};
-    if (auto idx = find_clip_by_priority(lower_names, walk_exact, walk_prefix, walk_sub, dir_excl)) {
+    if (auto idx = match(walk_exact, walk_prefix, walk_sub, dir_excl)) {
         out.walk_clip = *idx;
         out.has_walk = true;
     } else {
@@ -2071,7 +2368,7 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
     const std::array<std::string_view, 1> run_exact{"run"};
     const std::array<std::string_view, 1> run_prefix{"run"};
     const std::array<std::string_view, 2> run_sub{"run", "sprint"};
-    if (auto idx = find_clip_by_priority(lower_names, run_exact, run_prefix, run_sub, dir_excl)) {
+    if (auto idx = match(run_exact, run_prefix, run_sub, dir_excl)) {
         out.run_clip = *idx;
         out.has_run = true;
     } else {
@@ -2082,7 +2379,7 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
         "walkbackwards", "walk_backwards", "walkback", "walk_back", "runbackwards", "backpedal"};
     const std::array<std::string_view, 4> back_prefix{"walkback", "walk_back", "runback", "backpedal"};
     const std::array<std::string_view, 4> back_sub{"walkback", "walk_back", "runback", "backpedal"};
-    if (auto idx = find_clip_by_priority(lower_names, back_exact, back_prefix, back_sub, {})) {
+    if (auto idx = match(back_exact, back_prefix, back_sub, {})) {
         out.backward_clip = *idx;
         out.has_backward = true;
     } else {
@@ -2093,7 +2390,7 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
     const std::array<std::string_view, 2> jump_prefix{"jump", "fall"};
     const std::array<std::string_view, 2> jump_sub{"jump", "fall"};
     const std::array<std::string_view, 4> jump_excl{"start", "end", "land", "double"};
-    if (auto idx = find_clip_by_priority(lower_names, jump_exact, jump_prefix, jump_sub, jump_excl)) {
+    if (auto idx = match(jump_exact, jump_prefix, jump_sub, jump_excl)) {
         out.jump_clip = *idx;
         out.has_jump = true;
     } else {
@@ -2102,7 +2399,7 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
 
     const std::array<std::string_view, 2> js_exact{"jumpstart", "jump_start"};
     const std::array<std::string_view, 2> js_prefix{"jumpstart", "jump_start"};
-    if (auto idx = find_clip_by_priority(lower_names, js_exact, js_prefix, js_prefix, {})) {
+    if (auto idx = match(js_exact, js_prefix, js_prefix, {})) {
         out.jump_start_clip = *idx;
         out.has_jump_start = true;
         if (!out.has_jump) {
@@ -2113,7 +2410,7 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
 
     const std::array<std::string_view, 5> je_exact{"jumpend", "jump_end", "jumpland", "jump_land", "land"};
     const std::array<std::string_view, 5> je_prefix{"jumpend", "jump_end", "jumpland", "jump_land", "land"};
-    if (auto idx = find_clip_by_priority(lower_names, je_exact, je_prefix, je_prefix, {})) {
+    if (auto idx = match(je_exact, je_prefix, je_prefix, {})) {
         out.jump_end_clip = *idx;
         out.has_jump_end = true;
     }
@@ -2122,7 +2419,7 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
         "attack1h", "attack2h", "attackunarmed", "attack", "slash", "spellcast", "wave"};
     const std::array<std::string_view, 4> atk_prefix{"attack", "slash", "spell", "wave"};
     const std::array<std::string_view, 4> atk_sub{"attack", "slash", "spellcast", "wave"};
-    if (auto idx = find_clip_by_priority(lower_names, atk_exact, atk_prefix, atk_sub, {})) {
+    if (auto idx = match(atk_exact, atk_prefix, atk_sub, {})) {
         out.attack_clip = *idx;
         out.has_attack = true;
     } else {
@@ -2133,7 +2430,7 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
         "spellcastdirected", "spellcastomni", "channelcastdirected", "spellcast", "cast"};
     const std::array<std::string_view, 4> cast_prefix{"spellcast", "channelcast", "cast", "spell"};
     const std::array<std::string_view, 3> cast_sub{"spellcast", "channelcast", "cast"};
-    if (auto idx = find_clip_by_priority(lower_names, cast_exact, cast_prefix, cast_sub, {})) {
+    if (auto idx = match(cast_exact, cast_prefix, cast_sub, {})) {
         out.cast_clip = *idx;
         out.has_cast = true;
     } else {
@@ -2143,7 +2440,7 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
     const std::array<std::string_view, 4> hit_exact{"combatwound", "wound", "hit", "hurt"};
     const std::array<std::string_view, 4> hit_prefix{"combatwound", "wound", "hit", "hurt"};
     const std::array<std::string_view, 4> hit_sub{"combatwound", "wound", "hit", "hurt"};
-    if (auto idx = find_clip_by_priority(lower_names, hit_exact, hit_prefix, hit_sub, {})) {
+    if (auto idx = match(hit_exact, hit_prefix, hit_sub, {})) {
         out.hit_clip = *idx;
         out.has_hit = true;
     } else {
@@ -2154,7 +2451,7 @@ LocomotionClipBindings resolve_locomotion_clips(const SkeletonAsset& asset) noex
     const std::array<std::string_view, 3> death_prefix{"death", "dead", "die"};
     const std::array<std::string_view, 3> death_sub{"death", "dead", "die"};
     const std::array<std::string_view, 1> death_excl{"stand"};
-    if (auto idx = find_clip_by_priority(lower_names, death_exact, death_prefix, death_sub, death_excl)) {
+    if (auto idx = match(death_exact, death_prefix, death_sub, death_excl)) {
         out.death_clip = *idx;
         out.has_death = true;
     } else {

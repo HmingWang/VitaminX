@@ -827,13 +827,16 @@ void VitaminXEditorApp::draw_motion_panel(vx::ui::UiContext& ui, vx::engine::Ani
     }
     if (ui.button("将当前动作绑定为步行")) {
         auto before = scene().to_json();
-        cc->walk_clip_name = name;
+        cc->walk_clip_name = std::string{vx::engine::clip_stable_id(anim.asset->clips[anim.clip_index])};
         cc->drive_animator = true;
         vx::engine::apply_character_locomotion(anim, *cc);
         motion_status_ = "步行已绑定，已返回待机";
         push_scene_undo("绑定步行动作", std::move(before));
     }
-    if (!cc->walk_clip_name.empty()) ui.label(std::format("步行：{}", cc->walk_clip_name));
+    if (!cc->walk_clip_name.empty()) {
+        const auto bound = vx::engine::find_clip_index(*anim.asset, cc->walk_clip_name);
+        ui.label(std::format("步行：{}", bound ? anim.asset->clips[*bound].name : cc->walk_clip_name));
+    }
 }
 
 void VitaminXEditorApp::draw_inspector_panel(vx::ui::UiContext& ui_ctx) {
