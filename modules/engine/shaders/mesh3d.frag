@@ -158,10 +158,11 @@ vec3 perturb_normal_with_basis(
     out float out_micro_shift) {
     vec3 map_n = texture(u_normal_map, uv).xyz * 2.0 - 1.0;
     out_micro_shift = clamp(map_n.x * 0.5 + map_n.y * 0.5, -1.0, 1.0);
-    map_n.xy *= normal_scale;
-    if (!basis_valid || length(map_n.xy) < 1e-4) {
+    // 有效切线空间法线贴图的 Z 分量应明显朝向表面外侧；若误绑灰度置换/高度图（z≈0 或 <0），直接回退几何法线避免法线翻转
+    if (!basis_valid || map_n.z < 0.25 || length(map_n.xy) < 1e-4) {
         return N;
     }
+    map_n.xy *= normal_scale;
     mat3 TBN = mat3(T, B, N);
     return normalize(TBN * normalize(map_n));
 }
@@ -181,7 +182,7 @@ vec3 eval_brdf(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float metalli
     return (kD * albedo / PI + specular) * radiance * NdotL;
 }
 
-// 皮肤次表面散射（RGB 波长能量守恒包裹漫反射 + 明暗交界线真皮散射 + 双叶皮脂高光）
+// 皮肤次表面散射（向阳面与标准 PBR 同亮同色，明暗交界带柔和真皮红移 + 尊重贴图粗糙度的双叶高光）
 vec3 eval_skin_brdf(
     vec3 N_high,
     vec3 N_low,
@@ -198,21 +199,25 @@ vec3 eval_skin_brdf(
     vec3 H = normalize(V + L);
     vec3 F = fresnel_schlick(max(dot(H, V), 0.0), F0);
 
-    float r1 = clamp(roughness, 0.26, 0.78);
-    float r2 = clamp(r1 * 0.45, 0.13, 0.32);
-    float ndf = 0.82 * distribution_ggx(N_high, H, r1) + 0.18 * distribution_ggx(N_high, H, r2);
-    float vis = geometry_smith(N_high, V, L, r1);
+    float r1 = clamp(roughness, 0.30, 0.92);
+    float r2 = clamp(r1 * 0.62, 0.22, 0.55);
     float nl_high = max(dot(N_high, L), 0.0);
-    vec3 specular = (ndf * vis * F) / max(4.0 * max(dot(N_high, V), 0.0) * nl_high, 1e-5);
+    float nv_high = max(dot(N_high, V), 0.0);
+    float denom = max(4.0 * nv_high * nl_high, 1e-5);
+    float spec1 = distribution_ggx(N_high, H, r1) * geometry_smith(N_high, V, L, r1);
+    float spec2 = distribution_ggx(N_high, H, r2) * geometry_smith(N_high, V, L, r2);
+    vec3 specular = ((0.88 * spec1 + 0.12 * spec2) * F) / denom;
 
     float nl_low = dot(N_low, L);
-    vec3 wrap = vec3(0.46, 0.22, 0.10) * (0.65 + 0.35 * curvature) * skin_weight;
-    vec3 diff_lobe = clamp((vec3(nl_low) + wrap) / ((vec3(1.0) + wrap) * (vec3(1.0) + wrap)), 0.0, 1.0);
-    float terminator = exp(-abs(nl_low + 0.06) * 5.2) * (0.45 + 0.55 * curvature) * skin_weight;
-    vec3 sss_band = vec3(0.20, 0.048, 0.020) * terminator;
+    float nl_std = max(nl_low, 0.0);
+    vec3 wrap = vec3(0.22, 0.11, 0.05) * (0.55 + 0.45 * curvature) * skin_weight;
+    vec3 nl_wrap = clamp((vec3(nl_low) + wrap) / (vec3(1.0) + wrap), 0.0, 1.0);
+    vec3 diff_lobe = mix(vec3(nl_std), nl_wrap * nl_wrap * (3.0 - 2.0 * nl_wrap), 0.45 * skin_weight);
+    float terminator = exp(-abs(nl_low) * 6.5) * (0.40 + 0.60 * curvature) * skin_weight;
+    vec3 sss_band = vec3(0.08, 0.022, 0.008) * terminator;
 
     float sh = clamp(shadow_factor, 0.0, 1.0);
-    vec3 sh_sss = mix(vec3(sh), vec3(pow(sh, 0.72), pow(sh, 0.88), sh), skin_weight);
+    vec3 sh_sss = mix(vec3(sh), vec3(pow(sh, 0.88), pow(sh, 0.94), sh), skin_weight * 0.6);
     vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
     vec3 diffuse_term = kD * (albedo / PI) * (diff_lobe + sss_band) * radiance * sh_sss;
     vec3 spec_term = specular * radiance * nl_high * sh;
@@ -266,7 +271,8 @@ vec3 eval_cloth_brdf(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float r
     float NdotV = max(dot(N, V), 0.0);
     float NdotL_raw = dot(N, L);
     float NdotL = max(NdotL_raw, 0.0);
-    float nl_wrap = clamp((NdotL_raw + 0.35) / (1.35 * 1.35), 0.0, 1.0);
+    float nl_soft = clamp((NdotL_raw + 0.25) / 1.25, 0.0, 1.0);
+    float nl_wrap = mix(NdotL, nl_soft * nl_soft * (3.0 - 2.0 * nl_soft), 0.35);
     float vis = 1.0 / max(4.0 * (NdotL + NdotV - NdotL * NdotV), 0.12);
     vec3 sheen_color = mix(albedo, vec3(1.0), 0.45);
     vec3 sheen = sheen_color * (d_charlie * vis * 0.18) * NdotL;
@@ -544,9 +550,7 @@ void main() {
     float NdotV = max(dot(N_env, V), 0.0);
     vec3 F_env = fresnel_schlick_roughness(NdotV, F0, rough_env);
     vec3 kD_env = (vec3(1.0) - F_env) * (1.0 - metallic);
-    vec3 env_albedo = is_skin
-        ? albedo * mix(vec3(1.0), vec3(1.06, 0.96, 0.93), 0.45 * (1.0 - metallic))
-        : albedo;
+    vec3 env_albedo = albedo;
 
     vec3 ambient;
     if (u_scene.env_params.w > 0.5) {
@@ -565,13 +569,15 @@ void main() {
                    F_env * prefiltered * env_strength * spec_fade * 0.65) * ao;
     }
 
-    // 角色专属菲涅耳轮廓背光（增强角色在复杂环境中的立体层次与通透感）
+    // 角色轻量逆光菲涅耳轮廓（严格使用归一化光源色、阴影遮挡与昼夜衰减，避免过曝与阴影内凭空发光）
     if (is_skin || is_hair || is_cloth) {
-        float rim_f = pow(clamp(1.0 - NdotV, 0.0, 1.0), is_cloth ? 2.6 : 3.2);
-        float rim_dir = smoothstep(-0.25, 0.55, dot(N, Ld));
-        vec3 rim_tint = is_cloth ? mix(albedo, vec3(1.0), 0.55) : mix(albedo, dir_rad, 0.65);
-        float rim_gain = is_hair ? 0.22 : (is_cloth ? 0.28 : 0.16);
-        Lo += rim_tint * dir_rad * (rim_f * rim_dir * rim_gain * (0.35 + 0.65 * shadow));
+        float day_factor = smoothstep(-0.10, 0.25, Ld.y);
+        float rim_f = pow(clamp(1.0 - NdotV, 0.0, 1.0), is_cloth ? 2.8 : 3.6);
+        float back_grazing = smoothstep(-0.15, 0.75, dot(-V, Ld)) * smoothstep(-0.35, 0.35, dot(N, Ld));
+        vec3 light_col = u_scene.dir_light_color_ambient.rgb;
+        vec3 rim_tint = mix(albedo, light_col, is_cloth ? 0.35 : 0.45);
+        float rim_gain = is_hair ? 0.10 : (is_cloth ? 0.12 : 0.04);
+        Lo += rim_tint * dir_rad * (rim_f * back_grazing * rim_gain * shadow * day_factor);
     }
 
     // 林间透光及窄叶背光。昼夜变化同步衰减间接光。

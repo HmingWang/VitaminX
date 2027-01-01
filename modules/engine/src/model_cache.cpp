@@ -191,7 +191,7 @@ std::optional<PreparedModel> decode_model(std::span<const byte> bytes, u64 sourc
             else if (amode == 1u) m.alpha_mode = "MASK";
             else m.alpha_mode = "OPAQUE";
             const u8 smodel = in.read_u8().value();
-            m.shading_model = (smodel <= static_cast<u8>(SurfaceShadingModel::Eye))
+            m.shading_model = (smodel <= static_cast<u8>(SurfaceShadingModel::Cloth))
                 ? static_cast<SurfaceShadingModel>(smodel)
                 : SurfaceShadingModel::Standard;
             auto &c = m.base_color_factor;
@@ -471,7 +471,7 @@ std::optional<SkeletonAsset> decode_skinned_asset(std::span<const byte> bytes, u
             sub.double_sided = in.read_bool().value();
             sub.layered = in.read_bool().value();
             const u8 smodel = in.read_u8().value();
-            sub.shading_model = (smodel <= static_cast<u8>(SurfaceShadingModel::Eye))
+            sub.shading_model = (smodel <= static_cast<u8>(SurfaceShadingModel::Cloth))
                 ? static_cast<SurfaceShadingModel>(smodel)
                 : SurfaceShadingModel::Standard;
             sub.albedo_image = in.read_i32().value();

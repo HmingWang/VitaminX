@@ -61,12 +61,14 @@ void main() {
     mat4 skin = blend_current();
     mat3 skin3 = mat3(skin);
     mat3 model3 = mat3(pc.model);
+    mat3 full3 = model3 * skin3;
+    float det3 = determinant(full3);
+    mat3 normal_mat = abs(det3) > 1e-6 ? transpose(inverse(full3)) : full3;
     vec4 local_pos = skin * vec4(in_pos, 1.0);
-    vec3 local_n = normalize(skin3 * in_normal);
     vec4 world_pos = pc.model * local_pos;
     gl_Position = u_scene.view_proj * world_pos;
     out_world_pos = world_pos.xyz;
-    out_world_normal = normalize(model3 * local_n);
+    out_world_normal = normalize(normal_mat * in_normal);
     if (abs(in_tangent.w) > 0.5 && dot(in_tangent.xyz, in_tangent.xyz) > 1e-6) {
         vec3 world_t = model3 * (skin3 * in_tangent.xyz);
         float det_sign = determinant(model3) < 0.0 ? -1.0 : 1.0;
