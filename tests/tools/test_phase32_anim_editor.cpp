@@ -1215,4 +1215,415 @@ const test::TestRegistrar kAnimationLayersJsonRoundtrip{
         test::expect_near(rl.mask.bone_weights.at("Base"), 0.4f, 1e-4f);
     }};
 
+// 辅助：构建最小合法的无网格人形动捕 GLB（含自定义剪辑名称）
+std::vector<byte> make_test_humanoid_motion_glb(std::string_view clip_name) {
+    std::vector<byte> bin;
+    auto push_f32 = [&](f32 v) {
+        const u32 u = std::bit_cast<u32>(v);
+        for (int i = 0; i < 4; ++i) bin.push_back(static_cast<byte>((u >> (i * 8)) & 0xFFu));
+    };
+    push_f32(0.0f); push_f32(0.5f); push_f32(1.0f);
+    push_f32(0.0f); push_f32(0.92f); push_f32(0.0f);
+    push_f32(0.0f); push_f32(1.02f); push_f32(0.0f);
+    push_f32(0.0f); push_f32(0.92f); push_f32(1.0f);
+    const math::Quat q0 = math::Quat::identity();
+    const math::Quat q1 = math::Quat::from_axis_angle({1.0f, 0.0f, 0.0f}, math::to_radians(25.0f));
+    for (const auto& q : {q0, q1, q0}) {
+        push_f32(q.x); push_f32(q.y); push_f32(q.z); push_f32(q.w);
+    }
+
+    std::string json = std::format(R"({{
+        "asset": {{"version": "2.0"}},
+        "buffers": [{{"byteLength": {}}}],
+        "bufferViews": [
+            {{"buffer": 0, "byteOffset": 0, "byteLength": 12}},
+            {{"buffer": 0, "byteOffset": 12, "byteLength": 36}},
+            {{"buffer": 0, "byteOffset": 48, "byteLength": 48}}
+        ],
+        "accessors": [
+            {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "SCALAR", "min": [0.0], "max": [1.0]}},
+            {{"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}},
+            {{"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4"}}
+        ],
+        "nodes": [
+            {{"name": "mixamorig:Hips", "translation": [0, 0.92, 0], "children": [1, 4, 5]}},
+            {{"name": "mixamorig:Spine", "translation": [0, 0.22, 0], "children": [2, 3]}},
+            {{"name": "mixamorig:LeftArm", "translation": [-0.26, 0.32, 0]}},
+            {{"name": "mixamorig:RightArm", "translation": [0.26, 0.32, 0]}},
+            {{"name": "mixamorig:LeftUpLeg", "translation": [-0.14, 0, 0]}},
+            {{"name": "mixamorig:RightUpLeg", "translation": [0.14, 0, 0]}}
+        ],
+        "animations": [{{
+            "name": "{}",
+            "samplers": [
+                {{"input": 0, "output": 1}},
+                {{"input": 0, "output": 2}}
+            ],
+            "channels": [
+                {{"sampler": 0, "target": {{"node": 0, "path": "translation"}}}},
+                {{"sampler": 1, "target": {{"node": 2, "path": "rotation"}}}}
+            ]
+        }}]
+    }})", bin.size(), clip_name);
+
+    while (json.size() % 4u != 0u) json.push_back(' ');
+    while (bin.size() % 4u != 0u) bin.push_back(byte{0});
+    const u32 total_len = static_cast<u32>(12u + 8u + json.size() + 8u + bin.size());
+    std::vector<byte> out;
+    out.reserve(total_len);
+    auto push_u32 = [&](u32 v) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<byte>((v >> (i * 8)) & 0xFFu));
+    };
+    push_u32(0x46546C67u);
+    push_u32(2u);
+    push_u32(total_len);
+    push_u32(static_cast<u32>(json.size()));
+    push_u32(0x4E4F534Au);
+    for (char c : json) out.push_back(static_cast<byte>(c));
+    push_u32(static_cast<u32>(bin.size()));
+    push_u32(0x004E4942u);
+    out.insert(out.end(), bin.begin(), bin.end());
+    return out;
+}
+
+const test::TestRegistrar kAsyncBatchPartialFailureKeepsStableIds{
+    "tools", "phase38_1_async_batch_partial_failure_keeps_stable_clip_ids_across_reload", [] {
+        async::JobSystem jobs{2};
+        io::VirtualFileSystem vfs;
+        auto mem = std::make_shared<io::MemoryMount>();
+        test::expect_ok(vfs.mount("/mem", mem));
+        test::expect_ok(vfs.write_bytes("/mem/IdleExt.glb", make_test_humanoid_motion_glb("IdleExt")));
+        test::expect_ok(vfs.write_text("/mem/RunFail.fbx", "corrupted fbx payload"));
+        test::expect_ok(vfs.write_bytes("/mem/WalkExt.glb", make_test_humanoid_motion_glb("WalkExt")));
+
+        Scene src;
+        const auto hero = src.spawn("BatchHero").entity();
+        auto& anim = src.world().emplace<AnimatorComponent>(hero);
+        anim.asset_path = "procedural:demo_humanoid";
+        anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        auto& cc = src.world().emplace<CharacterControllerComponent>(hero);
+
+        std::vector<MotionLibraryRef> requests{
+            {"/mem/IdleExt.glb", true},
+            {"/mem/RunFail.fbx", true},
+            {"/mem/WalkExt.glb", true},
+        };
+        AsyncMotionBatchImport batch;
+        batch.start(jobs, vfs, anim.asset->skeleton, anim.humanoid_bone_overrides, requests, anim.motion_libraries);
+        while (batch.is_active() && !batch.is_finished()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        const auto summary = batch.commit_to(anim);
+        test::expect_true(!summary.target_mismatch);
+        test::expect_eq(summary.succeeded, static_cast<usize>(2));
+        test::expect_eq(summary.failed, static_cast<usize>(1));
+        test::expect_eq(summary.cancelled, static_cast<usize>(0));
+        test::expect_eq(anim.motion_libraries.size(), static_cast<usize>(2));
+
+        const auto idle_idx = find_clip_by_id(*anim.asset, "动作1_IdleExt");
+        const auto walk_idx = find_clip_by_id(*anim.asset, "动作2_WalkExt");
+        const auto bad_idx = find_clip_by_id(*anim.asset, "动作3_WalkExt");
+        test::require_true(idle_idx.has_value());
+        test::require_true(walk_idx.has_value());
+        test::expect_true(!bad_idx.has_value());
+
+        // 对 动作2_WalkExt 执行重命名、事件覆写与控制器槽位绑定
+        test::require_true(rename_animator_clip(anim, *walk_idx, "自定义步行"));
+        auto& walk_clip = anim.asset->clips[*walk_idx];
+        walk_clip.events.push_back({0.35f, "custom_step"});
+        sort_animation_events(walk_clip.events);
+        anim.clip_event_overrides["动作2_WalkExt"] = walk_clip.events;
+        cc.walk_clip_name = "动作2_WalkExt";
+
+        // 完整场景 JSON 序列化与重载后，编号、显示名、事件与绑定必须完全一致
+        const std::string text = io::dump_json(src.to_json(), 2);
+        auto parsed = io::parse_json(text);
+        test::require_true(parsed.has_value());
+
+        Scene dst;
+        test::expect_ok(dst.from_json(*parsed, nullptr, nullptr, &vfs));
+        const auto r_hero = dst.find_by_name("BatchHero");
+        test::require_true(r_hero.is_valid());
+        const auto* r_anim = dst.world().try_get<AnimatorComponent>(r_hero);
+        const auto* r_cc = dst.world().try_get<CharacterControllerComponent>(r_hero);
+        test::require_true(r_anim != nullptr && r_cc != nullptr);
+        test::expect_eq(r_anim->motion_libraries.size(), static_cast<usize>(2));
+
+        const auto r_idle = find_clip_by_id(*r_anim->asset, "动作1_IdleExt");
+        const auto r_walk = find_clip_by_id(*r_anim->asset, "动作2_WalkExt");
+        test::require_true(r_idle.has_value() && r_walk.has_value());
+        test::expect_true(!find_clip_by_id(*r_anim->asset, "动作3_WalkExt").has_value());
+        test::expect_eq(r_anim->asset->clips[*r_walk].name, std::string{"自定义步行"});
+        test::require_true(!r_anim->asset->clips[*r_walk].events.empty());
+        test::expect_eq(r_anim->asset->clips[*r_walk].events[0].name, std::string{"custom_step"});
+        test::expect_eq(r_cc->walk_clip_name, std::string{"动作2_WalkExt"});
+        const auto binds = resolve_locomotion_clips(*r_anim->asset, *r_cc);
+        test::expect_eq(binds.walk_clip, *r_walk);
+    }};
+
+const test::TestRegistrar kDeleteAndRestoreClipKeepsStateMachineAndLayersAligned{
+    "tools", "phase38_1_delete_and_restore_clip_keeps_state_machine_and_layers_aligned", [] {
+        auto make_three_clip_asset = []() -> SkeletonAsset {
+            SkeletonAsset asset{};
+            Joint hips{};
+            hips.name = "Hips";
+            hips.parent_index = -1;
+            hips.rest_local.scale = {1.0f, 1.0f, 1.0f};
+            hips.inverse_bind_matrix = math::Mat4::identity();
+            Joint spine{};
+            spine.name = "Spine";
+            spine.parent_index = 0;
+            spine.rest_local.scale = {1.0f, 1.0f, 1.0f};
+            spine.inverse_bind_matrix = math::Mat4::identity();
+            asset.skeleton.joints = {hips, spine};
+
+            auto make_clip = [](std::string name, f32 hips_y, f32 spine_y) {
+                AnimationClip c{.name = name, .source_id = name, .duration = 1.0f};
+                c.channels.push_back({0u, {0.0f, 1.0f}, {{0.0f, hips_y, 0.0f}, {0.0f, hips_y, 0.0f}}, {}, {}, {}, {}});
+                c.channels.push_back({1u, {0.0f, 1.0f}, {{0.0f, spine_y, 0.0f}, {0.0f, spine_y, 0.0f}}, {}, {}, {}, {}});
+                return c;
+            };
+            asset.clips = {
+                make_clip("Idle", 1.0f, 0.5f),
+                make_clip("Walk", 2.0f, 1.5f),
+                make_clip("Run", 3.0f, 2.5f),
+            };
+            asset.default_clip_index = 0;
+            return asset;
+        };
+
+        io::VirtualFileSystem vfs;
+        AnimatorComponent anim{};
+        anim.asset = std::make_shared<SkeletonAsset>(make_three_clip_asset());
+        anim.clip_index = 0;
+        anim.looping = true;
+
+        // 主状态机刻意不填写 clip_id，验证 delete_animator_clip 会自动捕获稳定 ID 并同步索引
+        auto& sm = anim.state_machine;
+        sm.add_state({"Idle", 0, 1.0f, true});
+        sm.add_state({"Walk", 1, 1.0f, true});
+        sm.add_state({"Run", 2, 1.0f, true});
+        sm.add_transition({"Idle", "Walk", "go_walk", true, true, 0.0f});
+        sm.add_transition({"Walk", "Run", "go_run", true, true, 0.0f});
+
+        // 覆盖动画层与层内状态机
+        auto& upper = anim.ensure_layer("Upper", BoneMaskPreset::UpperBody);
+        upper.blend_mode = LayerBlendMode::Override;
+        upper.enabled = true;
+        upper.weight = 1.0f;
+        upper.looping = true;
+        upper.clip_index = 2;
+        upper.clip_id.clear();
+        upper.state_machine.add_state({"LayerWalk", 1, 1.0f, true});
+        upper.state_machine.add_state({"LayerRun", 2, 1.0f, true});
+        upper.state_machine.add_transition({"LayerWalk", "LayerRun", "layer_run", true, true, 0.0f});
+
+        // Blend Space
+        BlendSpace bs{};
+        bs.name = "Locomotion1D";
+        bs.type = BlendSpaceType::Blend1D;
+        bs.samples = {
+            {"Idle", {0.0f, 0.0f}, 1.0f, false},
+            {"Walk", {2.0f, 0.0f}, 1.0f, true},
+            {"Run", {4.0f, 0.0f}, 1.0f, true},
+        };
+        anim.blend_spaces.push_back(bs);
+
+        // 删除 Idle (index 0)
+        test::require_true(delete_animator_clip(anim, 0));
+        test::expect_eq(anim.asset->clips.size(), static_cast<usize>(2));
+        test::expect_eq(sm.states[0].clip_id, std::string{"Idle"});
+        test::expect_eq(sm.states[1].clip_id, std::string{"Walk"});
+        test::expect_eq(sm.states[1].clip_index, static_cast<usize>(0));
+        test::expect_eq(sm.states[2].clip_id, std::string{"Run"});
+        test::expect_eq(sm.states[2].clip_index, static_cast<usize>(1));
+        test::expect_eq(upper.clip_id, std::string{"Run"});
+        test::expect_eq(upper.clip_index, static_cast<usize>(1));
+        test::expect_eq(upper.state_machine.states[0].clip_index, static_cast<usize>(0));
+        test::expect_eq(upper.state_machine.states[1].clip_index, static_cast<usize>(1));
+
+        // 触发进入 Walk，实际播放的必须是 Walk(hips_y=2.0) 而非 Run(hips_y=3.0)
+        sm.fire_trigger("go_walk");
+        advance_animator(anim, 0.02f);
+        test::expect_eq(sm.current_state_name(), std::string_view{"Walk"});
+        test::expect_eq(anim.clip_index, static_cast<usize>(0));
+        test::expect_eq(clip_stable_id(anim.asset->clips[anim.clip_index]), std::string_view{"Walk"});
+        test::expect_near(anim.global_bone_poses[0].cols[3].y, 2.0f, 1e-3f);
+        // 上半身层绑定 Run(spine_y=2.5)，叠加在 Walk(hips_y=2.0) 上应得到 global spine_y=4.5
+        test::expect_near(anim.global_bone_poses[1].cols[3].y, 4.5f, 1e-3f);
+
+        // 触发进入 Run，实际播放 Run(hips_y=3.0)
+        sm.fire_trigger("go_run");
+        advance_animator(anim, 0.02f);
+        test::expect_eq(sm.current_state_name(), std::string_view{"Run"});
+        test::expect_eq(anim.clip_index, static_cast<usize>(1));
+        test::expect_eq(clip_stable_id(anim.asset->clips[anim.clip_index]), std::string_view{"Run"});
+        test::expect_near(anim.global_bone_poses[0].cols[3].y, 3.0f, 1e-3f);
+
+        // Blend Space 跳过已删 Idle，在 3.0 处应得到 Walk/Run 各 0.5
+        const auto bs_w = compute_blend_space_weights(*anim.asset, anim.blend_spaces[0], {3.0f, 0.0f});
+        test::require_true(bs_w.size() == 2);
+        test::expect_near(bs_w[0].weight, 0.5f, 1e-3f);
+        test::expect_near(bs_w[1].weight, 0.5f, 1e-3f);
+
+        // 恢复 Idle 后，主状态机、动画层及层内状态机应全部自动重新对齐到 0/1/2
+        test::expect_ok(restore_deleted_clips(vfs, anim, make_three_clip_asset()));
+        test::expect_eq(anim.asset->clips.size(), static_cast<usize>(3));
+        test::expect_eq(sm.states[0].clip_index, static_cast<usize>(0));
+        test::expect_eq(sm.states[1].clip_index, static_cast<usize>(1));
+        test::expect_eq(sm.states[2].clip_index, static_cast<usize>(2));
+        test::expect_eq(upper.clip_index, static_cast<usize>(2));
+        test::expect_eq(upper.state_machine.states[0].clip_index, static_cast<usize>(1));
+        test::expect_eq(upper.state_machine.states[1].clip_index, static_cast<usize>(2));
+
+        // 验证带 asset_path 的删除 -> JSON 往返序列化 -> 恢复剪辑链路
+        Scene src;
+        const auto hero = src.spawn("SmDeleteHero").entity();
+        auto& s_anim = src.world().emplace<AnimatorComponent>(hero);
+        s_anim.asset_path = "procedural:demo_humanoid";
+        s_anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        ensure_clip_ids(s_anim.asset->clips);
+        const auto stand_idx = find_clip_by_id(*s_anim.asset, "Stand");
+        const auto walk_idx = find_clip_by_id(*s_anim.asset, "Walk");
+        const auto run_idx = find_clip_by_id(*s_anim.asset, "Run");
+        test::require_true(stand_idx && walk_idx && run_idx);
+        s_anim.state_machine.add_state({"Stand", *stand_idx, 1.0f, true});
+        s_anim.state_machine.add_state({"Walk", *walk_idx, 1.0f, true});
+        s_anim.state_machine.add_state({"Run", *run_idx, 1.0f, true});
+        test::require_true(delete_animator_clip(s_anim, *stand_idx));
+
+        const std::string json_text = io::dump_json(src.to_json(), 2);
+        auto parsed = io::parse_json(json_text);
+        test::require_true(parsed.has_value());
+        Scene dst;
+        test::expect_ok(dst.from_json(*parsed));
+        auto* r_anim = dst.world().try_get<AnimatorComponent>(dst.find_by_name("SmDeleteHero"));
+        test::require_true(r_anim != nullptr);
+        test::require_true(r_anim->state_machine.states.size() == 3);
+        test::expect_eq(r_anim->state_machine.states[0].clip_id, std::string{"Stand"});
+        test::expect_eq(clip_stable_id(r_anim->asset->clips[r_anim->state_machine.states[1].clip_index]), std::string_view{"Walk"});
+        test::expect_eq(clip_stable_id(r_anim->asset->clips[r_anim->state_machine.states[2].clip_index]), std::string_view{"Run"});
+        test::expect_ok(restore_deleted_clips(vfs, *r_anim, make_demo_skinned_humanoid()));
+        test::expect_eq(clip_stable_id(r_anim->asset->clips[r_anim->state_machine.states[0].clip_index]), std::string_view{"Stand"});
+        test::expect_eq(clip_stable_id(r_anim->asset->clips[r_anim->state_machine.states[1].clip_index]), std::string_view{"Walk"});
+        test::expect_eq(clip_stable_id(r_anim->asset->clips[r_anim->state_machine.states[2].clip_index]), std::string_view{"Run"});
+    }};
+
+const test::TestRegistrar kAsyncBatchSkeletonMismatchAndLateUndoSnapshot{
+    "tools", "phase38_1_async_batch_skeleton_mismatch_and_late_undo_snapshot", [] {
+        async::JobSystem jobs{2};
+        io::VirtualFileSystem vfs;
+        auto mem = std::make_shared<io::MemoryMount>();
+        test::expect_ok(vfs.mount("/mem", mem));
+        test::expect_ok(vfs.write_bytes("/mem/WalkExt.glb", make_test_humanoid_motion_glb("WalkExt")));
+
+        // 1. 验证骨架替换与人形映射变更后拒绝提交
+        {
+            AnimatorComponent anim{};
+            anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+            const usize orig_clips = anim.asset->clips.size();
+
+            AsyncMotionBatchImport batch;
+            batch.start(jobs, vfs, anim.asset->skeleton, anim.humanoid_bone_overrides,
+                        {{"/mem/WalkExt.glb", true}}, anim.motion_libraries);
+            while (batch.is_active() && !batch.is_finished()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            test::expect_true(batch.is_compatible_with(anim));
+
+            // 替换为不同骨架
+            anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_beacon());
+            test::expect_true(!batch.is_compatible_with(anim));
+            const auto mismatch_summary = batch.commit_to(anim);
+            test::expect_true(mismatch_summary.target_mismatch);
+            test::expect_eq(mismatch_summary.succeeded, static_cast<usize>(0));
+            test::expect_true(anim.motion_libraries.empty());
+
+            // 骨架相同但 humanoid_bone_overrides 变更
+            anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+            batch.start(jobs, vfs, anim.asset->skeleton, anim.humanoid_bone_overrides,
+                        {{"/mem/WalkExt.glb", true}}, anim.motion_libraries);
+            while (batch.is_active() && !batch.is_finished()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            anim.humanoid_bone_overrides["LeftHand"] = "Head";
+            test::expect_true(!batch.is_compatible_with(anim));
+            const auto ov_summary = batch.commit_to(anim);
+            test::expect_true(ov_summary.target_mismatch);
+            test::expect_eq(ov_summary.succeeded, static_cast<usize>(0));
+            test::expect_eq(anim.asset->clips.size(), orig_clips);
+            test::expect_true(anim.motion_libraries.empty());
+        }
+
+        // 2. 验证提交前即时捕获 Undo 快照：撤销异步导入不会回滚导入期间其他物体的移动
+        {
+            Scene sc;
+            UndoStack undo{16};
+            const auto hero = sc.spawn("UndoHero").entity();
+            auto& anim = sc.world().emplace<AnimatorComponent>(hero);
+            anim.asset_path = "procedural:demo_humanoid";
+            anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+            const usize orig_clips = anim.asset->clips.size();
+
+            const auto prop = sc.spawn("PropBox").entity();
+            auto& prop_tf = sc.world().get<TransformComponent>(prop);
+            prop_tf.set_position({0.0f, 0.0f, 0.0f});
+
+            auto push_snapshot_undo = [&](std::string label, io::JsonValue before_json) {
+                io::JsonValue after_json = sc.to_json();
+                undo.push(UndoAction{
+                    .label = std::move(label),
+                    .undo = [&sc, &vfs, before = std::move(before_json)]() {
+                        (void)sc.from_json(before, nullptr, nullptr, &vfs);
+                    },
+                    .redo = [&sc, &vfs, after = std::move(after_json)]() {
+                        (void)sc.from_json(after, nullptr, nullptr, &vfs);
+                    },
+                });
+            };
+
+            // 启动异步导入
+            AsyncMotionBatchImport batch;
+            batch.start(jobs, vfs, anim.asset->skeleton, anim.humanoid_bone_overrides,
+                        {{"/mem/WalkExt.glb", true}}, anim.motion_libraries);
+
+            // 导入期间用户移动 PropBox (0,0,0) -> (5,0,0)
+            {
+                auto move_before = sc.to_json();
+                prop_tf.set_position({5.0f, 0.0f, 0.0f});
+                push_snapshot_undo("移动 PropBox", std::move(move_before));
+            }
+
+            while (batch.is_active() && !batch.is_finished()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            test::require_true(batch.is_compatible_with(anim));
+
+            // 提交前即时捕获快照
+            auto import_before = sc.to_json();
+            const auto summary = batch.commit_to(anim);
+            test::require_true(!summary.target_mismatch && summary.succeeded == 1);
+            push_snapshot_undo("异步批量导入动画", std::move(import_before));
+
+            test::expect_eq(sc.world().get<AnimatorComponent>(hero).motion_libraries.size(), static_cast<usize>(1));
+            test::expect_near(sc.world().get<TransformComponent>(prop).local.position.x, 5.0f, 1e-4f);
+
+            // 撤销一次：仅撤销导入，PropBox 仍停留在 x=5
+            test::require_true(undo.undo());
+            const auto h1 = sc.find_by_name("UndoHero");
+            const auto p1 = sc.find_by_name("PropBox");
+            test::require_true(h1.is_valid() && p1.is_valid());
+            test::expect_true(sc.world().get<AnimatorComponent>(h1).motion_libraries.empty());
+            test::expect_eq(sc.world().get<AnimatorComponent>(h1).asset->clips.size(), orig_clips);
+            test::expect_near(sc.world().get<TransformComponent>(p1).local.position.x, 5.0f, 1e-4f);
+
+            // 再撤销一次：PropBox 回到 x=0
+            test::require_true(undo.undo());
+            const auto p2 = sc.find_by_name("PropBox");
+            test::require_true(p2.is_valid());
+            test::expect_near(sc.world().get<TransformComponent>(p2).local.position.x, 0.0f, 1e-4f);
+        }
+    }};
+
 } // namespace

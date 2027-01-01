@@ -265,7 +265,7 @@ void VitaminXEditorApp::cancel_anim_batch_import() {
     anim_batch_import_.cancel();
     anim_batch_import_.wait_and_reset();
     anim_batch_target_ = vx::ecs::Entity::invalid();
-    anim_batch_before_json_ = {};
+    anim_batch_asset_path_.clear();
 }
 
 void VitaminXEditorApp::poll_anim_batch_import() {
@@ -279,13 +279,32 @@ void VitaminXEditorApp::poll_anim_batch_import() {
     if (!anim || !anim->asset) {
         anim_batch_import_.wait_and_reset();
         anim_batch_target_ = vx::ecs::Entity::invalid();
-        anim_batch_before_json_ = {};
+        anim_batch_asset_path_.clear();
         anim_batch_status_ = "导入目标已失效，已丢弃本次批量导入结果";
         return;
     }
 
+    if (anim->asset_path != anim_batch_asset_path_ || !anim_batch_import_.is_compatible_with(*anim)) {
+        anim_batch_import_.wait_and_reset();
+        anim_batch_target_ = vx::ecs::Entity::invalid();
+        anim_batch_asset_path_.clear();
+        anim_batch_status_ = "目标角色骨架或映射已变更，已放弃提交本次批量导入结果";
+        return;
+    }
+
+    vx::io::JsonValue before_json{};
+    const bool has_pending_success = anim_batch_import_.succeeded_count() > 0;
+    if (has_pending_success) {
+        before_json = scene().to_json();
+    }
+
     auto summary = anim_batch_import_.commit_to(*anim);
     anim_batch_target_ = vx::ecs::Entity::invalid();
+    anim_batch_asset_path_.clear();
+    if (summary.target_mismatch) {
+        anim_batch_status_ = "目标角色骨架或映射已变更，已放弃提交本次批量导入结果";
+        return;
+    }
     anim_batch_failures_ = std::move(summary.failures);
 
     if (summary.succeeded > 0) {
@@ -298,9 +317,8 @@ void VitaminXEditorApp::poll_anim_batch_import() {
             vx::engine::advance_animator(*anim, 0.0f);
         }
         anim_thumb_cache_.asset_ptr = nullptr;
-        push_scene_undo("异步批量导入动画", std::move(anim_batch_before_json_));
+        push_scene_undo("异步批量导入动画", std::move(before_json));
     }
-    anim_batch_before_json_ = {};
 
     if (summary.cancelled > 0) {
         anim_batch_status_ = std::format("已取消：成功 {} 个，失败 {} 个，取消 {} 个",
@@ -329,7 +347,7 @@ void VitaminXEditorApp::batch_import_anim_files(vx::ecs::Entity target, const st
 
     anim_batch_failures_.clear();
     anim_batch_target_ = target;
-    anim_batch_before_json_ = scene().to_json();
+    anim_batch_asset_path_ = anim->asset_path;
 
     std::vector<vx::engine::MotionLibraryRef> requests;
     requests.reserve(paths.size());
@@ -1527,7 +1545,12 @@ void VitaminXEditorApp::draw_anim_state_machine_inspector(
         auto before = scene().to_json();
         vx::engine::AnimationState st{};
         st.name = std::format("State_{}", sm.states.size() + 1);
-        st.clip_index = std::min(anim.clip_index, anim.asset->clips.empty() ? 0u : anim.asset->clips.size() - 1u);
+        if (anim.asset && !anim.asset->clips.empty()) {
+            st.clip_index = std::min(anim.clip_index, anim.asset->clips.size() - 1u);
+            st.clip_id = std::string{vx::engine::clip_stable_id(anim.asset->clips[st.clip_index])};
+        } else {
+            st.clip_index = 0u;
+        }
         st.editor_pos = {60.0f + static_cast<vx::f32>(sm.states.size() % 4) * 190.0f,
                          50.0f + static_cast<vx::f32>(sm.states.size() / 4) * 110.0f};
         st.has_editor_pos = true;
@@ -1578,11 +1601,12 @@ void VitaminXEditorApp::draw_anim_state_machine_inspector(
                 ui_ctx.end_combo();
             }
         } else if (anim.asset && !anim.asset->clips.empty()) {
-            const vx::usize cur_ci = std::min(st.clip_index, anim.asset->clips.size() - 1u);
+            const vx::usize cur_ci = vx::engine::resolve_state_clip_index(*anim.asset, st);
             if (ui_ctx.begin_combo("绑定剪辑", anim.asset->clips[cur_ci].name)) {
                 for (vx::usize ci = 0; ci < anim.asset->clips.size(); ++ci) {
                     if (ui_ctx.selectable(std::format("{}##smc{}", anim.asset->clips[ci].name, ci), ci == cur_ci)) {
                         st.clip_index = ci;
+                        st.clip_id = std::string{vx::engine::clip_stable_id(anim.asset->clips[ci])};
                     }
                 }
                 ui_ctx.end_combo();
@@ -1598,7 +1622,9 @@ void VitaminXEditorApp::draw_anim_state_machine_inspector(
             anim.looping = st.looping;
             anim.root_motion_enabled = st.root_motion;
             anim.has_prev_root_pos_ = false;
-            anim.crossfade_to(st.clip_index, 0.12f);
+            const vx::usize target_clip = anim.asset ? vx::engine::resolve_state_clip_index(*anim.asset, st) : st.clip_index;
+            st.clip_index = target_clip;
+            anim.crossfade_to(target_clip, 0.12f);
         }
         ui_ctx.same_line(0.0f, 4.0f);
         if (ui_ctx.button("删除状态")) {
@@ -1757,7 +1783,12 @@ void VitaminXEditorApp::draw_anim_state_machine_canvas(
         auto before = scene().to_json();
         vx::engine::AnimationState st{};
         st.name = std::format("State_{}", sm.states.size() + 1);
-        st.clip_index = std::min(anim.clip_index, anim.asset->clips.empty() ? 0u : anim.asset->clips.size() - 1u);
+        if (anim.asset && !anim.asset->clips.empty()) {
+            st.clip_index = std::min(anim.clip_index, anim.asset->clips.size() - 1u);
+            st.clip_id = std::string{vx::engine::clip_stable_id(anim.asset->clips[st.clip_index])};
+        } else {
+            st.clip_index = 0u;
+        }
         st.editor_pos = {60.0f + static_cast<vx::f32>(sm.states.size() % 4) * 200.0f,
                          50.0f + static_cast<vx::f32>(sm.states.size() / 4) * 110.0f};
         st.has_editor_pos = true;
@@ -1937,8 +1968,9 @@ void VitaminXEditorApp::draw_anim_state_machine_canvas(
         std::string sub;
         if (is_bs) {
             sub = std::format("[BS] {}", anim.blend_spaces[static_cast<vx::usize>(st.blend_space_index)].name);
-        } else if (anim.asset && st.clip_index < anim.asset->clips.size()) {
-            sub = anim.asset->clips[st.clip_index].name;
+        } else if (anim.asset && !anim.asset->clips.empty()) {
+            const vx::usize ci = vx::engine::resolve_state_clip_index(*anim.asset, st);
+            sub = anim.asset->clips[ci].name;
         }
         if (sub.size() > 20) sub.resize(20);
         ui_ctx.draw_text_at({pmin.x + 8.0f, pmin.y + 28.0f}, sub, {0.68f, 0.74f, 0.84f, 0.95f});

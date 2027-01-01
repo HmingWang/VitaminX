@@ -1241,6 +1241,100 @@ void sort_animation_events(std::vector<AnimationEvent>& events) {
         });
 }
 
+namespace {
+
+void capture_state_machine_clip_ids(AnimationStateMachine& sm, const std::vector<AnimationClip>& clips) {
+    for (auto& st : sm.states) {
+        if (st.clip_id.empty() && st.clip_index < clips.size()) {
+            st.clip_id = std::string{clip_stable_id(clips[st.clip_index])};
+        }
+    }
+}
+
+void capture_animator_clip_ids(AnimatorComponent& anim) {
+    if (!anim.asset) return;
+    const auto& clips = anim.asset->clips;
+    capture_state_machine_clip_ids(anim.state_machine, clips);
+    for (auto& layer : anim.layers) {
+        if (layer.clip_id.empty() && layer.clip_index < clips.size()) {
+            layer.clip_id = std::string{clip_stable_id(clips[layer.clip_index])};
+        }
+        capture_state_machine_clip_ids(layer.state_machine, clips);
+    }
+}
+
+void rebind_state_machine_clips(AnimationStateMachine& sm, const SkeletonAsset& asset, usize fallback_idx) {
+    const auto& clips = asset.clips;
+    for (auto& st : sm.states) {
+        if (clips.empty()) {
+            st.clip_index = 0;
+            continue;
+        }
+        if (!st.clip_id.empty()) {
+            if (auto resolved = find_clip_index(asset, st.clip_id)) {
+                st.clip_index = *resolved;
+                st.clip_id = std::string{clip_stable_id(clips[*resolved])};
+            } else {
+                // 保留原 clip_id，便于后续恢复被删除剪辑时自动重新连接
+                st.clip_index = fallback_idx;
+            }
+        } else {
+            st.clip_index = std::min(st.clip_index, clips.size() - 1u);
+            st.clip_id = std::string{clip_stable_id(clips[st.clip_index])};
+        }
+    }
+}
+
+void rebind_animator_clip_refs(AnimatorComponent& anim, bool reset_layer_blend = false) {
+    if (!anim.asset) return;
+    const auto& clips = anim.asset->clips;
+    const usize fallback_idx = clips.empty()
+                                   ? 0u
+                                   : std::min(anim.asset->default_clip_index, clips.size() - 1u);
+    rebind_state_machine_clips(anim.state_machine, *anim.asset, fallback_idx);
+    for (auto& layer : anim.layers) {
+        if (clips.empty()) {
+            layer.clip_index = 0;
+            layer.time_sec = 0.0f;
+            layer.blending = false;
+        } else if (!layer.clip_id.empty()) {
+            if (auto resolved = find_clip_index(*anim.asset, layer.clip_id)) {
+                layer.clip_index = *resolved;
+                layer.clip_id = std::string{clip_stable_id(clips[*resolved])};
+            } else {
+                layer.clip_index = fallback_idx;
+                layer.time_sec = 0.0f;
+                layer.blending = false;
+            }
+        } else {
+            layer.clip_index = std::min(layer.clip_index, clips.size() - 1u);
+            layer.clip_id = std::string{clip_stable_id(clips[layer.clip_index])};
+        }
+        if (reset_layer_blend) {
+            layer.blending = false;
+        }
+        rebind_state_machine_clips(layer.state_machine, *anim.asset, fallback_idx);
+    }
+}
+
+} // namespace
+
+usize resolve_state_clip_index(const SkeletonAsset& asset, const AnimationState& state) noexcept {
+    if (asset.clips.empty()) return 0;
+    if (!state.clip_id.empty()) {
+        if (auto resolved = find_clip_index(asset, state.clip_id)) {
+            return *resolved;
+        }
+    }
+    return std::min(state.clip_index, asset.clips.size() - 1u);
+}
+
+void sync_animator_clip_references(AnimatorComponent& anim) {
+    if (!anim.asset) return;
+    capture_animator_clip_ids(anim);
+    rebind_animator_clip_refs(anim, false);
+}
+
 void apply_animator_clip_overrides(AnimatorComponent& anim) {
     if (!anim.asset) return;
     bool needs_mutation = false;
@@ -1271,12 +1365,20 @@ void apply_animator_clip_overrides(AnimatorComponent& anim) {
     }
     auto& clips = anim.asset->clips;
     ensure_clip_ids(clips);
+    capture_animator_clip_ids(anim);
 
+    const std::string active_id = anim.clip_index < clips.size()
+                                      ? std::string{clip_stable_id(clips[anim.clip_index])}
+                                      : std::string{};
+    const usize old_clip_index = anim.clip_index;
+    const auto default_index = anim.asset->default_clip_index;
+    const std::string default_id = default_index < clips.size()
+                                       ? std::string{clip_stable_id(clips[default_index])}
+                                       : std::string{};
+
+    usize erased_count = 0;
     if (!anim.deleted_clip_ids.empty()) {
-        const auto default_index = anim.asset->default_clip_index;
-        const std::string default_id = default_index < clips.size()
-            ? std::string{clip_stable_id(clips[default_index])} : std::string{};
-        std::erase_if(clips, [&](const AnimationClip& clip) {
+        erased_count = std::erase_if(clips, [&](const AnimationClip& clip) {
             return anim.deleted_clip_ids.contains(std::string{clip_stable_id(clip)});
         });
         anim.asset->default_clip_index = find_clip_by_id(*anim.asset, default_id).value_or(0);
@@ -1306,11 +1408,25 @@ void apply_animator_clip_overrides(AnimatorComponent& anim) {
         anim.clip_index = 0;
         anim.time_sec = 0.0f;
         anim.blending = false;
+        anim.has_prev_root_pos_ = false;
+        anim.prev_root_clip_ = std::numeric_limits<usize>::max();
+    } else if (erased_count > 0) {
+        if (auto resolved = find_clip_by_id(*anim.asset, active_id)) {
+            anim.clip_index = *resolved;
+        } else {
+            anim.clip_index = std::min(old_clip_index, clips.size() - 1u);
+        }
+        anim.time_sec = 0.0f;
+        anim.blending = false;
+        anim.has_prev_root_pos_ = false;
+        anim.prev_root_clip_ = std::numeric_limits<usize>::max();
     } else if (anim.clip_index >= clips.size()) {
         anim.clip_index = clips.size() - 1u;
         anim.time_sec = 0.0f;
         anim.blending = false;
     }
+
+    rebind_animator_clip_refs(anim, erased_count > 0);
 }
 
 bool rename_animator_clip(AnimatorComponent& anim, usize clip_index, std::string_view new_name) {
@@ -1361,6 +1477,13 @@ bool delete_animator_clip(AnimatorComponent& anim, usize clip_index) {
         anim.asset = clone_animation_asset(anim.asset);
     }
     ensure_clip_ids(anim.asset->clips);
+    capture_animator_clip_ids(anim);
+    const std::string active_id = anim.clip_index < anim.asset->clips.size()
+                                      ? std::string{clip_stable_id(anim.asset->clips[anim.clip_index])}
+                                      : std::string{};
+    const std::string default_id = anim.asset->default_clip_index < anim.asset->clips.size()
+                                       ? std::string{clip_stable_id(anim.asset->clips[anim.asset->default_clip_index])}
+                                       : std::string{};
     const std::string id{clip_stable_id(anim.asset->clips[clip_index])};
     const std::string old_name = anim.asset->clips[clip_index].name;
     anim.deleted_clip_ids.insert(id);
@@ -1371,10 +1494,13 @@ bool delete_animator_clip(AnimatorComponent& anim, usize clip_index) {
     const auto adjust = [&](usize index) {
         return std::min(index > clip_index ? index - 1 : index, anim.asset->clips.size() - 1u);
     };
-    anim.clip_index = adjust(anim.clip_index);
-    anim.asset->default_clip_index = adjust(anim.asset->default_clip_index);
+    anim.clip_index = find_clip_by_id(*anim.asset, active_id).value_or(adjust(anim.clip_index));
+    anim.asset->default_clip_index = find_clip_by_id(*anim.asset, default_id).value_or(adjust(anim.asset->default_clip_index));
     anim.time_sec = 0.0f;
     anim.blending = false;
+    anim.has_prev_root_pos_ = false;
+    anim.prev_root_clip_ = std::numeric_limits<usize>::max();
+    rebind_animator_clip_refs(anim, true);
     return true;
 }
 
@@ -1584,7 +1710,9 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                     anim.looping = target.looping;
                     anim.root_motion_enabled = target.root_motion;
                     anim.has_prev_root_pos_ = false;
-                    anim.crossfade_to(target.clip_index, tr.blend_duration);
+                    const usize target_clip = resolve_state_clip_index(*anim.asset, target);
+                    sm.states[si].clip_index = target_clip;
+                    anim.crossfade_to(target_clip, tr.blend_duration);
                     anim.prev_looping = old_looping;
                     switched = true;
                     break;
@@ -1778,8 +1906,10 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                             layer.prev_clip_index = layer.clip_index;
                             layer.prev_time_sec = layer.time_sec;
                             layer.prev_looping = layer.looping;
-                            layer.clip_index = std::min(st.clip_index, clips.size() - 1u);
-                            layer.clip_id = std::string{clip_stable_id(clips[layer.clip_index])};
+                            const usize target_clip = resolve_state_clip_index(*anim.asset, st);
+                            lsm.states[si].clip_index = target_clip;
+                            layer.clip_index = target_clip;
+                            layer.clip_id = std::string{clip_stable_id(clips[target_clip])};
                             layer.time_sec = 0.0f;
                             layer.speed = st.speed;
                             layer.looping = st.looping;

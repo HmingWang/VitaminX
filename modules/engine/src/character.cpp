@@ -303,6 +303,22 @@ std::optional<usize> find_clip_by_priority(
     return std::nullopt;
 }
 
+bool skeletons_match(const Skeleton& a, const Skeleton& b) noexcept {
+    if (a.joints.size() != b.joints.size()) return false;
+    for (usize i = 0; i < a.joints.size(); ++i) {
+        const auto& ja = a.joints[i];
+        const auto& jb = b.joints[i];
+        if (ja.name != jb.name || ja.parent_index != jb.parent_index) return false;
+        if (math::length(ja.rest_local.position - jb.rest_local.position) > 1e-5f) return false;
+        if (math::length(ja.rest_local.scale - jb.rest_local.scale) > 1e-5f) return false;
+        const math::Quat qa = ja.rest_local.rotation.normalize();
+        const math::Quat qb = jb.rest_local.rotation.normalize();
+        const f32 dot = std::abs(qa.x * qb.x + qa.y * qb.y + qa.z * qb.z + qa.w * qb.w);
+        if (dot < 1.0f - 1e-4f) return false;
+    }
+    return true;
+}
+
 } // namespace
 
 static void append_base_clips(SkeletonAsset& asset);
@@ -1696,19 +1712,25 @@ Status restore_deleted_clips(const io::VirtualFileSystem& vfs, AnimatorComponent
         if (!find_clip_by_id(*staged.asset, clip_stable_id(clip)))
             return err(ErrorCode::InvalidArgument, "原始资源已变化，无法保留当前剪辑");
     }
+    sync_animator_clip_references(anim);
     if (anim.clip_index < anim.asset->clips.size()) {
         anim.clip_index = *find_clip_by_id(*staged.asset, clip_stable_id(anim.asset->clips[anim.clip_index]));
     } else anim.clip_index = 0;
     anim.asset = std::move(staged.asset);
     anim.deleted_clip_ids.clear();
     anim.blending = false;
+    anim.has_prev_root_pos_ = false;
+    anim.prev_root_clip_ = std::numeric_limits<usize>::max();
+    for (auto& layer : anim.layers) {
+        layer.blending = false;
+    }
+    sync_animator_clip_references(anim);
     return {};
 }
 
 struct AsyncMotionBatchImport::SharedState {
     struct Item {
         MotionLibraryRef ref{};
-        std::string prefix{};
         bool succeeded{false};
         bool cancelled{false};
         std::string error_message{};
@@ -1750,21 +1772,11 @@ void AsyncMotionBatchImport::start(
     state->bone_overrides = bone_overrides;
     state->items.reserve(requests.size());
 
-    // 模拟串行 attach_motion_library 的前缀分配，保证同一路径稳定复用同一前缀
-    std::vector<std::string> simulated_paths;
-    simulated_paths.reserve(existing_libraries.size() + requests.size());
-    for (const auto& lib : existing_libraries) {
-        simulated_paths.push_back(lib.path);
-    }
+    (void)existing_libraries;
+    // 不在 start() 提前分配 动作N_ 编号，改为在主线程提交时按实际成功的 motion_libraries 槽位分配
     for (auto& req : requests) {
-        auto it = std::ranges::find(simulated_paths, req.path);
-        const usize slot_idx = static_cast<usize>(it - simulated_paths.begin());
-        if (it == simulated_paths.end()) {
-            simulated_paths.push_back(req.path);
-        }
         SharedState::Item item{};
         item.ref = std::move(req);
-        item.prefix = std::format("动作{}_", slot_idx + 1);
         state->items.push_back(std::move(item));
     }
 
@@ -1811,7 +1823,7 @@ void AsyncMotionBatchImport::start(
             staged.skeleton = state->target_skeleton;
             const usize added = retarget_humanoid_clips(*source, staged, {
                 .in_place = item.ref.in_place,
-                .name_prefix = item.prefix,
+                .name_prefix = {},
                 .target_bone_overrides = &state->bone_overrides,
             });
             if (added == 0 || staged.clips.empty()) {
@@ -1895,10 +1907,22 @@ std::vector<AsyncMotionImportFailure> AsyncMotionBatchImport::failed_items() con
     return out;
 }
 
+bool AsyncMotionBatchImport::is_compatible_with(const AnimatorComponent& anim) const noexcept {
+    if (!state_ || !anim.asset) return false;
+    return skeletons_match(state_->target_skeleton, anim.asset->skeleton) &&
+           state_->bone_overrides == anim.humanoid_bone_overrides;
+}
+
 AsyncMotionBatchCommitSummary AsyncMotionBatchImport::commit_to(AnimatorComponent& anim) {
     AsyncMotionBatchCommitSummary summary{};
     if (!state_) return summary;
     state_->counter.wait();
+
+    if (!is_compatible_with(anim)) {
+        summary.target_mismatch = true;
+        state_.reset();
+        return summary;
+    }
 
     bool any_success = false;
     for (const auto& item : state_->items) {
@@ -1926,7 +1950,11 @@ AsyncMotionBatchCommitSummary AsyncMotionBatchImport::commit_to(AnimatorComponen
                 anim.asset->skeleton = std::move(item.retargeted_skeleton);
                 skeleton_applied = true;
             }
+            auto lib_it = std::ranges::find(anim.motion_libraries, item.ref.path, &MotionLibraryRef::path);
+            const usize slot_idx = static_cast<usize>(lib_it - anim.motion_libraries.begin());
+            const std::string prefix = std::format("动作{}_", slot_idx + 1);
             for (auto& clip : item.clips) {
+                clip.name = prefix + clip.name;
                 clip.source_id = clip.name;
                 anim.deleted_clip_ids.erase(clip.source_id);
                 auto found = std::ranges::find_if(clips, [&](const AnimationClip& existing) {
@@ -1936,12 +1964,12 @@ AsyncMotionBatchCommitSummary AsyncMotionBatchImport::commit_to(AnimatorComponen
                 if (found == clips.end()) clips.push_back(std::move(clip));
                 else *found = std::move(clip);
             }
-            auto lib_it = std::ranges::find(anim.motion_libraries, item.ref.path, &MotionLibraryRef::path);
             if (lib_it == anim.motion_libraries.end()) anim.motion_libraries.push_back(std::move(item.ref));
             else *lib_it = std::move(item.ref);
         }
 
         apply_animator_clip_overrides(anim);
+        sync_animator_clip_references(anim);
         if (first < anim.asset->clips.size()) {
             summary.first_clip_index = first;
         }
@@ -2797,6 +2825,9 @@ void configure_locomotion_state_machine(
     sm.set_bool("casting", false);
     sm.set_bool("dead", false);
 
+    if (anim.asset) {
+        sync_animator_clip_references(anim);
+    }
     anim.clip_index = bindings.idle_clip;
     anim.time_sec = 0.0f;
     anim.speed = 1.0f;
@@ -3001,6 +3032,7 @@ void apply_character_locomotion(
     sm.set_bool("casting", false);
     sm.set_bool("dead", false);
 
+    sync_animator_clip_references(anim);
     anim.clip_index = bindings.idle_clip;
     anim.time_sec = 0.0f;
     anim.blend_phase = 0.0f;

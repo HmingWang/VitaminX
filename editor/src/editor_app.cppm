@@ -306,7 +306,7 @@ private:
     std::string anim_batch_status_{};
     vx::engine::AsyncMotionBatchImport anim_batch_import_{};
     vx::ecs::Entity anim_batch_target_{vx::ecs::Entity::invalid()};
-    vx::io::JsonValue anim_batch_before_json_{};
+    std::string anim_batch_asset_path_{};
     std::vector<vx::engine::AsyncMotionImportFailure> anim_batch_failures_{};
     std::string anim_new_event_name_{"footstep"};
     vx::f32 anim_new_event_time_{0.0f};

@@ -473,8 +473,12 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
                 for (const auto& st : sm.states) {
                     auto so = io::JsonValue::object();
                     so.set("name", st.name);
-                    if (anim->asset && st.clip_index < anim->asset->clips.size()) {
+                    if (!st.clip_id.empty() && anim->deleted_clip_ids.contains(st.clip_id)) {
+                        so.set("clip_id", st.clip_id);
+                    } else if (anim->asset && st.clip_index < anim->asset->clips.size()) {
                         so.set("clip_id", std::string{clip_stable_id(anim->asset->clips[st.clip_index])});
+                    } else if (!st.clip_id.empty()) {
+                        so.set("clip_id", st.clip_id);
                     }
                     so.set("clip_index", static_cast<i64>(st.clip_index));
                     so.set("speed", static_cast<f64>(st.speed));
@@ -1450,11 +1454,21 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                         if (const auto* ci = so.find("clip_index"); ci && ci->as_i64()) {
                             st.clip_index = static_cast<usize>(std::max<i64>(0, *ci->as_i64()));
                         }
-                        if (anim.asset) {
-                            if (const auto* cid = so.find("clip_id"); cid && cid->as_string() && !cid->as_string()->empty()) {
-                                if (auto resolved = find_clip_by_id(*anim.asset, *cid->as_string())) {
+                        if (const auto* cid = so.find("clip_id"); cid && cid->as_string() && !cid->as_string()->empty()) {
+                            st.clip_id = std::string{*cid->as_string()};
+                        }
+                        if (anim.asset && !anim.asset->clips.empty()) {
+                            const usize fallback = std::min(anim.asset->default_clip_index, anim.asset->clips.size() - 1u);
+                            if (!st.clip_id.empty()) {
+                                if (auto resolved = find_clip_index(*anim.asset, st.clip_id)) {
                                     st.clip_index = *resolved;
+                                    st.clip_id = std::string{clip_stable_id(anim.asset->clips[*resolved])};
+                                } else {
+                                    st.clip_index = fallback;
                                 }
+                            } else {
+                                st.clip_index = std::min(st.clip_index, anim.asset->clips.size() - 1u);
+                                st.clip_id = std::string{clip_stable_id(anim.asset->clips[st.clip_index])};
                             }
                         }
                         if (const auto* sp = so.find("speed"); sp && sp->as_f64()) st.speed = static_cast<f32>(*sp->as_f64());
@@ -1562,9 +1576,18 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     if (const auto* ci = lo.find("clip_index"); ci && ci->as_i64()) {
                         layer.clip_index = static_cast<usize>(std::max<i64>(0, *ci->as_i64()));
                     }
-                    if (anim.asset && !layer.clip_id.empty()) {
-                        if (auto resolved = find_clip_index(*anim.asset, layer.clip_id)) {
-                            layer.clip_index = *resolved;
+                    if (anim.asset && !anim.asset->clips.empty()) {
+                        const usize fallback = std::min(anim.asset->default_clip_index, anim.asset->clips.size() - 1u);
+                        if (!layer.clip_id.empty()) {
+                            if (auto resolved = find_clip_index(*anim.asset, layer.clip_id)) {
+                                layer.clip_index = *resolved;
+                                layer.clip_id = std::string{clip_stable_id(anim.asset->clips[*resolved])};
+                            } else {
+                                layer.clip_index = fallback;
+                            }
+                        } else {
+                            layer.clip_index = std::min(layer.clip_index, anim.asset->clips.size() - 1u);
+                            layer.clip_id = std::string{clip_stable_id(anim.asset->clips[layer.clip_index])};
                         }
                     }
                     if (const auto* sp = lo.find("speed"); sp && sp->as_f64()) layer.speed = static_cast<f32>(*sp->as_f64());
@@ -1596,6 +1619,9 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     }
                     anim.layers.push_back(std::move(layer));
                 }
+            }
+            if (anim.asset) {
+                sync_animator_clip_references(anim);
             }
             if (const auto* rl = an_val->find("rim_light_strength"); rl && rl->as_f64()) {
                 anim.rim_light_strength = static_cast<f32>(*rl->as_f64());

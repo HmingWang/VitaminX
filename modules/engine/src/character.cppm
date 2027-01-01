@@ -429,6 +429,7 @@ struct AsyncMotionBatchCommitSummary {
     usize succeeded{0};
     usize failed{0};
     usize cancelled{0};
+    bool target_mismatch{false};
     std::optional<usize> first_clip_index{};
     std::vector<AsyncMotionImportFailure> failures{};
 };
@@ -460,6 +461,7 @@ public:
     f32 progress() const noexcept;
     std::string current_item_path() const;
     std::vector<AsyncMotionImportFailure> failed_items() const;
+    bool is_compatible_with(const AnimatorComponent& anim) const noexcept;
 
     // 主线程调用：将已完成的成功条目按原顺序合并至 AnimatorComponent（共享几何零拷贝）
     AsyncMotionBatchCommitSummary commit_to(AnimatorComponent& anim);

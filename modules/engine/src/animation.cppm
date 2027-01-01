@@ -23,6 +23,7 @@
 //   clip_stable_id(), ensure_clip_ids(), clone_animation_asset()
 //   find_clip_by_id(), find_clip_by_display_name(), find_clip_index()
 //   apply_animator_clip_overrides(), rename_animator_clip(), delete_animator_clip()
+//   resolve_state_clip_index(), sync_animator_clip_references()
 //   sort_animation_events(), sync_animator_clip_events(), sample_channel_local_transform()
 //   update_facial_morphs(), advance_animator(), draw_animator_spring_debug()
 //   has_gltf_skin(), load_gltf_skinned_asset(), load_gltf_animation_library(), load_fbx_animation_library(), load_fbx_skinned_asset()
@@ -251,6 +252,7 @@ struct AnimationState {
     bool root_motion{false};   // 启用后从根骨骼提取水平位移增量并归零局部水平偏移
     math::Vec2 editor_pos{0.0f, 0.0f};
     bool has_editor_pos{false};
+    std::string clip_id{}; // 稳定剪辑标识（优先用于解析 clip_index，避免删剪辑或重载时错位）
 };
 
 // 动画状态机转移比较方式
@@ -742,6 +744,12 @@ bool rename_animator_clip(AnimatorComponent& anim, usize clip_index, std::string
 
 // 删除指定剪辑并记录到 deleted_clip_ids（至少保留一个有效剪辑）
 bool delete_animator_clip(AnimatorComponent& anim, usize clip_index);
+
+// 解析状态机状态绑定的剪辑索引（优先按 clip_id 查找，未命中时安全回退到夹紧后的 clip_index）
+usize resolve_state_clip_index(const SkeletonAsset& asset, const AnimationState& state) noexcept;
+
+// 同步主状态机及所有动画层（含层内状态机）的 clip_id 与 clip_index 引用，防止删剪辑或重载错位
+void sync_animator_clip_references(AnimatorComponent& anim);
 
 // 按时间升序排列动画事件列表（保持同时间相对顺序）
 void sort_animation_events(std::vector<AnimationEvent>& events);
