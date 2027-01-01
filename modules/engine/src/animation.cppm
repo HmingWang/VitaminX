@@ -392,13 +392,16 @@ struct FootIkConfig {
     f32 max_pelvis_drop{0.35f};
     f32 smooth_speed{16.0f};
     u32 collision_layer_mask{0xFFFFFFFFu};
+    f32 landing_pelvis_drop{0.0f}; // 落地缓冲附加骨盆压低量（米）
 
-    // 运行态
+    // 运行态与静息缓存
     f32 smoothed_pelvis_offset{0.0f};
     f32 smoothed_left_offset{0.0f};
     f32 smoothed_right_offset{0.0f};
     bool left_grounded{false};
     bool right_grounded{false};
+    f32 cached_sole_offset{-1.0f};
+    const SkeletonAsset* cached_sole_source{nullptr};
 };
 
 // 动态面部表情与自动眨眼运行时状态（不进入场景序列化）

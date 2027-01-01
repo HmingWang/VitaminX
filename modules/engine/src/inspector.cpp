@@ -993,6 +993,10 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
                          cc->theoretical_jump_height(), cc->theoretical_air_time(),
                          cc->last_jump_peak_height, cc->last_air_duration),
              {0.58f, 0.80f, 0.96f, 1.0f});
+    ui.label(std::format("坡度: {:.1f}° | 侧倾: {:.1f}° | 落地冲击: {:.2f}{}",
+                         cc->current_slope_deg, math::to_degrees(cc->current_lean_rad),
+                         cc->landing_impact, cc->is_pivoting ? " [折返]" : ""),
+             {0.72f, 0.78f, 0.88f, 1.0f});
 
     // 控制模式切换与预设应用
     const bool is_wow = (cc->control_mode == CharacterControlMode::WowMmo);
@@ -1042,8 +1046,15 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
     if (ui.collapsing_header("移动手感参数", false)) {
         ui.slider_float("步行速度", cc->walk_speed, 0.0f, 20.0f);
         ui.slider_float("奔跑速度", cc->run_speed, 0.0f, 25.0f);
+        ui.slider_float("冲刺速度", cc->sprint_speed, 1.0f, 30.0f);
         ui.slider_float("倒退速度", cc->backward_speed, 0.0f, 15.0f);
         ui.slider_float("平移速度", cc->strafe_speed, 0.0f, 25.0f);
+        ui.checkbox("转弯侧倾", cc->enable_turn_lean);
+        if (cc->enable_turn_lean) {
+            ui.slider_float("最大侧倾角°", cc->max_lean_angle_deg, 0.0f, 25.0f);
+            ui.slider_float("侧倾平滑速度", cc->lean_smooth_speed, 1.0f, 25.0f);
+        }
+        ui.slider_float("重落地阈值 (m/s)", cc->hard_land_speed_threshold, 4.0f, 30.0f);
         ui.slider_float("加速度", cc->acceleration, 1.0f, 120.0f);
         ui.slider_float("减速度", cc->deceleration, 1.0f, 120.0f);
         ui.slider_float("空中控制率", cc->air_control, 0.0f, 1.0f);
@@ -1060,6 +1071,10 @@ void draw_character_controller_panel(ui::UiContext& ui, Scene& scene, ecs::Entit
         ui.slider_float("胶囊半高", cc->capsule_half_height, 0.1f, 4.0f);
         ui.slider_float("最大坡度 cos", cc->max_slope_cos, 0.1f, 0.99f);
         ui.slider_float("自动上台阶高度 (m)", cc->step_height, 0.0f, 1.0f);
+        ui.checkbox("下坡贴地吸附", cc->enable_slope_snap);
+        if (cc->enable_slope_snap) {
+            ui.slider_float("贴地吸附距离 (m)", cc->slope_snap_distance, 0.05f, 1.0f);
+        }
         if (ui.button("按模型包围盒适配胶囊体")) {
             (void)try_fit_entity_capsule(world, selected_entity, *cc);
         }
@@ -1439,6 +1454,12 @@ void draw_spring_arm_camera_panel(ui::UiContext& ui, Scene& scene, ecs::Entity s
         ui.slider_float("鼠标灵敏度", arm->mouse_sensitivity, 0.02f, 1.0f);
         ui.slider_float("手柄转速 (°/s)", arm->gamepad_look_speed_deg, 20.0f, 300.0f);
         ui.slider_float("滚轮缩放灵敏度", arm->zoom_sensitivity, 0.1f, 2.5f);
+        ui.slider_float("防穿墙脱离缓冲 (s)", arm->min_collision_hold_sec, 0.0f, 0.5f);
+        ui.checkbox("动态速度 FOV", arm->enable_dynamic_fov);
+        if (arm->enable_dynamic_fov) {
+            ui.slider_float("基础 FOV°", arm->base_fov_deg, 35.0f, 95.0f);
+            ui.slider_float("冲刺 FOV 增量°", arm->sprint_fov_bonus_deg, 0.0f, 25.0f);
+        }
         ui.checkbox("接收视角输入", arm->accept_input);
         ui.same_line();
         ui.checkbox("同步目标朝向", arm->sync_target_reference_yaw);

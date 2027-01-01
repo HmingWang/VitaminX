@@ -212,6 +212,7 @@ void Application::register_builtin_systems() {
                                                  const f32 qe = (input.is_key_down(platform::KeyCode::E) ? 1.0f : 0.0f) -
                                                                 (input.is_key_down(platform::KeyCode::Q) ? 1.0f : 0.0f);
                                                  cc.move_input = {0.0f, fwd};
+                                                 cc.sprint_requested = actions_.is_action_down(input, "Sprint");
                                                  if (rmb) {
                                                      cc.mouse_steer_active = true;
                                                      cc.turn_input = 0.0f;
@@ -308,6 +309,12 @@ void Application::register_builtin_systems() {
                                              }
                                          }
                                      }
+                                     if (const auto* target_cc = scene_.world().try_get<CharacterControllerComponent>(arm.target_entity)) {
+                                         if (target_cc->landing_impact > 0.35f) {
+                                             arm.camera_shake_trauma = std::max(arm.camera_shake_trauma, target_cc->landing_impact * 0.32f);
+                                         }
+                                     }
+                                     arm.camera_shake_trauma = std::max(arm.camera_shake_trauma, combat_state_.camera_shake_trauma);
                                      step_spring_arm_camera(scene_.world(), *physics_, e, tf, arm, dt);
                                  });
                          })
@@ -369,10 +376,38 @@ void Application::register_builtin_systems() {
                                  [this, &ctx, dt](ecs::Entity e, const TransformComponent& tf, AnimatorComponent& anim) {
                                      advance_animator(anim, dt);
                                      bool grounded = true;
+                                     f32 landing_drop = 0.0f;
                                      if (const auto* cc = ctx.world.try_get<CharacterControllerComponent>(e)) {
                                          grounded = cc->grounded;
+                                         landing_drop = cc->landing_impact * 0.14f;
                                      }
-                                     apply_character_ik(anim, tf, physics_.get(), dt, e, grounded);
+                                     apply_character_ik(anim, tf, physics_.get(), dt, e, grounded, landing_drop);
+                                     if (audio_ != nullptr && !anim.fired_events.empty()) {
+                                         for (const auto& ev : anim.fired_events) {
+                                             std::string lower_ev;
+                                             lower_ev.reserve(ev.size());
+                                             for (char ch : ev) {
+                                                 lower_ev.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+                                             }
+                                             if (lower_ev.find("footstep") == std::string::npos) continue;
+                                             const bool is_land = (lower_ev.find("land") != std::string::npos);
+                                             const std::string_view key = is_land ? "vx_footstep_land" : "vx_footstep_step";
+                                             audio::AudioClipHandle clip = audio_->find_clip(key);
+                                             if (!clip.is_valid()) {
+                                                 clip = audio_->register_clip(
+                                                     std::string{key},
+                                                     audio::make_impact_sfx(is_land ? 0.13f : 0.065f, 48000, is_land ? 115.0f : 165.0f));
+                                             }
+                                             if (clip.is_valid()) {
+                                                 (void)audio_->play(clip, {
+                                                     .bus = audio::AudioBus::Sfx,
+                                                     .volume = is_land ? 0.42f : 0.22f,
+                                                     .spatial = true,
+                                                     .position = tf.world_matrix.cols[3].xyz(),
+                                                 });
+                                             }
+                                         }
+                                     }
                                  });
                              ctx.world.view<AnimatorComponent>().each(
                                  [&ctx, dt](ecs::Entity e, AnimatorComponent& anim) {

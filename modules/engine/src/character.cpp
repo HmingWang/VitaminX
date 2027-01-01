@@ -1957,7 +1957,8 @@ void apply_character_ik(
     const physics::PhysicsWorld* physics,
     f32 dt,
     ecs::Entity ignore_entity,
-    bool is_grounded) {
+    bool is_grounded,
+    f32 landing_compression) {
     if (!anim.asset) return;
     const bool do_foot = anim.foot_ik.enabled && anim.foot_ik.weight > 1e-3f;
     const bool do_look = anim.look_at_ik.enabled && anim.look_at_ik.weight > 1e-3f;
@@ -2000,13 +2001,17 @@ void apply_character_ik(
         } else {
             f32 sole_offset = fik.foot_height_offset;
             if (sole_offset <= 0.0f) {
-                std::array<math::Mat4, kMaxSkinJoints> tp{}, rg{};
-                evaluate_animation_ex(sk, {}, 0.0f, tp, &rg);
-                const f32 rest_ankle_y = 0.5f * (
-                    rg[rig.map[kSlotLeftFoot]].cols[3].y +
-                    rg[rig.map[kSlotRightFoot]].cols[3].y);
-                const f32 min_y = anim.asset->bounds.is_valid() ? anim.asset->bounds.min.y : 0.0f;
-                sole_offset = std::clamp((rest_ankle_y - min_y) * scale_y, 0.03f, 0.16f);
+                if (fik.cached_sole_source != anim.asset.get() || fik.cached_sole_offset < 0.0f) {
+                    std::array<math::Mat4, kMaxSkinJoints> tp{}, rg{};
+                    evaluate_animation_ex(sk, {}, 0.0f, tp, &rg);
+                    const f32 rest_ankle_y = 0.5f * (
+                        rg[rig.map[kSlotLeftFoot]].cols[3].y +
+                        rg[rig.map[kSlotRightFoot]].cols[3].y);
+                    const f32 min_y = anim.asset->bounds.is_valid() ? anim.asset->bounds.min.y : 0.0f;
+                    fik.cached_sole_offset = std::clamp(rest_ankle_y - min_y, 0.02f, 0.25f);
+                    fik.cached_sole_source = anim.asset.get();
+                }
+                sole_offset = std::clamp(fik.cached_sole_offset * scale_y, 0.03f, 0.16f);
             }
 
             auto trace_foot = [&](usize foot_j, f32& out_dh, math::Vec3& out_normal) -> bool {
@@ -2031,7 +2036,8 @@ void apply_character_ik(
             fik.left_grounded = trace_foot(rig.map[kSlotLeftFoot], dh_l, n_l);
             fik.right_grounded = trace_foot(rig.map[kSlotRightFoot], dh_r, n_r);
 
-            const f32 target_pelvis = std::clamp(std::min(0.0f, std::min(dh_l, dh_r)), -fik.max_pelvis_drop, 0.0f) * w;
+            const f32 comp = std::clamp(std::max(landing_compression, fik.landing_pelvis_drop), 0.0f, fik.max_pelvis_drop);
+            const f32 target_pelvis = std::clamp(std::min(0.0f, std::min(dh_l, dh_r)) - comp, -fik.max_pelvis_drop, 0.0f) * w;
             fik.smoothed_pelvis_offset = math::lerp(fik.smoothed_pelvis_offset, target_pelvis, foot_alpha);
             fik.smoothed_left_offset = math::lerp(fik.smoothed_left_offset, dh_l * w, foot_alpha);
             fik.smoothed_right_offset = math::lerp(fik.smoothed_right_offset, dh_r * w, foot_alpha);
@@ -3261,9 +3267,15 @@ f32 estimate_model_yaw_offset_deg(const SkeletonAsset& asset) noexcept {
 void apply_character_rotation(
     TransformComponent& tf,
     const CharacterControllerComponent& cc) noexcept {
-    tf.set_rotation(math::Quat::from_axis_angle(
+    const math::Quat yaw_q = math::Quat::from_axis_angle(
         math::Vec3::up(),
-        cc.facing_yaw_rad + math::to_radians(cc.model_yaw_offset_deg)));
+        cc.facing_yaw_rad + math::to_radians(cc.model_yaw_offset_deg));
+    if (cc.enable_turn_lean && std::abs(cc.current_lean_rad) > 1e-4f) {
+        const math::Quat roll_q = math::Quat::from_axis_angle({0.0f, 0.0f, 1.0f}, cc.current_lean_rad);
+        tf.set_rotation((yaw_q * roll_q).normalize());
+    } else {
+        tf.set_rotation(yaw_q);
+    }
 }
 
 void apply_wow_character_preset(CharacterControllerComponent& cc) noexcept {
@@ -3685,6 +3697,8 @@ void step_character_controller(
     }
 
     bool jumped_this_step = leaped_from_water;
+    bool pivoted_this_step = false;
+    bool hard_landed_this_step = false;
     if (!leaped_from_water && cc.jump_buffer_timer > 0.0f && cc.coyote_timer > 0.0f) {
         cc.velocity.y = cc.jump_speed;
         cc.grounded = false;
@@ -3730,7 +3744,9 @@ void step_character_controller(
             move_dir = math::Vec3::zero();
         }
 
-        const f32 base_speed = (cc.walk_toggle || !cc.default_run) ? cc.walk_speed : cc.run_speed;
+    const f32 base_speed = (cc.walk_toggle || !cc.default_run)
+                               ? cc.walk_speed
+                               : ((cc.sprint_requested && fwd_in > 0.1f) ? cc.sprint_speed : cc.run_speed);
         f32 target_speed = base_speed;
         if (fwd_in < -0.1f) {
             target_speed = std::min(cc.backward_speed, base_speed);
@@ -3741,12 +3757,25 @@ void step_character_controller(
         const math::Vec2 desired_horiz{move_dir.x * target_speed, move_dir.z * target_speed};
         cc.moving_backward = (fwd_in < -0.1f && input_mag > 0.1f);
 
+        // 180° 急停折返检测（陆行接地高速反向输入）
+        const f32 cur_spd = math::length(cur_horiz);
+        const f32 des_spd = math::length(desired_horiz);
+        bool pivot_now = false;
+        if (was_grounded && cur_spd > cc.walk_speed * 0.8f && des_spd > cc.walk_speed * 0.5f) {
+            cc.move_alignment = (cur_horiz.x * desired_horiz.x + cur_horiz.y * desired_horiz.y) / (cur_spd * des_spd);
+            pivot_now = (cc.move_alignment < -0.55f);
+        } else {
+            cc.move_alignment = 1.0f;
+        }
+        pivoted_this_step = pivot_now && !cc.is_pivoting;
+        cc.is_pivoting = pivot_now;
+
         if (jumped_this_step) {
             // 起跳瞬间锁定水平动量（若当帧有输入则按当帧期望速度起跳，避免零速起跳延迟）
             cc.air_launch_velocity = (input_mag > 1e-3f) ? desired_horiz : cur_horiz;
             new_horiz = cc.air_launch_velocity;
         } else if (was_grounded) {
-            const f32 rate = (input_mag > 1e-3f) ? cc.acceleration : cc.deceleration;
+            const f32 rate = ((input_mag > 1e-3f) ? cc.acceleration : cc.deceleration) * (pivot_now ? 1.35f : 1.0f);
             new_horiz = move_towards_vec2(cur_horiz, desired_horiz, std::max(rate, 0.0f) * dt);
             cc.air_launch_velocity = new_horiz;
         } else if (cc.lock_air_momentum && cc.air_control <= 1e-4f) {
@@ -3845,23 +3874,72 @@ void step_character_controller(
         cc.gravity_scale,
         cc.step_height);
 
-    const math::Vec3 new_foot_pos = move_res.position - center_offset;
+    math::Vec3 new_foot_pos = move_res.position - center_offset;
     tf.set_position(new_foot_pos);
     cc.velocity = move_res.velocity;
     cc.grounded = move_res.grounded;
+    cc.ground_normal = move_res.ground_normal;
+
+    // 下坡贴地吸附：前帧接地且非起跳时，向下探测可行走坡面，防止高速下坡离地抖动
+    if (was_grounded && !jumped_this_step && !cc.grounded && cc.velocity.y <= 0.1f &&
+        cc.enable_slope_snap && cc.movement_mode == MovementMode::Ground && cc.slope_snap_distance > 1e-4f) {
+        const math::Vec3 probe_origin = new_foot_pos + math::Vec3{0.0f, 0.05f, 0.0f};
+        const auto hits = physics.raycast_all({probe_origin, -math::Vec3::up()},
+                                              cc.slope_snap_distance + 0.05f,
+                                              cc.collision_layer_mask,
+                                              false);
+        for (const auto& h : hits) {
+            if (ignore_entity.is_valid() && h.entity == ignore_entity) continue;
+            const f32 drop = new_foot_pos.y - h.point.y;
+            if (h.normal.y >= cc.max_slope_cos && drop > 0.0f && drop <= cc.slope_snap_distance) {
+                new_foot_pos.y = h.point.y;
+                tf.set_position(new_foot_pos);
+                cc.grounded = true;
+                cc.ground_normal = h.normal;
+                cc.velocity.y = 0.0f;
+            }
+            break;
+        }
+    }
+
     // 沿坡抬升由碰撞解算完成，接地时不把法线投影产生的向上速度带到平台。
     if ((cc.grounded && !jumped_this_step) || (shore_step && cc.velocity.y > 0.0f)) cc.velocity.y = 0.0f;
-    cc.ground_normal = move_res.ground_normal;
     cc.collision_count = move_res.collision_count;
     cc.horizontal_speed = std::hypot(cc.velocity.x, cc.velocity.z);
+    cc.current_slope_deg = math::to_degrees(std::acos(std::clamp(cc.ground_normal.y, -1.0f, 1.0f)));
+
+    // 计算转向角速度与高速转弯侧倾角
+    if (cc.has_prev_facing_yaw) {
+        cc.angular_velocity_yaw = wrap_angle_rad(cc.facing_yaw_rad - cc.prev_facing_yaw_rad) / std::max(dt, 1e-4f);
+    } else {
+        cc.angular_velocity_yaw = 0.0f;
+    }
+    cc.prev_facing_yaw_rad = cc.facing_yaw_rad;
+    cc.has_prev_facing_yaw = true;
+    const f32 max_lean_rad = math::to_radians(std::max(0.0f, cc.max_lean_angle_deg));
+    const f32 target_lean = (cc.enable_turn_lean && cc.grounded && cc.horizontal_speed > cc.walk_threshold)
+                                ? std::clamp(-cc.angular_velocity_yaw * (cc.horizontal_speed / std::max(cc.run_speed, 1.0f)) * 0.14f,
+                                             -max_lean_rad, max_lean_rad)
+                                : 0.0f;
+    const f32 lean_alpha = 1.0f - std::exp(-std::max(0.5f, cc.lean_smooth_speed) * dt);
+    cc.current_lean_rad = math::lerp(cc.current_lean_rad, target_lean, lean_alpha);
 
     if (cc.grounded) {
         if (!was_grounded && prev_air_time > 0.0f) {
             cc.last_air_duration = prev_air_time + dt;
+            const f32 impact = math::saturate((cc.peak_fall_speed - 4.5f) / std::max(2.0f, cc.hard_land_speed_threshold));
+            cc.landing_impact = std::max(cc.landing_impact, impact);
+            if (cc.peak_fall_speed >= cc.hard_land_speed_threshold) {
+                hard_landed_this_step = true;
+            }
+            cc.peak_fall_speed = 0.0f;
+        } else {
+            cc.landing_impact = std::max(0.0f, cc.landing_impact - dt * 3.8f);
         }
         cc.air_time = 0.0f;
         cc.air_launch_velocity = {cc.velocity.x, cc.velocity.z};
     } else {
+        cc.peak_fall_speed = std::max(cc.peak_fall_speed, std::max(0.0f, -cc.velocity.y));
         cc.air_time += dt;
         cc.air_launch_velocity = {cc.velocity.x, cc.velocity.z};
         const f32 rel_h = new_foot_pos.y - cc.jump_start_y;
@@ -3881,13 +3959,26 @@ void step_character_controller(
         sync_swim_pose(sm, cc);
         sync_local_velocity_params(sm, cc);
         sm.set_float("speed", cc.horizontal_speed);
+        sm.set_float("vertical_speed", cc.velocity.y);
+        sm.set_float("slope_angle_deg", cc.current_slope_deg);
+        sm.set_float("turn_rate", cc.angular_velocity_yaw);
+        sm.set_float("lean", cc.current_lean_rad);
+        sm.set_float("landing_impact", cc.landing_impact);
         sm.set_bool("moving", cc.horizontal_speed >= cc.walk_threshold);
         sm.set_bool("running", cc.horizontal_speed >= cc.run_threshold);
+        sm.set_bool("sprint", cc.sprint_requested && cc.horizontal_speed > cc.run_threshold);
+        sm.set_bool("pivoting", cc.is_pivoting);
         sm.set_bool("backward", cc.moving_backward);
         sm.set_bool("grounded", cc.grounded);
         sm.set_bool("falling", !cc.grounded && cc.velocity.y < -0.25f);
         if (jumped_this_step) {
             sm.fire_trigger("jump");
+        }
+        if (pivoted_this_step) {
+            sm.fire_trigger("pivot");
+        }
+        if (hard_landed_this_step) {
+            sm.fire_trigger("hard_land");
         }
         if (cc.attack_requested) {
             sm.fire_trigger("attack");
@@ -3934,7 +4025,9 @@ void step_spring_arm_camera(
                     arm.yaw_deg = wrap_angle_deg_signed(arm.yaw_deg + math::to_degrees(delta_facing));
                 }
             }
-            if (arm.auto_follow_behind && target_cc->horizontal_speed > 0.15f && dt > 0.0f) {
+            const bool has_valid_lock_on =
+                arm.lock_on_target.is_valid() && world.try_get<TransformComponent>(arm.lock_on_target) != nullptr;
+            if (arm.auto_follow_behind && !has_valid_lock_on && target_cc->horizontal_speed > 0.15f && dt > 0.0f) {
                 const f32 behind_yaw_deg = wrap_angle_deg_signed(
                     math::to_degrees(target_cc->facing_yaw_rad) - 180.0f);
                 const f32 diff = wrap_angle_deg_signed(behind_yaw_deg - arm.yaw_deg);
@@ -3964,12 +4057,34 @@ void step_spring_arm_camera(
         arm.smoothed_pivot = desired_pivot;
         arm.smoothed_target_arm_length = target_arm_len;
         arm.current_arm_length = target_arm_len;
+        arm.held_collision_len = target_arm_len;
+        if (!arm.initialized) {
+            if (const auto* cam_comp = world.try_get<CameraComponent>(camera_entity)) {
+                arm.base_fov_deg = cam_comp->fov_y_deg;
+                arm.current_fov_deg = cam_comp->fov_y_deg;
+            }
+        }
         arm.initialized = true;
     } else {
         const f32 alpha = 1.0f - std::exp(-std::max(arm.follow_stiffness, 0.0f) * dt);
         arm.smoothed_pivot = math::lerp(arm.smoothed_pivot, desired_pivot, alpha);
         const f32 zoom_alpha = 1.0f - std::exp(-std::max(arm.zoom_smooth_speed, 0.0f) * dt);
         arm.smoothed_target_arm_length = math::lerp(arm.smoothed_target_arm_length, target_arm_len, zoom_alpha);
+    }
+
+    // 软锁敌平滑转向（玩家拖动鼠标环绕或转向时让位于手动输入）
+    if (arm.lock_on_target.is_valid() && !arm.orbit_dragging && !arm.steer_dragging && dt > 0.0f) {
+        if (const auto* lock_tf = world.try_get<TransformComponent>(arm.lock_on_target)) {
+            const math::Vec3 lock_pos = lock_tf->render_matrix().cols[3].xyz();
+            const math::Vec3 delta_xz = lock_pos - arm.smoothed_pivot;
+            if (delta_xz.x * delta_xz.x + delta_xz.z * delta_xz.z > 0.04f) {
+                const f32 desired_yaw_deg = math::to_degrees(std::atan2(-delta_xz.x, -delta_xz.z));
+                const f32 diff = wrap_angle_deg_signed(desired_yaw_deg - arm.yaw_deg);
+                const f32 lock_alpha = 1.0f - std::exp(-std::max(0.5f, arm.lock_on_blend_speed) * dt);
+                arm.yaw_deg = wrap_angle_deg_signed(arm.yaw_deg + diff * lock_alpha);
+                arm.user_orbit_offset_active = false;
+            }
+        }
     }
 
     const f32 effective_target_arm_len = std::clamp(arm.smoothed_target_arm_length, lo_arm, hi_arm);
@@ -4023,9 +4138,15 @@ void step_spring_arm_camera(
         arm.hit_distance = min_dist;
         const f32 hard_min = std::min(0.35f, lo_arm);
         desired_len = std::clamp(min_dist - arm.probe_radius, hard_min, effective_target_arm_len);
+        arm.held_collision_len = desired_len;
+        arm.collision_hold_timer = std::max(0.0f, arm.min_collision_hold_sec);
     } else {
         arm.collision_hit = false;
         arm.hit_distance = effective_target_arm_len;
+        if (arm.collision_hold_timer > 0.0f && dt > 0.0f) {
+            arm.collision_hold_timer = std::max(0.0f, arm.collision_hold_timer - dt);
+            desired_len = std::min(desired_len, arm.held_collision_len);
+        }
     }
 
     if (dt <= 0.0f) {
@@ -4036,7 +4157,38 @@ void step_spring_arm_camera(
         arm.current_arm_length = math::lerp(arm.current_arm_length, desired_len, alpha);
     }
 
-    cam_tf.local.position = pivot - fwd * arm.current_arm_length;
+    // 微震偏移叠加（战斗受击与重落地共用）
+    math::Vec3 shake_offset = math::Vec3::zero();
+    if (arm.camera_shake_trauma > 1e-4f && dt > 0.0f) {
+        arm.camera_shake_time += dt;
+        const f32 s = arm.camera_shake_trauma * arm.camera_shake_trauma;
+        shake_offset = right * (std::sin(arm.camera_shake_time * 47.0f) * 0.08f * s) +
+                       up * (std::cos(arm.camera_shake_time * 61.0f) * 0.06f * s);
+        arm.camera_shake_trauma = std::max(0.0f, arm.camera_shake_trauma - dt * 2.2f);
+    }
+
+    // 动态速度 FOV（冲刺/飞行时平滑拉宽增强速度感）
+    if (arm.enable_dynamic_fov && target_cc != nullptr) {
+        f32 bonus_ratio = 0.0f;
+        if (target_cc->movement_mode == MovementMode::Flying && target_cc->horizontal_speed > 2.0f) {
+            bonus_ratio = math::saturate(target_cc->horizontal_speed / std::max(target_cc->fly_speed, 1.0f));
+        } else if (target_cc->horizontal_speed > target_cc->run_speed + 0.1f) {
+            const f32 denom = std::max(1.0f, target_cc->sprint_speed - target_cc->run_speed);
+            bonus_ratio = math::saturate((target_cc->horizontal_speed - target_cc->run_speed) / denom);
+        }
+        const f32 target_fov = arm.base_fov_deg + arm.sprint_fov_bonus_deg * bonus_ratio;
+        if (dt <= 0.0f) {
+            arm.current_fov_deg = target_fov;
+        } else {
+            const f32 fov_alpha = 1.0f - std::exp(-std::max(0.5f, arm.fov_smooth_speed) * dt);
+            arm.current_fov_deg = math::lerp(arm.current_fov_deg, target_fov, fov_alpha);
+        }
+        if (auto* cam_comp = world.try_get<CameraComponent>(camera_entity)) {
+            cam_comp->fov_y_deg = arm.current_fov_deg;
+        }
+    }
+
+    cam_tf.local.position = pivot - fwd * arm.current_arm_length + shake_offset;
     math::Mat3 rot_m{};
     rot_m.cols[0] = right;
     rot_m.cols[1] = up;

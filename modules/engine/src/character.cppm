@@ -141,6 +141,12 @@ struct CharacterControllerComponent {
     bool camera_relative_movement{true};
     bool use_blend_space{false};
     f32 sprint_speed{10.0f};
+    bool enable_turn_lean{true};       // 高速转向时身体自然侧倾
+    f32 max_lean_angle_deg{12.0f};
+    f32 lean_smooth_speed{10.0f};
+    bool enable_slope_snap{true};      // 下坡奔跑贴地吸附，防离地抖动
+    f32 slope_snap_distance{0.35f};
+    f32 hard_land_speed_threshold{10.0f}; // 触发 hard_land 的峰值下落速度阈值（m/s）
 
     // 可选手动覆写动作剪辑名称（空串表示按规则自动匹配）
     std::string idle_clip_name{};
@@ -206,6 +212,15 @@ struct CharacterControllerComponent {
     f32 last_jump_peak_height{0.0f};
     f32 last_air_duration{0.0f};
     u32 collision_count{0};
+    f32 current_lean_rad{0.0f};
+    f32 angular_velocity_yaw{0.0f};
+    f32 prev_facing_yaw_rad{0.0f};
+    bool has_prev_facing_yaw{false};
+    f32 current_slope_deg{0.0f};
+    f32 move_alignment{1.0f};
+    bool is_pivoting{false};
+    f32 peak_fall_speed{0.0f};
+    f32 landing_impact{0.0f};
 
     // 保存两个物理步的显示高度，传送时丢弃旧样本。
     f32 previous_visual_y{};
@@ -298,6 +313,13 @@ struct SpringArmCameraComponent {
     bool accept_input{true};
     bool sync_target_reference_yaw{true};
     bool preview_in_editor{true};
+    bool enable_dynamic_fov{true};
+    f32 base_fov_deg{58.0f};
+    f32 sprint_fov_bonus_deg{8.0f};
+    f32 fov_smooth_speed{6.0f};
+    f32 min_collision_hold_sec{0.12f}; // 障碍物脱离后短暂停留缓冲，防止掠过柱子时抽搐
+    ecs::Entity lock_on_target{ecs::Entity::invalid()};
+    f32 lock_on_blend_speed{6.0f};
 
     // 运行态
     bool orbit_dragging{false};
@@ -311,6 +333,11 @@ struct SpringArmCameraComponent {
     bool initialized{false};
     bool collision_hit{false};
     f32 hit_distance{6.8f};
+    f32 current_fov_deg{58.0f};
+    f32 collision_hold_timer{0.0f};
+    f32 held_collision_len{6.8f};
+    f32 camera_shake_trauma{0.0f};
+    f32 camera_shake_time{0.0f};
 
     void add_look_delta(f32 delta_yaw_deg, f32 delta_pitch_deg) noexcept {
         yaw_deg += delta_yaw_deg;
@@ -469,7 +496,8 @@ void apply_character_ik(
     const physics::PhysicsWorld* physics,
     f32 dt,
     ecs::Entity ignore_entity = ecs::Entity::invalid(),
-    bool is_grounded = true);
+    bool is_grounded = true,
+    f32 landing_compression = 0.0f);
 
 // 生成 13 骨骼战斗人形演示角色（含 12 个动作，支持三段跳、战斗和游泳，可自定义铠甲主色）
 SkeletonAsset make_demo_combat_humanoid(math::Color armor_color = {0.22f, 0.62f, 0.90f, 1.0f});

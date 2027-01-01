@@ -653,6 +653,12 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             cc_obj.set("camera_relative_movement", cc->camera_relative_movement);
             cc_obj.set("use_blend_space", cc->use_blend_space);
             cc_obj.set("sprint_speed", static_cast<f64>(cc->sprint_speed));
+            cc_obj.set("enable_turn_lean", cc->enable_turn_lean);
+            cc_obj.set("max_lean_angle_deg", static_cast<f64>(cc->max_lean_angle_deg));
+            cc_obj.set("lean_smooth_speed", static_cast<f64>(cc->lean_smooth_speed));
+            cc_obj.set("enable_slope_snap", cc->enable_slope_snap);
+            cc_obj.set("slope_snap_distance", static_cast<f64>(cc->slope_snap_distance));
+            cc_obj.set("hard_land_speed_threshold", static_cast<f64>(cc->hard_land_speed_threshold));
             cc_obj.set("idle_clip_name", cc->idle_clip_name);
             cc_obj.set("walk_clip_name", cc->walk_clip_name);
             cc_obj.set("run_clip_name", cc->run_clip_name);
@@ -711,6 +717,10 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             arm_obj.set("accept_input", arm->accept_input);
             arm_obj.set("sync_target_reference_yaw", arm->sync_target_reference_yaw);
             arm_obj.set("preview_in_editor", arm->preview_in_editor);
+            arm_obj.set("enable_dynamic_fov", arm->enable_dynamic_fov);
+            arm_obj.set("base_fov_deg", static_cast<f64>(arm->base_fov_deg));
+            arm_obj.set("sprint_fov_bonus_deg", static_cast<f64>(arm->sprint_fov_bonus_deg));
+            arm_obj.set("min_collision_hold_sec", static_cast<f64>(arm->min_collision_hold_sec));
             item.set("spring_arm_camera", std::move(arm_obj));
         }
 
@@ -1585,6 +1595,12 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_bool("camera_relative_movement", cc.camera_relative_movement);
             load_bool("use_blend_space", cc.use_blend_space);
             load_f32("sprint_speed", cc.sprint_speed);
+            load_bool("enable_turn_lean", cc.enable_turn_lean);
+            load_f32("max_lean_angle_deg", cc.max_lean_angle_deg);
+            load_f32("lean_smooth_speed", cc.lean_smooth_speed);
+            load_bool("enable_slope_snap", cc.enable_slope_snap);
+            load_f32("slope_snap_distance", cc.slope_snap_distance);
+            load_f32("hard_land_speed_threshold", cc.hard_land_speed_threshold);
             auto load_str = [&](std::string_view key, std::string& dst) {
                 if (const auto* jv = cc_val->find(key)) {
                     if (auto s = jv->as_string()) dst = std::string{*s};
@@ -1671,6 +1687,12 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             load_bool("accept_input", arm.accept_input);
             load_bool("sync_target_reference_yaw", arm.sync_target_reference_yaw);
             load_bool("preview_in_editor", arm.preview_in_editor);
+            load_bool("enable_dynamic_fov", arm.enable_dynamic_fov);
+            load_f32("base_fov_deg", arm.base_fov_deg);
+            load_f32("sprint_fov_bonus_deg", arm.sprint_fov_bonus_deg);
+            load_f32("min_collision_hold_sec", arm.min_collision_hold_sec);
+            arm.current_fov_deg = arm.base_fov_deg;
+            arm.held_collision_len = arm.arm_length;
             arm.current_arm_length = arm.arm_length;
             arm.smoothed_target_arm_length = arm.arm_length;
             arm.hit_distance = arm.arm_length;
