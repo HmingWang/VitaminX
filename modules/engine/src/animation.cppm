@@ -819,6 +819,9 @@ void add_spring_impulse(
     const math::Mat4& world_matrix,
     math::Vec3 world_impulse) noexcept;
 
+// 自动统一校准多部位角色皮肤子网格（脸/颈/躯干/手臂/腿部）的色温亮度与粗糙度中位数
+void calibrate_character_skin_submeshes(SkeletonAsset& asset);
+
 // 带二进制磁盘缓存（.vxskin）的 glTF / FBX 蒙皮资产加载器（命中则跳过解析，未命中自动写入）
 Result<SkinnedLoadResult> load_gltf_skinned_asset_cached(
     io::VirtualFileSystem& vfs,

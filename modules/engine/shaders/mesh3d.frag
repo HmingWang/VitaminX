@@ -210,11 +210,11 @@ vec3 eval_skin_brdf(
 
     float nl_low = dot(N_low, L);
     float nl_std = max(nl_low, 0.0);
-    vec3 wrap = vec3(0.22, 0.11, 0.05) * (0.55 + 0.45 * curvature) * skin_weight;
+    vec3 wrap = vec3(0.28, 0.15, 0.07) * (0.55 + 0.45 * curvature) * skin_weight;
     vec3 nl_wrap = clamp((vec3(nl_low) + wrap) / (vec3(1.0) + wrap), 0.0, 1.0);
     vec3 diff_lobe = mix(vec3(nl_std), nl_wrap * nl_wrap * (3.0 - 2.0 * nl_wrap), 0.45 * skin_weight);
-    float terminator = exp(-abs(nl_low) * 6.5) * (0.40 + 0.60 * curvature) * skin_weight;
-    vec3 sss_band = vec3(0.08, 0.022, 0.008) * terminator;
+    float terminator = exp(-abs(nl_low) * 5.8) * (0.40 + 0.60 * curvature) * skin_weight;
+    vec3 sss_band = vec3(0.11, 0.032, 0.012) * terminator;
 
     float sh = clamp(shadow_factor, 0.0, 1.0);
     vec3 sh_sss = mix(vec3(sh), vec3(pow(sh, 0.88), pow(sh, 0.94), sh), skin_weight * 0.6);
@@ -553,19 +553,29 @@ void main() {
     vec3 env_albedo = albedo;
 
     vec3 ambient;
+    vec3 ground_bounce = u_scene.dir_light_color_ambient.rgb *
+                         (0.14 * max(Ld.y, 0.0) * env_strength * (0.55 - 0.45 * N_env.y));
     if (u_scene.env_params.w > 0.5) {
         vec3 irradiance = texture(u_ibl_irradiance, dir_to_equirect_uv(is_skin ? N_low : N_env)).rgb;
+        if (is_skin) {
+            float irr_luma = dot(irradiance, vec3(0.2126, 0.7152, 0.0722));
+            irradiance = mix(irradiance, vec3(irr_luma) * vec3(1.04, 0.99, 0.94), 0.32 * (1.0 - metallic));
+        }
         vec3 prefiltered = sample_prefiltered_ibl(R, rough_env);
         vec2 brdf = texture(u_ibl_brdf_lut, vec2(NdotV, rough_env)).rg;
-        vec3 diffuse = irradiance * env_albedo;
+        vec3 diffuse = (irradiance * (0.58 * env_strength) + ground_bounce) * env_albedo;
         vec3 specular = prefiltered * (F_env * brdf.x + brdf.y) * (is_hair ? 0.65 : (is_eye ? 1.25 : 1.0));
-        ambient = (kD_env * diffuse * (0.45 * env_strength) + specular * env_strength +
+        ambient = (kD_env * diffuse + specular * env_strength +
                    kD_env * env_albedo * u_scene.dir_light_color_ambient.w * 0.35) * ao;
     } else {
         vec3 irradiance = sample_sky_ibl(is_skin ? N_low : N_env, Ld);
+        if (is_skin) {
+            float irr_luma = dot(irradiance, vec3(0.2126, 0.7152, 0.0722));
+            irradiance = mix(irradiance, vec3(irr_luma) * vec3(1.04, 0.99, 0.94), 0.32 * (1.0 - metallic));
+        }
         vec3 prefiltered = sample_sky_ibl(R, Ld);
         float spec_fade = clamp(1.0 - rough_env * 0.85, 0.12, 1.0) * (is_hair ? 0.65 : (is_eye ? 1.25 : 1.0));
-        ambient = (kD_env * env_albedo * (u_scene.dir_light_color_ambient.w + irradiance * env_strength * 0.35) +
+        ambient = (kD_env * env_albedo * (u_scene.dir_light_color_ambient.w + irradiance * env_strength * 0.45 + ground_bounce) +
                    F_env * prefiltered * env_strength * spec_fade * 0.65) * ao;
     }
 

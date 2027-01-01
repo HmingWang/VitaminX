@@ -429,6 +429,7 @@ Result<SkeletonAsset> decode_fbx(const io::VirtualFileSystem& vfs, std::string_v
                 break;
             }
         }
+        calibrate_character_skin_submeshes(result);
         return result;
     }
     if (result.clips.empty()) return err(ErrorCode::InvalidArgument, "FBX 中没有可用的骨骼动作");

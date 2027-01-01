@@ -161,7 +161,7 @@ void main() {
     vec3 current = film(col);
     float luminance = dot(current,vec3(0.2126,0.7152,0.0722));
     current = mix(vec3(luminance),current,pc.lens.z);
-    current *= mix(vec3(0.955,0.985,1.036),vec3(1.03,1.008,0.974),luminance);
+    current *= mix(vec3(0.985,0.995,1.012),vec3(1.015,1.004,0.990),luminance);
     if (pc.effects.w>0.5 && !water_pixel) {
         // 运动边界不能双线性混合不同实体的速度。静态像素仍由深度重建。
         vec4 mv = pc.effects.w>1.5 ? texelFetch(u_motion, ivec2(gl_FragCoord.xy), 0) : vec4(0);

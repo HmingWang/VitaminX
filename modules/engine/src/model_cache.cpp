@@ -14,7 +14,7 @@ namespace {
 // 本机派生缓存，只包含当前渲染路径使用的材质字段与贴图。布局或滤波算法变化时升级版本。
 constexpr u32 cache_version = 3;
 constexpr u32 cache_magic = 0x444d5856;
-constexpr u32 skin_cache_version = 2;
+constexpr u32 skin_cache_version = 3;
 constexpr u32 skin_cache_magic = 0x4b535856; // "VXSK"
 constexpr usize max_entries = 65536;
 constexpr usize max_skin_verts = 8'000'000;

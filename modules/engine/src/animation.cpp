@@ -5436,7 +5436,141 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
         }
     }
 
+    // 自动统一校准多部位皮肤子网格的色温亮度与粗糙度，消除脸部/颈部/躯干/四肢自带贴图色差
+    calibrate_character_skin_submeshes(asset);
+
     return asset;
+}
+
+void calibrate_character_skin_submeshes(SkeletonAsset& asset) {
+    if (asset.submeshes.size() < 2u || asset.vertices.empty() || asset.indices.empty()) {
+        return;
+    }
+
+    auto srgb_to_linear = [](u8 v) noexcept -> f32 {
+        const f32 x = static_cast<f32>(v) / 255.0f;
+        return x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f);
+    };
+    auto median_of = [](std::vector<f32>& vals) -> f32 {
+        if (vals.empty()) return 0.0f;
+        const usize mid = vals.size() / 2u;
+        std::nth_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(mid), vals.end());
+        return vals[mid];
+    };
+
+    struct SkinPartStats {
+        usize submesh_idx{0};
+        f32 med_r{0.0f};
+        f32 med_g{0.0f};
+        f32 med_b{0.0f};
+        f32 med_rough{0.55f};
+        bool has_rough{false};
+    };
+
+    std::vector<SkinPartStats> parts;
+    std::vector<f32> rs, gs, bs, rgs;
+
+    for (usize si = 0; si < asset.submeshes.size(); ++si) {
+        const auto& sm = asset.submeshes[si];
+        if (sm.shading_model != SurfaceShadingModel::Skin) continue;
+        if (sm.albedo_image < 0 || static_cast<usize>(sm.albedo_image) >= asset.images.size()) continue;
+        const auto& albedo_img = asset.images[static_cast<usize>(sm.albedo_image)];
+        if (!albedo_img.is_valid()) continue;
+        if (sm.index_count == 0u || static_cast<usize>(sm.index_offset) + sm.index_count > asset.indices.size()) {
+            continue;
+        }
+
+        const ImageData* mr_img = nullptr;
+        if (sm.mr_image >= 0 && static_cast<usize>(sm.mr_image) < asset.images.size()) {
+            const auto& cand = asset.images[static_cast<usize>(sm.mr_image)];
+            if (cand.is_valid()) mr_img = &cand;
+        }
+
+        rs.clear();
+        gs.clear();
+        bs.clear();
+        rgs.clear();
+
+        const usize max_samples = 4096u;
+        const usize step = std::max<usize>(1u, static_cast<usize>(sm.index_count) / max_samples);
+        const usize end_idx = static_cast<usize>(sm.index_offset) + static_cast<usize>(sm.index_count);
+        for (usize ii = sm.index_offset; ii < end_idx; ii += step) {
+            const u32 vi = asset.indices[ii];
+            if (vi >= asset.vertices.size()) continue;
+            const math::Vec2 uv = asset.vertices[vi].uv;
+            const f32 fu = uv.x - std::floor(uv.x);
+            const f32 fv = uv.y - std::floor(uv.y);
+            const u32 px = std::min(albedo_img.width - 1u, static_cast<u32>(fu * static_cast<f32>(albedo_img.width - 1u)));
+            const u32 py = std::min(albedo_img.height - 1u, static_cast<u32>(fv * static_cast<f32>(albedo_img.height - 1u)));
+            const usize off = (static_cast<usize>(py) * albedo_img.width + px) * 4u;
+            if (off + 3u >= albedo_img.rgba8.size()) continue;
+            if (albedo_img.rgba8[off + 3u] < 128u) continue;
+
+            const f32 lr = srgb_to_linear(albedo_img.rgba8[off + 0u]) * sm.base_color.r;
+            const f32 lg = srgb_to_linear(albedo_img.rgba8[off + 1u]) * sm.base_color.g;
+            const f32 lb = srgb_to_linear(albedo_img.rgba8[off + 2u]) * sm.base_color.b;
+            const f32 luma = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
+            if (luma < 0.04f) continue; // 跳过眼窝、黑斑与 UV 背景暗角
+
+            rs.push_back(lr);
+            gs.push_back(lg);
+            bs.push_back(lb);
+
+            if (mr_img != nullptr) {
+                const u32 mx = std::min(mr_img->width - 1u, static_cast<u32>(fu * static_cast<f32>(mr_img->width - 1u)));
+                const u32 my = std::min(mr_img->height - 1u, static_cast<u32>(fv * static_cast<f32>(mr_img->height - 1u)));
+                const usize moff = (static_cast<usize>(my) * mr_img->width + mx) * 4u;
+                if (moff + 1u < mr_img->rgba8.size()) {
+                    const f32 eff_r = (static_cast<f32>(mr_img->rgba8[moff + 1u]) / 255.0f) * sm.roughness;
+                    rgs.push_back(std::clamp(eff_r, 0.04f, 1.0f));
+                }
+            } else {
+                rgs.push_back(std::clamp(sm.roughness, 0.04f, 1.0f));
+            }
+        }
+
+        if (rs.size() < 8u) continue;
+        parts.push_back(SkinPartStats{
+            .submesh_idx = si,
+            .med_r = median_of(rs),
+            .med_g = median_of(gs),
+            .med_b = median_of(bs),
+            .med_rough = rgs.empty() ? sm.roughness : median_of(rgs),
+            .has_rough = !rgs.empty(),
+        });
+    }
+
+    if (parts.size() < 2u) return;
+
+    std::vector<f32> ref_rs, ref_gs, ref_bs, ref_rgs;
+    ref_rs.reserve(parts.size());
+    ref_gs.reserve(parts.size());
+    ref_bs.reserve(parts.size());
+    ref_rgs.reserve(parts.size());
+    for (const auto& p : parts) {
+        ref_rs.push_back(p.med_r);
+        ref_gs.push_back(p.med_g);
+        ref_bs.push_back(p.med_b);
+        if (p.has_rough) ref_rgs.push_back(p.med_rough);
+    }
+    const f32 ref_r = median_of(ref_rs);
+    const f32 ref_g = median_of(ref_gs);
+    const f32 ref_b = median_of(ref_bs);
+    const f32 ref_rough = ref_rgs.empty() ? 0.55f : median_of(ref_rgs);
+
+    for (const auto& p : parts) {
+        auto& sm = asset.submeshes[p.submesh_idx];
+        const f32 gain_r = std::clamp(ref_r / std::max(p.med_r, 0.02f), 0.80f, 1.28f);
+        const f32 gain_g = std::clamp(ref_g / std::max(p.med_g, 0.02f), 0.80f, 1.28f);
+        const f32 gain_b = std::clamp(ref_b / std::max(p.med_b, 0.02f), 0.80f, 1.28f);
+        sm.base_color.r *= gain_r;
+        sm.base_color.g *= gain_g;
+        sm.base_color.b *= gain_b;
+        if (p.has_rough) {
+            const f32 rough_gain = std::clamp(ref_rough / std::max(p.med_rough, 0.05f), 0.80f, 1.25f);
+            sm.roughness = std::clamp(sm.roughness * rough_gain, 0.25f, 0.95f);
+        }
+    }
 }
 
 Result<SkeletonAsset> load_gltf_animation_library(

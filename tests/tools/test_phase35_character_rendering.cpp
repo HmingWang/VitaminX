@@ -115,4 +115,72 @@ const test::TestRegistrar kFacialAndRimJsonRoundtrip{
         test::expect_true(ra.facial.active_preset == FacialPreset::Happy);
     }};
 
+const test::TestRegistrar kSkinSubmeshCalibration{
+    "tools", "phase35_skin_submesh_calibration", [] {
+        SkeletonAsset asset{};
+        // 构造 32 顶点/索引（3 个子网格：偏暗头部皮肤、正常身体皮肤、偏亮手臂皮肤，外加非皮肤服装）
+        auto push_quad_uv = [&](u32 base_v) {
+            for (u32 i = 0; i < 12; ++i) {
+                SkinnedVertex3D v{};
+                v.uv = {0.5f, 0.5f};
+                asset.vertices.push_back(v);
+                asset.indices.push_back(base_v + i);
+            }
+        };
+        auto make_solid_img = [](u8 r, u8 g, u8 b) {
+            ImageData img{};
+            img.width = 4;
+            img.height = 4;
+            img.rgba8.resize(4 * 4 * 4);
+            for (usize i = 0; i < 16; ++i) {
+                img.rgba8[i * 4 + 0] = r;
+                img.rgba8[i * 4 + 1] = g;
+                img.rgba8[i * 4 + 2] = b;
+                img.rgba8[i * 4 + 3] = 255;
+            }
+            return img;
+        };
+
+        asset.images.push_back(make_solid_img(155, 125, 112)); // 0: 偏暗头部
+        asset.images.push_back(make_solid_img(198, 160, 148)); // 1: 基准身体
+        asset.images.push_back(make_solid_img(218, 180, 170)); // 2: 偏亮手臂
+        asset.images.push_back(make_solid_img(45, 44, 43));    // 3: 服装（非皮肤）
+
+        push_quad_uv(0);
+        asset.submeshes.push_back(SkinnedSubMesh{
+            .index_offset = 0, .index_count = 12,
+            .base_color = {1.0f, 1.0f, 1.0f, 1.0f}, .roughness = 0.72f,
+            .shading_model = SurfaceShadingModel::Skin, .albedo_image = 0,
+        });
+        push_quad_uv(12);
+        asset.submeshes.push_back(SkinnedSubMesh{
+            .index_offset = 12, .index_count = 12,
+            .base_color = {1.0f, 1.0f, 1.0f, 1.0f}, .roughness = 0.56f,
+            .shading_model = SurfaceShadingModel::Skin, .albedo_image = 1,
+        });
+        push_quad_uv(24);
+        asset.submeshes.push_back(SkinnedSubMesh{
+            .index_offset = 24, .index_count = 12,
+            .base_color = {1.0f, 1.0f, 1.0f, 1.0f}, .roughness = 0.52f,
+            .shading_model = SurfaceShadingModel::Skin, .albedo_image = 2,
+        });
+        push_quad_uv(36);
+        asset.submeshes.push_back(SkinnedSubMesh{
+            .index_offset = 36, .index_count = 12,
+            .base_color = {1.0f, 1.0f, 1.0f, 1.0f}, .roughness = 0.85f,
+            .shading_model = SurfaceShadingModel::Cloth, .albedo_image = 3,
+        });
+
+        calibrate_character_skin_submeshes(asset);
+
+        // 偏暗头部应被提亮且粗糙度向中位数靠拢，偏亮手臂应被压暗，基准身体基本不变，服装完全不变
+        test::expect_true(asset.submeshes[0].base_color.r > 1.15f);
+        test::expect_true(asset.submeshes[0].roughness < 0.70f);
+        test::expect_near(asset.submeshes[1].base_color.r, 1.0f, 1e-3f);
+        test::expect_near(asset.submeshes[1].roughness, 0.56f, 1e-3f);
+        test::expect_true(asset.submeshes[2].base_color.r < 0.90f);
+        test::expect_near(asset.submeshes[3].base_color.r, 1.0f, 1e-4f);
+        test::expect_near(asset.submeshes[3].roughness, 0.85f, 1e-4f);
+    }};
+
 } // namespace
