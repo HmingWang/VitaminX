@@ -365,6 +365,7 @@ void Application::register_builtin_systems() {
     schedule_.add_system(ecs::Stage::Update, "engine.combat_update",
                          [this](ecs::SystemContext& ctx) {
                              step_combat_system(scene_, combat_state_, static_cast<f32>(ctx.dt), audio_.get(), physics_.get());
+                             step_rpg_system(scene_, rpg_items_, static_cast<f32>(ctx.dt), rpg_rng_, &combat_state_);
                          })
         .exclusive();
 

@@ -245,6 +245,8 @@ struct CombatantComponent {
     f32 hit_direction_angle_deg{0.0f};
     u32 combo_hit_count{0};
     f32 combo_decay_timer{0.0f};
+    f32 attack_power{0.0f};
+    ecs::Entity last_attacker{ecs::Entity::invalid()};
 
     std::string_view combo_rank() const noexcept {
         if (combo_hit_count >= 40u) return "SSS";

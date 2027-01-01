@@ -61,6 +61,7 @@ target_sources(vx_engine
                 src/overlay.cppm
                 src/editor.cppm
                 src/combat.cppm
+                src/rpg.cppm
                 src/world_streaming.cppm
                 src/game_hud.cppm
                 src/script_api.cppm
@@ -90,6 +91,7 @@ target_sources(vx_engine
         src/overlay.cpp
         src/editor.cpp
         src/combat.cpp
+        src/rpg.cpp
         src/world_streaming.cpp
         src/game_hud.cpp
         src/script_api.cpp

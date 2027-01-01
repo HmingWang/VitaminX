@@ -33,6 +33,7 @@ import :assets;
 import :character;
 import :scene;
 import :combat;
+import :rpg;
 import :world_streaming;
 import :renderer;
 import :hot_reload;
@@ -144,6 +145,8 @@ public:
     const platform::InputActionMap& actions() const noexcept { return actions_; }
     CombatSystemState& combat_state() noexcept { return combat_state_; }
     const CombatSystemState& combat_state() const noexcept { return combat_state_; }
+    ItemDatabase& rpg_items() noexcept { return rpg_items_; }
+    const ItemDatabase& rpg_items() const noexcept { return rpg_items_; }
     SeamlessWorldManager& seamless_world() noexcept { return seamless_world_; }
     const SeamlessWorldManager& seamless_world() const noexcept { return seamless_world_; }
     AsyncAssetLoader& async_loader() noexcept { return *async_loader_; }
@@ -194,6 +197,8 @@ private:
     ScriptEventBus script_events_{};
     platform::InputActionMap actions_{};
     CombatSystemState combat_state_{};
+    ItemDatabase rpg_items_{make_default_rpg_item_database()};
+    u32 rpg_rng_{0x517cc1b7u};
     SeamlessWorldManager seamless_world_{};
     std::unique_ptr<AsyncAssetLoader> async_loader_{};
     ecs::Entity inspected_entity_{ecs::Entity::invalid()};

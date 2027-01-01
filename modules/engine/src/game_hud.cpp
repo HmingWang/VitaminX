@@ -491,6 +491,29 @@ GameHudStats render_wow_combat_hud(
         }
     }
 
+    // 8e. RPG 经验进度条与金币/技能点摘要（紧贴底部边缘，不遮挡技能栏）
+    if (cfg.show_action_bar && player_entity.is_valid() && world.alive(player_entity)) {
+        if (const auto* inv = world.try_get<InventoryComponent>(player_entity)) {
+            const f32 xpw = std::min(420.0f, vp_size.x - 36.0f);
+            const f32 xph = 14.0f;
+            const math::Vec2 xmin{vp_origin.x + (vp_size.x - xpw) * 0.5f, vp_origin.y + vp_size.y - xph - 4.0f};
+            const math::Vec2 xmax{xmin.x + xpw, xmin.y + xph};
+            const f32 xp_ratio = inv->xp_to_next_level > 0u
+                                     ? std::clamp(static_cast<f32>(inv->xp) / static_cast<f32>(inv->xp_to_next_level), 0.0f, 1.0f)
+                                     : 0.0f;
+            ui.draw_rect_filled(xmin, xmax, {0.05f, 0.06f, 0.10f, 0.88f}, 3.0f);
+            if (xp_ratio > 0.001f) {
+                ui.draw_rect_filled(xmin, {xmin.x + xpw * xp_ratio, xmax.y}, {0.58f, 0.34f, 0.92f, 0.92f}, 3.0f);
+            }
+            ui.draw_rect(xmin, xmax, {0.72f, 0.58f, 0.96f, 0.82f}, 3.0f, 1.0f);
+            const std::string xp_txt = std::format("Lv.{}  XP {}/{}  金币 {}  技能点 {}",
+                                                   inv->level, inv->xp, inv->xp_to_next_level, inv->gold, inv->skill_points);
+            const math::Vec2 tsz = ui.calc_text_size(xp_txt);
+            ui.draw_text_at({xmin.x + (xpw - tsz.x) * 0.5f, xmin.y + (xph - tsz.y) * 0.5f},
+                            xp_txt, {0.98f, 0.96f, 1.0f, 0.98f});
+        }
+    }
+
     // 后绘制的控件优先接收鼠标，按技能标识绑定，调整槽位顺序时不会串招。
     if (player_cc) {
         const auto mouse = ui.mouse_pos();

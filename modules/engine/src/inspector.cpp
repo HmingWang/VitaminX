@@ -1380,6 +1380,119 @@ void draw_combat_enemy_ai_panel(ui::UiContext& ui, Scene& scene, ecs::Entity sel
     ui.pop_id();
 }
 
+void draw_inventory_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selected_entity) {
+    auto& world = scene.world();
+    auto* inv = world.try_get<InventoryComponent>(selected_entity);
+    if (!inv) return;
+
+    ui.push_id("InventoryComponent");
+    if (!ui.collapsing_header("InventoryComponent（RPG 背包与成长）", true)) {
+        ui.pop_id();
+        return;
+    }
+
+    static const ItemDatabase kDefaultDb = make_default_rpg_item_database();
+    ui.label(std::format("Lv.{} | XP {}/{} | 金币 {} | 技能点 {} | 攻击力 +{:.1f}",
+                         inv->level, inv->xp, inv->xp_to_next_level,
+                         inv->gold, inv->skill_points, inv->attack_power),
+             {0.96f, 0.88f, 0.56f, 1.0f});
+    if (inv->consumable_cooldown_remaining > 0.01f) {
+        ui.label(std::format("消耗品冷却: {:.1f}s", inv->consumable_cooldown_remaining),
+                 {0.92f, 0.68f, 0.36f, 1.0f});
+    }
+
+    if (ui.button("+100 经验")) {
+        (void)add_experience(world, selected_entity, 100u, kDefaultDb);
+    }
+    ui.same_line();
+    if (ui.button("+ 生命药水")) {
+        (void)inventory_add_item(*inv, kDefaultDb, "health_potion", 1u);
+    }
+    ui.same_line();
+    if (ui.button("+ 铁剑")) {
+        (void)inventory_add_item(*inv, kDefaultDb, "iron_blade", 1u);
+    }
+
+    ui.separator();
+    ui.label("已穿戴装备:", {0.72f, 0.86f, 1.0f, 1.0f});
+    constexpr std::array<EquipmentSlot, kEquipmentSlotCount> kSlots{
+        EquipmentSlot::MainHand, EquipmentSlot::OffHand, EquipmentSlot::Head,
+        EquipmentSlot::Chest, EquipmentSlot::Legs, EquipmentSlot::Boots, EquipmentSlot::Accessory,
+    };
+    for (usize i = 0; i < kSlots.size(); ++i) {
+        const auto slot = kSlots[i];
+        const auto& eq_id = inv->equipped_item(slot);
+        if (eq_id.empty()) continue;
+        const auto* def = kDefaultDb.find(eq_id);
+        const std::string label = std::format("{}: {}", equipment_slot_name(slot), def ? def->display_name : eq_id);
+        ui.label(label, def ? item_rarity_color(def->rarity) : math::Color::white());
+        ui.same_line();
+        ui.push_id(static_cast<i32>(i));
+        if (ui.button("卸下")) {
+            (void)unequip_item(world, selected_entity, slot, kDefaultDb);
+        }
+        ui.pop_id();
+    }
+
+    inv->ensure_slots();
+    ui.separator();
+    ui.label(std::format("背包格子 ({})", inv->capacity), {0.72f, 0.86f, 1.0f, 1.0f});
+    for (usize i = 0; i < inv->slots.size(); ++i) {
+        const auto& st = inv->slots[i];
+        if (st.empty()) continue;
+        const auto* def = kDefaultDb.find(st.item_id);
+        ui.push_id(static_cast<i32>(100 + i));
+        ui.label(std::format("[{}] {} x{}", i, def ? def->display_name : st.item_id, st.count),
+                 def ? item_rarity_color(def->rarity) : math::Color::white());
+        if (def && def->slot != EquipmentSlot::None) {
+            ui.same_line();
+            if (ui.button("穿戴")) {
+                (void)equip_item_from_slot(world, selected_entity, i, kDefaultDb);
+            }
+        } else if (def && def->type == ItemType::Consumable) {
+            ui.same_line();
+            if (ui.button("使用")) {
+                (void)use_consumable_from_slot(scene, selected_entity, i, kDefaultDb);
+            }
+        }
+        ui.pop_id();
+    }
+
+    ui.pop_id();
+}
+
+void draw_loot_table_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selected_entity) {
+    auto& world = scene.world();
+    auto* loot = world.try_get<LootTableComponent>(selected_entity);
+    if (!loot) return;
+
+    ui.push_id("LootTableComponent");
+    if (!ui.collapsing_header("LootTableComponent（战利品掉落表）", true)) {
+        ui.pop_id();
+        return;
+    }
+
+    i32 xp = static_cast<i32>(loot->xp_reward);
+    if (ui.slider_int("经验奖励", xp, 0, 2000)) {
+        loot->xp_reward = static_cast<u32>(std::max(0, xp));
+    }
+    i32 gmin = static_cast<i32>(loot->gold_min);
+    i32 gmax = static_cast<i32>(loot->gold_max);
+    if (ui.slider_int("最小金币", gmin, 0, 1000)) {
+        loot->gold_min = static_cast<u32>(std::max(0, gmin));
+    }
+    if (ui.slider_int("最大金币", gmax, 0, 1000)) {
+        loot->gold_max = static_cast<u32>(std::max(gmin, gmax));
+    }
+    ui.label(std::format("掉落条目数: {}", loot->entries.size()), {0.72f, 0.80f, 0.90f, 1.0f});
+    for (usize i = 0; i < loot->entries.size(); ++i) {
+        const auto& en = loot->entries[i];
+        ui.label(std::format("  - {} ({:.0f}%, {}-{})", en.item_id, en.drop_chance * 100.0f, en.min_count, en.max_count),
+                 {0.84f, 0.88f, 0.94f, 1.0f});
+    }
+    ui.pop_id();
+}
+
 void draw_spring_arm_camera_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selected_entity) {
     auto& world = scene.world();
     auto* arm = world.try_get<SpringArmCameraComponent>(selected_entity);
@@ -1760,6 +1873,8 @@ void ReflectInspector::draw_entity_inspector(
     draw_spring_arm_camera_panel(ui, scene, selected_entity);
     draw_combatant_panel(ui, scene, selected_entity);
     draw_combat_enemy_ai_panel(ui, scene, selected_entity);
+    draw_inventory_panel(ui, scene, selected_entity);
+    draw_loot_table_panel(ui, scene, selected_entity);
     draw_component_ui_if_present<MeshColliderComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<WaterVolumeComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<ZoneVolumeComponent>(ui, world, selected_entity, registry);
@@ -1978,6 +2093,24 @@ void ReflectInspector::draw_entity_inspector(
             world.remove<CombatEnemyAiComponent>(selected_entity);
         }
 
+        if (!world.has<InventoryComponent>(selected_entity)) {
+            if (ui.button("+ 添加背包与成长 (Inventory)", {-1.0f, 0.0f})) {
+                InventoryComponent inv{};
+                inv.ensure_slots();
+                world.emplace<InventoryComponent>(selected_entity, std::move(inv));
+            }
+        } else if (ui.button("- 移除 Inventory", {-1.0f, 0.0f})) {
+            world.remove<InventoryComponent>(selected_entity);
+        }
+
+        if (!world.has<LootTableComponent>(selected_entity)) {
+            if (ui.button("+ 添加战利品表 (LootTable)", {-1.0f, 0.0f})) {
+                world.emplace<LootTableComponent>(selected_entity, LootTableComponent{});
+            }
+        } else if (ui.button("- 移除 LootTable", {-1.0f, 0.0f})) {
+            world.remove<LootTableComponent>(selected_entity);
+        }
+
         if (!world.has<WaterVolumeComponent>(selected_entity)) {
             if (ui.button("+ 添加水体体积 (WaterVolume)", {-1.0f, 0.0f})) {
                 world.emplace<WaterVolumeComponent>(selected_entity, WaterVolumeComponent{});
@@ -2053,6 +2186,8 @@ void ReflectInspector::draw_ui(
     draw_spring_arm_camera_panel(ui, scene, selected_entity);
     draw_combatant_panel(ui, scene, selected_entity);
     draw_combat_enemy_ai_panel(ui, scene, selected_entity);
+    draw_inventory_panel(ui, scene, selected_entity);
+    draw_loot_table_panel(ui, scene, selected_entity);
     draw_component_ui_if_present<MeshColliderComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<WaterVolumeComponent>(ui, world, selected_entity, registry);
     draw_component_ui_if_present<ZoneVolumeComponent>(ui, world, selected_entity, registry);

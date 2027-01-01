@@ -157,6 +157,7 @@ void execute_skill_effect(
     const CombatFaction faction = cc->faction;
     const f32 crit_chance = cc->crit_chance;
     const f32 crit_mult = cc->crit_multiplier;
+    const f32 attack_power = cc->attack_power;
     const math::Vec3 actor_pos = entity_world_pos(world, actor);
     const math::Vec3 actor_fwd = entity_forward_xz(world, actor);
 
@@ -181,7 +182,8 @@ void execute_skill_effect(
         }
         if (target.is_valid() && world.alive(target)) {
             const bool is_crit = roll_crit(state, crit_chance);
-            const f32 dmg_raw = is_crit ? skill.damage_or_heal * crit_mult : skill.damage_or_heal;
+            const f32 eff_base = skill.damage_or_heal + attack_power * 0.5f;
+            const f32 dmg_raw = is_crit ? eff_base * crit_mult : eff_base;
             (void)apply_combat_damage(scene, actor, target, dmg_raw, skill.id, is_crit, false, state, audio);
         }
         break;
@@ -200,7 +202,8 @@ void execute_skill_effect(
         spawn_combat_vfx_burst(scene, actor_pos + math::Vec3{0.0f, 1.0f, 0.0f}, skill.vfx_color, false, 0.65f);
         for (const ecs::Entity v : victims) {
             const bool is_crit = roll_crit(state, crit_chance);
-            const f32 dmg_raw = is_crit ? skill.damage_or_heal * crit_mult : skill.damage_or_heal;
+            const f32 eff_base = skill.damage_or_heal + attack_power * 0.5f;
+            const f32 dmg_raw = is_crit ? eff_base * crit_mult : eff_base;
             (void)apply_combat_damage(scene, actor, v, dmg_raw, skill.id, is_crit, false, state, audio);
         }
         break;
@@ -225,7 +228,7 @@ void execute_skill_effect(
             .target = target,
             .faction = faction,
             .skill_id = skill.id,
-            .raw_damage = skill.damage_or_heal,
+            .raw_damage = skill.damage_or_heal + attack_power * 0.5f,
             .crit_chance = crit_chance,
             .crit_multiplier = crit_mult,
             .speed = std::max(skill.projectile_speed, 2.0f),
@@ -562,6 +565,7 @@ f32 apply_combat_damage(
         target_cc->out_of_combat_timer = 0.0f;
 
         if (attacker.is_valid() && world.alive(attacker)) {
+            target_cc->last_attacker = attacker;
             const math::Vec3 att_pos = entity_world_pos(world, attacker);
             const math::Vec3 tgt_pos = entity_world_pos(world, target);
             const math::Vec3 tgt_fwd = entity_forward_xz(world, target);
@@ -878,7 +882,7 @@ static void advance_battle(Scene& scene, ecs::Entity actor, f32 dt, CombatSystem
                 if (math::dot(math::normalize_safe(delta, forward), forward) >= threshold) hits.push_back(other);
             });
         const bool heavy = a.move == BattleMove::Heavy;
-        const f32 damage = profile.damage * a.power;
+        const f32 damage = (profile.damage + cc.attack_power * 0.4f) * a.power;
         if (!hits.empty()) {
             a.flash = 0.14f;
             set_status_msg(cc, heavy ? "蓄力重击" : std::format("{} 连击", a.combo));
@@ -1053,6 +1057,7 @@ void step_combat_system(
                 cc.in_combat = false;
                 cc.out_of_combat_timer = 0.0f;
                 cc.is_casting = false;
+                cc.last_attacker = ecs::Entity::invalid();
                 if (auto* tf = world.try_get<TransformComponent>(e)) {
                     tf->set_position(cc.spawn_position);
                 }

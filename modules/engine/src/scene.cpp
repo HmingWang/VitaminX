@@ -846,6 +846,58 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             item.set("combatant", std::move(cb_obj));
         }
 
+        if (const auto* inv = world.try_get<InventoryComponent>(e)) {
+            io::JsonValue inv_obj = io::JsonValue::object();
+            inv_obj.set("capacity", static_cast<f64>(inv->capacity));
+            inv_obj.set("gold", static_cast<f64>(inv->gold));
+            inv_obj.set("level", static_cast<f64>(inv->level));
+            inv_obj.set("xp", static_cast<f64>(inv->xp));
+            inv_obj.set("xp_to_next_level", static_cast<f64>(inv->xp_to_next_level));
+            inv_obj.set("skill_points", static_cast<f64>(inv->skill_points));
+            inv_obj.set("hp_per_level", static_cast<f64>(inv->hp_per_level));
+            inv_obj.set("resource_per_level", static_cast<f64>(inv->resource_per_level));
+            inv_obj.set("armor_per_level", static_cast<f64>(inv->armor_per_level));
+            inv_obj.set("attack_power_per_level", static_cast<f64>(inv->attack_power_per_level));
+            io::JsonValue eq_arr = io::JsonValue::array();
+            for (const auto& eq_id : inv->equipped) {
+                eq_arr.push(eq_id);
+            }
+            inv_obj.set("equipped", std::move(eq_arr));
+            io::JsonValue slots_arr = io::JsonValue::array();
+            for (const auto& s : inv->slots) {
+                if (s.empty()) continue;
+                io::JsonValue so = io::JsonValue::object();
+                so.set("item_id", s.item_id);
+                so.set("count", static_cast<f64>(s.count));
+                slots_arr.push(std::move(so));
+            }
+            inv_obj.set("slots", std::move(slots_arr));
+            io::JsonValue ranks_obj = io::JsonValue::object();
+            for (const auto& [sk_id, rank] : inv->skill_ranks) {
+                ranks_obj.set(sk_id, static_cast<f64>(rank));
+            }
+            inv_obj.set("skill_ranks", std::move(ranks_obj));
+            item.set("inventory", std::move(inv_obj));
+        }
+
+        if (const auto* loot = world.try_get<LootTableComponent>(e)) {
+            io::JsonValue loot_obj = io::JsonValue::object();
+            loot_obj.set("xp_reward", static_cast<f64>(loot->xp_reward));
+            loot_obj.set("gold_min", static_cast<f64>(loot->gold_min));
+            loot_obj.set("gold_max", static_cast<f64>(loot->gold_max));
+            io::JsonValue entries_arr = io::JsonValue::array();
+            for (const auto& en : loot->entries) {
+                io::JsonValue eo = io::JsonValue::object();
+                eo.set("item_id", en.item_id);
+                eo.set("drop_chance", static_cast<f64>(en.drop_chance));
+                eo.set("min_count", static_cast<f64>(en.min_count));
+                eo.set("max_count", static_cast<f64>(en.max_count));
+                entries_arr.push(std::move(eo));
+            }
+            loot_obj.set("entries", std::move(entries_arr));
+            item.set("loot_table", std::move(loot_obj));
+        }
+
         if (const auto* ai = world.try_get<CombatEnemyAiComponent>(e)) {
             io::JsonValue ai_obj = io::JsonValue::object();
             ai_obj.set("enabled", ai->enabled);
@@ -1926,6 +1978,106 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                 }
             }
             world.emplace<CombatantComponent>(e, std::move(cb));
+        }
+
+        if (const auto* inv_val = item.find("inventory"); inv_val && inv_val->is_object()) {
+            InventoryComponent inv{};
+            auto iu = [&](std::string_view k, u32& d) {
+                if (const auto* j = inv_val->find(k)) {
+                    if (auto v = j->as_f64()) d = static_cast<u32>(std::max(0.0, *v));
+                }
+            };
+            auto inf = [&](std::string_view k, f32& d) {
+                if (const auto* j = inv_val->find(k)) {
+                    if (auto v = j->as_f64()) d = static_cast<f32>(*v);
+                }
+            };
+            iu("capacity", inv.capacity);
+            iu("gold", inv.gold);
+            if (const auto* lv = inv_val->find("level")) {
+                if (auto v = lv->as_f64()) inv.level = static_cast<i32>(std::max(1.0, *v));
+            }
+            iu("xp", inv.xp);
+            iu("xp_to_next_level", inv.xp_to_next_level);
+            iu("skill_points", inv.skill_points);
+            inf("hp_per_level", inv.hp_per_level);
+            inf("resource_per_level", inv.resource_per_level);
+            inf("armor_per_level", inv.armor_per_level);
+            inf("attack_power_per_level", inv.attack_power_per_level);
+            inv.ensure_slots();
+            if (const auto* eq_val = inv_val->find("equipped")) {
+                if (const auto* eq_arr = eq_val->as_array()) {
+                    for (usize i = 0; i < std::min(eq_arr->size(), inv.equipped.size()); ++i) {
+                        if (auto s = (*eq_arr)[i].as_string()) {
+                            inv.equipped[i] = std::string{*s};
+                        }
+                    }
+                }
+            }
+            if (const auto* sl_val = inv_val->find("slots")) {
+                if (const auto* sl_arr = sl_val->as_array()) {
+                    for (usize i = 0; i < std::min(sl_arr->size(), inv.slots.size()); ++i) {
+                        const auto& sv = (*sl_arr)[i];
+                        if (!sv.is_object()) continue;
+                        ItemStack st{};
+                        if (const auto* idv = sv.find("item_id")) {
+                            if (auto s = idv->as_string()) st.item_id = std::string{*s};
+                        }
+                        if (const auto* cv = sv.find("count")) {
+                            if (auto v = cv->as_f64()) st.count = static_cast<u32>(std::max(0.0, *v));
+                        }
+                        if (!st.empty()) {
+                            inv.slots[i] = std::move(st);
+                        }
+                    }
+                }
+            }
+            if (const auto* rk_val = inv_val->find("skill_ranks")) {
+                if (const auto* rk_obj = rk_val->as_object()) {
+                    for (const auto& [k, v] : *rk_obj) {
+                        if (auto num = v.as_f64()) {
+                            inv.skill_ranks[k] = static_cast<u32>(std::max(1.0, *num));
+                        }
+                    }
+                }
+            }
+            world.emplace<InventoryComponent>(e, std::move(inv));
+        }
+
+        if (const auto* loot_val = item.find("loot_table"); loot_val && loot_val->is_object()) {
+            LootTableComponent loot{};
+            auto lu = [&](std::string_view k, u32& d) {
+                if (const auto* j = loot_val->find(k)) {
+                    if (auto v = j->as_f64()) d = static_cast<u32>(std::max(0.0, *v));
+                }
+            };
+            lu("xp_reward", loot.xp_reward);
+            lu("gold_min", loot.gold_min);
+            lu("gold_max", loot.gold_max);
+            if (const auto* en_val = loot_val->find("entries")) {
+                if (const auto* en_arr = en_val->as_array()) {
+                    for (const auto& ev : *en_arr) {
+                        if (!ev.is_object()) continue;
+                        LootDropEntry en{};
+                        if (const auto* idv = ev.find("item_id")) {
+                            if (auto s = idv->as_string()) en.item_id = std::string{*s};
+                        }
+                        if (const auto* cv = ev.find("drop_chance")) {
+                            if (auto v = cv->as_f64()) en.drop_chance = static_cast<f32>(*v);
+                        }
+                        if (const auto* mn = ev.find("min_count")) {
+                            if (auto v = mn->as_f64()) en.min_count = static_cast<u32>(std::max(1.0, *v));
+                        }
+                        if (const auto* mx = ev.find("max_count")) {
+                            if (auto v = mx->as_f64()) en.max_count = static_cast<u32>(std::max(1.0, *v));
+                        }
+                        if (!en.item_id.empty()) {
+                            loot.entries.push_back(std::move(en));
+                        }
+                    }
+                }
+            }
+            world.emplace<LootTableComponent>(e, std::move(loot));
         }
 
         if (const auto* ai_val = item.find("combat_enemy_ai"); ai_val && ai_val->is_object()) {

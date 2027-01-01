@@ -318,6 +318,7 @@ add_executable(vx_tools_tests
     tools/test_phase34_hair_cloth_physics.cpp
     tools/test_phase35_character_rendering.cpp
     tools/test_phase36_combat_feel.cpp
+    tools/test_phase37_rpg_inventory.cpp
     tools/test_gltf_scene.cpp
 )
 
