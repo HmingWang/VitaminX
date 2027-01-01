@@ -369,25 +369,42 @@ void Application::register_builtin_systems() {
                          })
         .exclusive();
 
-    // 骨骼动画推进系统（含交叉融合、状态机转移、动态面部表情与时间轴事件）
+    // 骨骼动画推进系统（含距离分级 LOD 节流、交叉融合、状态机转移、动态面部表情与时间轴事件）
     schedule_.add_system(ecs::Stage::Update, "engine.animation_update",
                          [this](ecs::SystemContext& ctx) {
                              const f32 dt = static_cast<f32>(ctx.dt);
+                             bool has_cam = false;
+                             math::Vec3 cam_pos = math::Vec3::zero();
+                             if (const auto cam_e = scene_.find_primary_camera(); cam_e && ctx.world.alive(*cam_e)) {
+                                 if (const auto* cam_tf = ctx.world.try_get<TransformComponent>(*cam_e)) {
+                                     cam_pos = cam_tf->world_matrix.cols[3].xyz();
+                                     has_cam = true;
+                                 }
+                             }
                              ctx.world.view<TransformComponent, AnimatorComponent>().each(
-                                 [this, &ctx, dt](ecs::Entity e, const TransformComponent& tf, AnimatorComponent& anim) {
+                                 [this, &ctx, dt, has_cam, cam_pos](ecs::Entity e, const TransformComponent& tf, AnimatorComponent& anim) {
+                                     const f32 anim_dt = ctx.world.has<CombatantComponent>(e)
+                                                             ? (dt * combat_state_.effective_time_scale())
+                                                             : dt;
+                                     const auto* cc = ctx.world.try_get<CharacterControllerComponent>(e);
+                                     const f32 dist = has_cam ? math::length(tf.world_matrix.cols[3].xyz() - cam_pos) : 0.0f;
+                                     const auto lod_dec = evaluate_animation_lod(anim, dist, anim_dt, !has_cam || cc != nullptr);
+
                                      bool grounded = true;
                                      f32 landing_drop = 0.0f;
-                                     if (const auto* cc = ctx.world.try_get<CharacterControllerComponent>(e)) {
+                                     if (cc != nullptr) {
                                          grounded = cc->grounded;
                                          landing_drop = cc->landing_impact * 0.14f;
-                                         inject_spring_motion_and_wind(
-                                             anim,
-                                             tf.world_matrix,
-                                             cc->velocity,
-                                             cc->movement_mode == MovementMode::Swimming,
-                                             dt);
-                                         if (cc->landing_impact > 0.35f) {
-                                             add_spring_impulse(anim, tf.world_matrix, {0.0f, -cc->landing_impact * 6.0f, 0.0f});
+                                         if (lod_dec.run_spring_physics) {
+                                             inject_spring_motion_and_wind(
+                                                 anim,
+                                                 tf.world_matrix,
+                                                 cc->velocity,
+                                                 cc->movement_mode == MovementMode::Swimming,
+                                                 dt);
+                                             if (cc->landing_impact > 0.35f) {
+                                                 add_spring_impulse(anim, tf.world_matrix, {0.0f, -cc->landing_impact * 6.0f, 0.0f});
+                                             }
                                          }
                                      }
                                      if (const auto* combat = ctx.world.try_get<CombatantComponent>(e)) {
@@ -407,11 +424,13 @@ void Application::register_builtin_systems() {
                                              set_facial_preset(anim.facial, FacialPreset::Focused, 0.30f);
                                          }
                                      }
-                                     const f32 anim_dt = ctx.world.has<CombatantComponent>(e)
-                                                             ? (dt * combat_state_.effective_time_scale())
-                                                             : dt;
-                                     advance_animator(anim, anim_dt);
-                                     apply_character_ik(anim, tf, physics_.get(), dt, e, grounded, landing_drop);
+                                     if (!lod_dec.should_evaluate) {
+                                         return;
+                                     }
+                                     advance_animator(anim, lod_dec.eval_dt);
+                                     if (lod_dec.run_ik) {
+                                         apply_character_ik(anim, tf, physics_.get(), lod_dec.eval_dt, e, grounded, landing_drop);
+                                     }
                                      if (audio_ != nullptr && !anim.fired_events.empty()) {
                                          for (const auto& ev : anim.fired_events) {
                                              std::string lower_ev;

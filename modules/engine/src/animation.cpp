@@ -1422,6 +1422,57 @@ usize find_root_motion_joint(const Skeleton& skeleton) noexcept {
     return 0;
 }
 
+AnimationLodDecision evaluate_animation_lod(
+    AnimatorComponent& anim,
+    f32 distance_to_camera,
+    f32 dt,
+    bool always_full_rate) noexcept {
+    AnimationLodDecision dec{};
+    if (!anim.lod.enabled || always_full_rate || distance_to_camera <= anim.lod.full_rate_distance) {
+        dec.tier = 0u;
+        dec.should_evaluate = true;
+        dec.run_spring_physics = true;
+        dec.run_ik = true;
+        dec.eval_dt = dt + std::exchange(anim.lod_accumulated_dt, 0.0f);
+    } else if (distance_to_camera <= anim.lod.half_rate_distance) {
+        dec.tier = 1u;
+        dec.run_spring_physics = true;
+        dec.run_ik = false;
+        anim.lod_accumulated_dt += dt;
+        constexpr f32 kHalfRateInterval = 1.0f / 30.0f;
+        if (anim.lod_accumulated_dt >= kHalfRateInterval) {
+            dec.should_evaluate = true;
+            dec.eval_dt = std::exchange(anim.lod_accumulated_dt, 0.0f);
+        } else {
+            dec.should_evaluate = false;
+            dec.eval_dt = 0.0f;
+        }
+    } else if (distance_to_camera <= anim.lod.quarter_rate_distance) {
+        dec.tier = 2u;
+        dec.run_spring_physics = false;
+        dec.run_ik = false;
+        anim.lod_accumulated_dt += dt;
+        constexpr f32 kQuarterRateInterval = 1.0f / 15.0f;
+        if (anim.lod_accumulated_dt >= kQuarterRateInterval) {
+            dec.should_evaluate = true;
+            dec.eval_dt = std::exchange(anim.lod_accumulated_dt, 0.0f);
+        } else {
+            dec.should_evaluate = false;
+            dec.eval_dt = 0.0f;
+        }
+    } else {
+        dec.tier = 3u;
+        dec.should_evaluate = false;
+        dec.run_spring_physics = false;
+        dec.run_ik = false;
+        dec.eval_dt = 0.0f;
+        anim.lod_accumulated_dt = std::min(anim.lod_accumulated_dt + dt, 0.25f);
+    }
+    anim.current_lod_tier = dec.tier;
+    anim.lod_evaluated_last_frame = dec.should_evaluate;
+    return dec;
+}
+
 void advance_animator(AnimatorComponent& anim, f32 dt) {
     anim.fired_events.clear();
     anim.root_motion_delta = math::Vec3::zero();

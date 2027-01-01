@@ -2,7 +2,7 @@
 
 一个从零打造的模块化 **C++23（`import std;`）** 瑞士军刀工具库。基础层保持零第三方依赖，面向 **Windows / macOS / Linux** 跨平台设计，最终目标是一个现代通用 3D/2D 游戏引擎（Vulkan 优先的 RHI 抽象、ECS 与工作窃取 `JobSystem` 驱动）。
 
-## 模块特性（Phase 1 – Phase 30）
+## 模块特性（Phase 1 – Phase 38）
 
 - **`vx.core`**（纯 C++23 模块，零导出宏）：
   - `:types` — 定宽标量别名、字节单位辅助函数、`NonCopyable` / `NonMovable`、带代际校验的强类型 `Handle<Tag>`、类型安全位标志 `Flags<Enum>`、`ScopeExit`、`Overloaded`、编译期 FNV-1a 与 `StringHash` / `_h32` / `_h64` 字面量。
@@ -60,8 +60,9 @@
   - `:renderer2d` — `Renderer2D` 2D 精灵批渲染器（按 `(layer, texture)` 自动排序合批、旋转/锚点/UV 图集与 Alpha 混合）。
   - `:animation` — **256 骨骼**蒙皮动画（`SkinnedVertex3D`、`Joint::pre_transform` 兼容中间 Pivot 父节点、记忆化任意顺序求值、二分关键帧采样、双剪辑 Crossfade 交叉融合、`AnimationStateMachine` 含浮点阈值与 `OnClipFinished` 转移、时间轴事件、多材质贴图 `SkinnedSubMesh` 与高速流式 **glTF 2.0 `skins` + `animations` 完整加载器**）。
   - `:character` — **第三人称角色控制**：胶囊体 `CharacterControllerComponent`（土狼时间、跳跃缓冲、相机相对移动、平滑转向、默认 **WoW 经典操作与跳跃物理**及 **三段跳 `JumpStart -> Jump -> JumpEnd` + 施法/受击/死亡状态机**）、带 **5 射线探针防穿墙**的 `SpringArmCameraComponent`、13 骨骼程序化人形资产 `make_demo_skinned_humanoid()` / `make_demo_combat_humanoid()` 及面向外部 glTF 骨骼模型的动作剪辑/朝向偏航/挂点骨骼智能适配；配套独立可玩演示 **`examples/third_person_demo/`**（`vx_third_person_demo`，优先加载 `bloodelffemale_hd.glb` 并自动回退程序化战斗人形）与编辑器第三人称战斗场景模板。
-  - `:combat` — **WoW 风格战斗与 AI 敌怪闭环**：阵营与敌对判定、Tab 智能切换/左键射线目标锁定、GCD 与独立技能冷却、瞬发/读条施法（含移动打断）、近战扇形/AOE/治疗/追踪弹道投射物、护甲减伤与暴击、巡逻/警戒/追击/攻击/脱战回巢/死亡复活 `CombatEnemyAiComponent`、命中粒子与 VFX 自动回收、飘字队列与 `CombatDamageEvent`。
-  - `:world_streaming` — **Phase 30 无缝大世界基础设施**：单一连续坐标系下的跨地块零裂缝高度图地形与地表洞穴挖洞（Terrain Holes）、基于 `JobSystem` 的后台异步生成/预算化上传/滞回卸载、可进入双层建筑（石炉旅店+楼梯）、无缝地下水晶矿洞、半透明无尽之海与海底遗迹、+42m 云巅浮空岛、`WaterVolumeComponent` 游泳潜水/氧气条与 `ZoneVolumeComponent` 多区域光照平滑渐变；配合 `CharacterControllerComponent` 的 `Ground` / `Swimming` / `Flying` 三态无缝移动与独立演示 `examples/seamless_world_demo/`（`vx_seamless_world_demo`）。
+  - `:combat` — **WoW 风格目标锁定、战斗技能、AI 敌怪闭环与打击感（Phase 29 / Phase 36）**：阵营与敌对判定、Tab 智能切换/左键射线目标锁定、GCD 与独立技能冷却、瞬发/读条施法（含移动打断）、近战扇形/AOE/治疗/追踪弹道投射物、护甲减伤与暴击、巡逻/警戒/追击/攻击/脱战回巢/死亡复活 `CombatEnemyAiComponent`、Hitstop 顿帧与子弹时间、解析阻尼方向击退、破韧硬直、连击评级（D–SSS）、武器刀光拖尾、命中粒子与 VFX 自动回收、飘字队列与 `CombatDamageEvent`。
+  - `:rpg` — **RPG 装备、背包、消耗品、技能成长与战利品系统（Phase 37）**：道具稀有度/类型/7 槽装备系统、`ItemDatabase`、`InventoryComponent`（堆叠合并/移除/换格/裸属性基准重算防漂移）、消耗品回血/回能/冷却与上半身动画层联动、经验升级曲线与 `RpgLevelUpEvent`、技能升阶、`LootTableComponent` 与死亡自动结算 `step_rpg_system`。
+  - `:world_streaming` — **无缝大世界基础设施与性能优化（Phase 30 / Phase 38）**：单一连续坐标系下的跨地块零裂缝高度图地形与地表洞穴挖洞（Terrain Holes）、基于 `JobSystem` 的后台异步生成/视向优先调度/预算化上传/内存预算驱逐/滞回卸载、远近树木动态 LOD 切换、可进入双层建筑（石炉旅店+楼梯）、无缝地下水晶矿洞、半透明无尽之海与海底遗迹、+42m 云巅浮空岛、`WaterVolumeComponent` 游泳潜水/氧气条与 `ZoneVolumeComponent` 多区域光照平滑渐变；配合 `CharacterControllerComponent` 的 `Ground` / `Swimming` / `Flying` 三态无缝移动与独立演示 `examples/seamless_world_demo/`（`vx_seamless_world_demo`）。
   - `:game_hud` — **游戏内运行时 HUD**：通过 `vx.ui` 透明叠加层矢量 API 绘制主角/目标头像血条框、底部 1–4 技能栏（含冷却遮罩与 GCD）、施法读条、3D 投影头顶姓名板/血条、上浮飘字伤害及状态横幅，在 `vx_third_person_demo` 与 `vx_editor` PIE 视口内无差异复用。
   - `:particles` — 3D 广告牌粒子发射器（`ParticleEmitterComponent` + `ParticleRenderer`，HDR 叠加发光自动触发 Bloom）。
   - `:async_loader` — 基于 `vx.async` 的多线程异步纹理/网格加载器（后台解码、主线程 GPU 上传）。
@@ -81,7 +82,7 @@
     - **`modules/engine/shaders/`**（`vx_engine_shaders`）：由引擎层统一编译导出的 21 个共享 SPIR-V 着色器。
   - 示例目录：`examples/engine_sandbox/`（3D 沙盒）、`examples/arena_game/`（实战 Demo）、`examples/third_person_demo/`（第三人称战斗演示）、`examples/seamless_world_demo/`（无缝大世界演示）、`examples/benchmarks/`（性能基准）。
 - **`vx.test`**（零宏单元测试框架）：
-  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **26 项** CTest：19 套单元测试 + `vx_arena_game_smoke` + `vx_editor_smoke` + `vx_benchmarks_smoke` + `vx_cook_smoke` + `vx_player_smoke` + `vx_third_person_demo_smoke` + `vx_seamless_world_demo_smoke`）。
+  - 静态自动注册、支持 `--filter` / `--list`、`source_location` 失败定位与 `Result<T>` / `Status` 断言（当前共 **28 项** CTest：含核心模块单测、`vx_tools_tests` 全阶段回归及编辑器/演示/打包/播放器无头冒烟验证）。
 - **实战 Demo 游戏与基准套件（Phase 13）**：
   - `examples/arena_game/`（`vx_arena_game`，*Crystal Arena*）：串联 PBR/阴影/多点光源、`vx.physics` 刚体/触发器/射线接地检测、`vx.audio` 3D 空间音效、`DebugDraw`、`Renderer2D` 游戏 HUD 与 `DebugOverlay` 实时调试面板；支持 `WASD`/方向键移动、`Space` 跳跃、`R` 重开、`F1`/`F2`/`Tab` 调试面板，以及 `--null`/`--headless`/`--autoplay`/`--frames=<N>` 无头自动验证。
   - `examples/benchmarks/`（`vx_benchmarks`）：零外部依赖测量内存分配器、`SlotMap`、视锥剔除、`JobSystem`、ECS 遍历、物理步进与 3D 软混音器实时倍率（支持 `--quick`）。

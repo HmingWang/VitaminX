@@ -188,6 +188,9 @@ struct RenderStats {
     u32 motion_draw_calls{0};
     u32 particle_count{0};
     u32 culled_count{0};
+    u32 skinned_culled_count{0};
+    u32 distance_culled_count{0};
+    u32 state_changes_avoided{0};
     u32 triangle_count{0};
     u32 point_light_count{0};
     u32 shadow_draw_calls{0};
@@ -209,6 +212,7 @@ struct SceneRendererConfig {
     bool enable_frustum_culling{true};
     bool enable_backface_culling{true};
     bool enable_shadows{true};
+    f32 max_draw_distance{0.0f}; // 大于 0 时对中小静态物体启用距离剔除
     u32 shadow_map_size{1024};
     f32 shadow_ortho_extent{10.0f};
     f32 shadow_max_distance{55.0f};

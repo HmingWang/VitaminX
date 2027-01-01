@@ -600,6 +600,18 @@ struct AnimatorComponent {
     LookAtIkConfig look_at_ik{};
     FootIkConfig foot_ik{};
     FacialExpressionState facial{};
+    // 距离分级动画 LOD 与更新节流
+    struct AnimationLodConfig {
+        bool enabled{true};
+        f32 full_rate_distance{18.0f};    // LOD 0: 全帧率 + 弹簧物理 + IK
+        f32 half_rate_distance{40.0f};    // LOD 1: 30Hz 求值 + 弹簧物理（跳过 IK）
+        f32 quarter_rate_distance{75.0f}; // LOD 2: 15Hz 求值（跳过弹簧物理与 IK）
+        f32 cull_distance{120.0f};        // LOD 3: 超距休眠（仅累计时间，暂停重型求值）
+    };
+    AnimationLodConfig lod{};
+    u8 current_lod_tier{0};
+    f32 lod_accumulated_dt{0.0f};
+    bool lod_evaluated_last_frame{true};
     std::array<math::Mat4, kMaxSkinJoints> bone_palette{};
     std::array<math::Mat4, kMaxSkinJoints> global_bone_poses{};
 
@@ -621,6 +633,22 @@ struct AnimatorComponent {
         bool is_looping = false,
         bool auto_fade_out = true);
 };
+
+// 动画距离 LOD 单帧评估结果
+struct AnimationLodDecision {
+    u8 tier{0};
+    bool should_evaluate{true};
+    bool run_spring_physics{true};
+    bool run_ik{true};
+    f32 eval_dt{0.0f};
+};
+
+// 根据与主相机的距离评估骨骼动画更新层级与本帧实际求值步长
+AnimationLodDecision evaluate_animation_lod(
+    AnimatorComponent& anim,
+    f32 distance_to_camera,
+    f32 dt,
+    bool always_full_rate = false) noexcept;
 
 // 根据动画时间求解骨骼蒙皮矩阵调色板（global * inverse_bind）；looping=false 时精确夹紧末帧不回绕
 void evaluate_animation(

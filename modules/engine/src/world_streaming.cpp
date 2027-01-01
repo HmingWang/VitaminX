@@ -864,6 +864,47 @@ void SeamlessWorldManager::configure(const SeamlessWorldConfig& cfg) {
     stats_.pending_tiles = static_cast<u32>(pending_coords_.size());
 }
 
+std::vector<TileCoord> collect_prioritized_missing_tiles(
+    TileCoord center,
+    i32 active_radius,
+    const math::Vec2& forward_xz,
+    const std::function<bool(TileCoord)>& is_present_or_pending) {
+    struct Entry {
+        TileCoord coord{};
+        i32 dist_sq{0};
+        f32 forward_dot{0.0f};
+    };
+    const f32 fwd_len = std::hypot(forward_xz.x, forward_xz.y);
+    const math::Vec2 fwd = fwd_len > 1e-4f
+                               ? math::Vec2{forward_xz.x / fwd_len, forward_xz.y / fwd_len}
+                               : math::Vec2{0.0f, 0.0f};
+    const i32 r = std::max(0, active_radius);
+    std::vector<Entry> entries;
+    entries.reserve(static_cast<usize>((2 * r + 1) * (2 * r + 1)));
+    for (i32 dz = -r; dz <= r; ++dz) {
+        for (i32 dx = -r; dx <= r; ++dx) {
+            const TileCoord c{center.x + dx, center.z + dz};
+            if (is_present_or_pending && is_present_or_pending(c)) continue;
+            const i32 d2 = dx * dx + dz * dz;
+            const f32 len = std::hypot(static_cast<f32>(dx), static_cast<f32>(dz));
+            const f32 dot_f = (len > 1e-4f && fwd_len > 1e-4f)
+                                  ? ((static_cast<f32>(dx) * fwd.x + static_cast<f32>(dz) * fwd.y) / len)
+                                  : 0.0f;
+            entries.push_back(Entry{.coord = c, .dist_sq = d2, .forward_dot = dot_f});
+        }
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        if (a.dist_sq != b.dist_sq) return a.dist_sq < b.dist_sq;
+        return a.forward_dot > b.forward_dot;
+    });
+    std::vector<TileCoord> out;
+    out.reserve(entries.size());
+    for (const auto& e : entries) {
+        out.push_back(e.coord);
+    }
+    return out;
+}
+
 void SeamlessWorldManager::unload_tile(
     Scene& scene,
     AssetManager* assets,
@@ -882,6 +923,9 @@ void SeamlessWorldManager::unload_tile(
         (void)assets->destroy_mesh(rec.mesh);
     }
     if (assets && rec.grass.is_valid()) (void)assets->destroy_mesh(rec.grass);
+    stats_.estimated_memory_bytes = stats_.estimated_memory_bytes > rec.memory_bytes
+                                        ? stats_.estimated_memory_bytes - rec.memory_bytes
+                                        : 0u;
 }
 
 void SeamlessWorldManager::reset(
@@ -956,29 +1000,34 @@ void SeamlessWorldManager::upload_tile(
     }
     scene.world().emplace<MeshColliderComponent>(e, std::move(mc));
 
-    // 生成轻量树木点缀作为地块子实体（卸载地块时自动连带清理）
+    // 生成轻量树木点缀作为地块子实体（卸载地块时自动连带清理，并跟踪句柄以支持动态距离 LOD）
+    std::vector<ecs::Entity> tree_entities;
     if (!tile.tree_positions.empty()) {
         static const MeshData pine = make_world_pine(32);
         static const MeshData distant = make_world_pine(8);
         (void)assets.get_or_create_mesh("world:pine_far", distant);
         if (auto mesh = assets.get_or_create_mesh("world:pine", pine)) {
+            tree_entities.reserve(tile.tree_positions.size());
             for (usize i = 0; i < tile.tree_positions.size(); ++i) {
                 const auto pos = tile.tree_positions[i];
                 const f32 sc = tile.tree_scales[i];
                 const f32 width = 0.85f + 0.15f * std::sin(pos.x + pos.z);
-                (void)scene.spawn("松树")
+                const ecs::Entity tree_e = scene.spawn("松树")
                     .with_position(pos)
                     .with_scale({width * sc, sc, width * sc})
                     .with_parent(e)
                     .with_mesh(*mesh, math::Color::white(), true, pine.bounds)
                     .entity();
+                tree_entities.push_back(tree_e);
             }
         }
     }
 
     MeshHandle grass = MeshHandle::invalid();
+    usize grass_bytes = 0u;
     if (!tile.grass.vertices.empty()) {
         const auto key = std::format("grass_tile_{}_{}", tile.coord.x, tile.coord.z);
+        grass_bytes = tile.grass.vertices.size() * sizeof(Vertex3D) + tile.grass.indices.size() * sizeof(u32);
         if (auto result = assets.create_mesh(key, tile.grass, true)) {
             grass = *result;
             const auto child = scene.spawn("草丛").with_parent(e).entity();
@@ -986,9 +1035,17 @@ void SeamlessWorldManager::upload_tile(
                 .mesh = grass, .mesh_asset = key, .material = {.roughness = 0.92f}});
         } else {
             log::warn("草丛上传失败：{}", result.error().format());
+            grass_bytes = 0u;
         }
     }
-    loaded_tiles_.emplace(tile.coord, LoadedTileRecord{e, *mesh_res, mesh_key, grass});
+    const usize mesh_bytes =
+        tile.mesh_data.vertices.size() * sizeof(Vertex3D) + tile.mesh_data.indices.size() * sizeof(u32);
+    const usize bvh_bytes = tile.bvh ? (tile.mesh_data.indices.size() / 3u) * 64u : 0u;
+    const usize total_bytes = mesh_bytes + bvh_bytes + grass_bytes;
+    loaded_tiles_.emplace(
+        tile.coord,
+        LoadedTileRecord{e, *mesh_res, mesh_key, grass, total_bytes, std::move(tree_entities)});
+    stats_.estimated_memory_bytes += total_bytes;
     ++stats_.total_tiles_streamed;
     stats_.loaded_tiles = static_cast<u32>(loaded_tiles_.size());
 }
@@ -1030,29 +1087,28 @@ void SeamlessWorldManager::update(
         const TileCoord center = world_to_tile_coord(focus_pos.x, focus_pos.z, config_.terrain.tile_size);
         stats_.center_tile = center;
 
-        // 1. 派发缺失地块生成任务（支持后台异步或同步确定性生成）
-        const i32 r = std::max(0, config_.active_radius);
-        for (i32 dz = -r; dz <= r; ++dz) {
-            for (i32 dx = -r; dx <= r; ++dx) {
-                const TileCoord c{center.x + dx, center.z + dz};
-                if (loaded_tiles_.contains(c) || pending_coords_.contains(c)) {
-                    continue;
-                }
-                if (config_.async_generation && jobs != nullptr) {
-                    pending_coords_.insert(c);
-                    const TerrainWorldSpec spec_copy = config_.terrain;
-                    const u64 gen_id = generation_id_;
-                    auto q_mtx = queue_mutex_;
-                    auto q_ptr = completed_queue_;
-                    jobs->submit([spec_copy, c, gen_id, q_mtx, q_ptr]() {
-                        auto res = build_terrain_tile_cpu(spec_copy, c, gen_id);
-                        std::lock_guard<std::mutex> lock(*q_mtx);
-                        q_ptr->push_back(std::move(res));
-                    });
-                } else {
-                    auto res = build_terrain_tile_cpu(config_.terrain, c, generation_id_);
-                    upload_tile(scene, assets, physics, std::move(res));
-                }
+        // 1. 按中心距离与相机前向优先级派发缺失地块生成任务
+        const math::Vec2 forward_xz{focus_pos.x - camera_pos.x, focus_pos.z - camera_pos.z};
+        const auto missing_coords = collect_prioritized_missing_tiles(
+            center,
+            config_.active_radius,
+            forward_xz,
+            [this](TileCoord c) { return loaded_tiles_.contains(c) || pending_coords_.contains(c); });
+        for (const TileCoord c : missing_coords) {
+            if (config_.async_generation && jobs != nullptr) {
+                pending_coords_.insert(c);
+                const TerrainWorldSpec spec_copy = config_.terrain;
+                const u64 gen_id = generation_id_;
+                auto q_mtx = queue_mutex_;
+                auto q_ptr = completed_queue_;
+                jobs->submit([spec_copy, c, gen_id, q_mtx, q_ptr]() {
+                    auto res = build_terrain_tile_cpu(spec_copy, c, gen_id);
+                    std::lock_guard<std::mutex> lock(*q_mtx);
+                    q_ptr->push_back(std::move(res));
+                });
+            } else {
+                auto res = build_terrain_tile_cpu(config_.terrain, c, generation_id_);
+                upload_tile(scene, assets, physics, std::move(res));
             }
         }
 
@@ -1102,6 +1158,63 @@ void SeamlessWorldManager::update(
                 ++stats_.total_tiles_unloaded;
             }
         }
+
+        // 4. 内存预算驱逐：超预算时优先淘汰距离中心最远且在 3x3 核心区以外的地块
+        if (config_.max_tile_memory_bytes > 0u) {
+            while (stats_.estimated_memory_bytes > config_.max_tile_memory_bytes) {
+                auto farthest = loaded_tiles_.end();
+                i32 best_d2 = -1;
+                for (auto it = loaded_tiles_.begin(); it != loaded_tiles_.end(); ++it) {
+                    const i32 dx = it->first.x - center.x;
+                    const i32 dz = it->first.z - center.z;
+                    const i32 cheb = std::max(std::abs(dx), std::abs(dz));
+                    if (cheb <= 1) continue; // 保护玩家周边 3x3 核心区域
+                    const i32 d2 = dx * dx + dz * dz;
+                    if (d2 > best_d2) {
+                        best_d2 = d2;
+                        farthest = it;
+                    }
+                }
+                if (farthest == loaded_tiles_.end()) break;
+                unload_tile(scene, &assets, physics, farthest->second);
+                loaded_tiles_.erase(farthest);
+                ++stats_.total_tiles_unloaded;
+                ++stats_.total_tiles_evicted_by_budget;
+            }
+        }
+
+        // 5. 松树距离 LOD 动态切换（带 ±4m 滞回，消除边界闪烁）
+        const MeshHandle pine_high = assets.find_mesh("world:pine");
+        const MeshHandle pine_far = assets.find_mesh("world:pine_far");
+        u32 high_cnt = 0u;
+        u32 far_cnt = 0u;
+        if (pine_high.is_valid() && pine_far.is_valid()) {
+            const f32 far_thresh = std::max(8.0f, config_.tree_lod_distance + 4.0f);
+            const f32 near_thresh = std::max(4.0f, config_.tree_lod_distance - 4.0f);
+            auto& world = scene.world();
+            for (const auto& [coord, rec] : loaded_tiles_) {
+                (void)coord;
+                for (const ecs::Entity tree_e : rec.tree_entities) {
+                    if (!world.alive(tree_e)) continue;
+                    const auto* tf = world.try_get<TransformComponent>(tree_e);
+                    auto* mr = world.try_get<MeshRendererComponent>(tree_e);
+                    if (!tf || !mr) continue;
+                    const f32 d_xz = std::hypot(tf->local.position.x - camera_pos.x,
+                                                tf->local.position.z - camera_pos.z);
+                    if (mr->mesh == pine_high && d_xz > far_thresh) {
+                        mr->mesh = pine_far;
+                        mr->mesh_asset = "world:pine_far";
+                    } else if (mr->mesh == pine_far && d_xz < near_thresh) {
+                        mr->mesh = pine_high;
+                        mr->mesh_asset = "world:pine";
+                    }
+                    if (mr->mesh == pine_far) ++far_cnt;
+                    else ++high_cnt;
+                }
+            }
+        }
+        stats_.pine_lod_high_count = high_cnt;
+        stats_.pine_lod_far_count = far_cnt;
 
         stats_.loaded_tiles = static_cast<u32>(loaded_tiles_.size());
         stats_.pending_tiles = static_cast<u32>(pending_coords_.size());

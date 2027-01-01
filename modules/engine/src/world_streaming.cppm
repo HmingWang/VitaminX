@@ -102,6 +102,8 @@ struct SeamlessWorldConfig {
     u32 max_uploads_per_frame{2}; // 每帧主线程 GPU/物理上传预算
     bool async_generation{true};  // 后台 JobSystem 异步构建
     f32 zone_blend_speed{3.5f};   // 区域环境平滑插值速率
+    usize max_tile_memory_bytes{128u * 1024u * 1024u}; // 流式地块内存预算（0 表示不限）
+    f32 tree_lod_distance{48.0f}; // 远景树木切换 world:pine_far 阈值（±4m 滞回）
 };
 
 // 当前玩家/相机所处无缝区域与混合后的环境状态
@@ -132,6 +134,10 @@ struct SeamlessWorldStats {
     u32 pending_tiles{0};
     u64 total_tiles_streamed{0};
     u64 total_tiles_unloaded{0};
+    u64 total_tiles_evicted_by_budget{0};
+    usize estimated_memory_bytes{0};
+    u32 pine_lod_high_count{0};
+    u32 pine_lod_far_count{0};
     TileCoord center_tile{0, 0};
 };
 
@@ -155,6 +161,13 @@ bool is_terrain_hole(const TerrainWorldSpec& spec, f32 world_x, f32 world_z) noe
 
 // 世界坐标转地块坐标
 TileCoord world_to_tile_coord(f32 world_x, f32 world_z, f32 tile_size) noexcept;
+
+// 按距离中心与视向前向优先级收集待加载地块坐标（中心与正前方优先）
+std::vector<TileCoord> collect_prioritized_missing_tiles(
+    TileCoord center,
+    i32 active_radius,
+    const math::Vec2& forward_xz,
+    const std::function<bool(TileCoord)>& is_present_or_pending);
 
 // 纯 CPU 构建单个流式地形地块（含顶点色、平滑法线、UV、BVH 与树木点缀位点）
 TerrainTileMeshResult build_terrain_tile_cpu(
@@ -225,6 +238,8 @@ private:
         MeshHandle mesh{MeshHandle::invalid()};
         std::string mesh_key{};
         MeshHandle grass{MeshHandle::invalid()};
+        usize memory_bytes{0};
+        std::vector<ecs::Entity> tree_entities{};
     };
 
     void upload_tile(

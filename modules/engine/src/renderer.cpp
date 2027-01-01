@@ -1448,13 +1448,32 @@ Result<RenderStats> SceneRenderer::render_scene(
                 shadow_list.push_back(item);
             }
 
-            if (config_.enable_frustum_culling) {
+            if (config_.enable_frustum_culling || config_.max_draw_distance > 0.0f) {
                 math::Aabb local_bounds = gpu_mesh->bounds;
                 if (const auto* bc = scene.world().try_get<BoundsComponent>(e); bc && bc->local_bounds.is_valid()) {
                     local_bounds = bc->local_bounds;
                 }
                 const math::Aabb world_bounds = local_bounds.transformed(item.model);
-                if (world_bounds.is_valid() && !frustum.intersects_aabb(world_bounds)) {
+                if (config_.max_draw_distance > 0.0f && !is_water &&
+                    !mr.material.terrain_sea_level.has_value() && !gpu_mesh->grass_instances &&
+                    world_bounds.is_valid()) {
+                    const math::Vec3 half_ext = (world_bounds.max - world_bounds.min) * 0.5f;
+                    const f32 max_half = std::max({half_ext.x, half_ext.y, half_ext.z});
+                    if (max_half < 24.0f) {
+                        const math::Vec3 closest{
+                            std::clamp(camera_pos.x, world_bounds.min.x, world_bounds.max.x),
+                            std::clamp(camera_pos.y, world_bounds.min.y, world_bounds.max.y),
+                            std::clamp(camera_pos.z, world_bounds.min.z, world_bounds.max.z),
+                        };
+                        if (math::length(camera_pos - closest) > config_.max_draw_distance) {
+                            ++stats.distance_culled_count;
+                            ++stats.culled_count;
+                            return;
+                        }
+                    }
+                }
+                if (config_.enable_frustum_culling && world_bounds.is_valid() &&
+                    !frustum.intersects_aabb(world_bounds)) {
                     ++stats.culled_count;
                     return;
                 }
@@ -1472,8 +1491,14 @@ Result<RenderStats> SceneRenderer::render_scene(
             }
         });
 
+    // 按（是否草地、8m 深度桶、网格指针、贴图句柄）排序：兼顾 Early-Z 与状态切换聚簇合批
     std::sort(draw_list.begin(), draw_list.end(), [](const DrawItem& a, const DrawItem& b) {
         if (a.mesh->grass_instances != b.mesh->grass_instances) return !a.mesh->grass_instances;
+        const i32 bucket_a = static_cast<i32>(std::floor(a.view_depth / 8.0f));
+        const i32 bucket_b = static_cast<i32>(std::floor(b.view_depth / 8.0f));
+        if (bucket_a != bucket_b) return bucket_a < bucket_b;
+        if (a.mesh != b.mesh) return a.mesh < b.mesh;
+        if (a.albedo != b.albedo) return a.albedo.raw() < b.albedo.raw();
         return a.view_depth < b.view_depth;
     });
     std::sort(water_list.begin(), water_list.end(), [](const WaterDrawItem& a, const WaterDrawItem& b) {
@@ -1494,6 +1519,25 @@ Result<RenderStats> SceneRenderer::render_scene(
                 }
             }
             if (anim.gpu_mesh.index_count > 0 && anim.gpu_mesh.vertex_buffer.is_valid()) {
+                if (config_.enable_frustum_culling) {
+                    math::Aabb local_bounds = math::Aabb::empty();
+                    if (const auto* bc = scene.world().try_get<BoundsComponent>(e); bc && bc->local_bounds.is_valid()) {
+                        local_bounds = bc->local_bounds;
+                    } else if (anim.asset && anim.asset->geometry().bounds.is_valid()) {
+                        local_bounds = anim.asset->geometry().bounds;
+                    }
+                    if (local_bounds.is_valid()) {
+                        math::Aabb wb = local_bounds.transformed(tf.render_matrix());
+                        constexpr f32 kAnimPad = 0.65f;
+                        wb.min -= math::Vec3{kAnimPad, kAnimPad, kAnimPad};
+                        wb.max += math::Vec3{kAnimPad, kAnimPad, kAnimPad};
+                        if (!frustum.intersects_aabb(wb)) {
+                            ++stats.skinned_culled_count;
+                            ++stats.culled_count;
+                            return;
+                        }
+                    }
+                }
                 if (anim.facial.gpu_dirty &&
                     !anim.facial.morphed_vertices.empty() &&
                     anim.facial.dirty_vertex_begin < anim.facial.dirty_vertex_end &&
@@ -1673,6 +1717,9 @@ Result<RenderStats> SceneRenderer::render_scene(
         const auto grass_pipe = mesh_pipe == hdr_mesh_pipeline_ ? hdr_grass_pipeline_ : grass_pipeline_;
         const auto two_sided = use_hdr ? hdr_double_sided_pipeline_ : double_sided_pipeline_;
         auto active_pipe = mesh_pipe;
+        rhi::BindGroupHandle last_bg{};
+        rhi::BufferHandle last_vb{};
+        rhi::BufferHandle last_ib{};
         c->bind_pipeline(active_pipe);
         for (usize i = 0; i < draw_list.size(); ++i) {
             const auto& item = draw_list[i];
@@ -1683,6 +1730,9 @@ Result<RenderStats> SceneRenderer::render_scene(
             if (active_pipe != next_pipe) {
                 active_pipe = next_pipe;
                 c->bind_pipeline(active_pipe);
+                last_bg = {};
+                last_vb = {};
+                last_ib = {};
             }
             DrawPushConstants pc{
                 .model = item.model,
@@ -1714,9 +1764,24 @@ Result<RenderStats> SceneRenderer::render_scene(
             } else if (item.material.terrain_sea_level && item.albedo.is_valid() && item.normal.is_valid()) {
                 pc.extra_params.y = 2.0f;
             }
-            c->bind_group(active_pipe, 0, groups[i]);
-            c->bind_vertex_buffer(0, item.mesh->vertex_buffer, 0);
-            c->bind_index_buffer(item.mesh->index_buffer, 0, false);
+            if (last_bg != groups[i]) {
+                c->bind_group(active_pipe, 0, groups[i]);
+                last_bg = groups[i];
+            } else {
+                ++stats.state_changes_avoided;
+            }
+            if (last_vb != item.mesh->vertex_buffer) {
+                c->bind_vertex_buffer(0, item.mesh->vertex_buffer, 0);
+                last_vb = item.mesh->vertex_buffer;
+            } else {
+                ++stats.state_changes_avoided;
+            }
+            if (last_ib != item.mesh->index_buffer) {
+                c->bind_index_buffer(item.mesh->index_buffer, 0, false);
+                last_ib = item.mesh->index_buffer;
+            } else {
+                ++stats.state_changes_avoided;
+            }
             c->push_constants(active_pipe, std::as_bytes(std::span{&pc, 1}), 0);
             c->draw_indexed(grass ? item.lod_indices : item.mesh->index_count, item.instance_count);
             if (motion && !grass && pc.extra_params.w != -1.0f) {
