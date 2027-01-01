@@ -63,7 +63,7 @@ bool matches_asset_filter(std::string_view name, bool is_dir, AssetFilter filter
     case AssetFilter::Prefab: return lower.ends_with(".vxprefab.json");
     case AssetFilter::Scene: return lower.ends_with(".json") && !lower.ends_with(".vxprefab.json");
     case AssetFilter::Model: return lower.ends_with(".fbx") || lower.ends_with(".gltf") || lower.ends_with(".glb");
-    case AssetFilter::Texture: return lower.ends_with(".dds") || lower.ends_with(".png") || lower.ends_with(".tga") || lower.ends_with(".bmp") || lower.ends_with(".hdr");
+    case AssetFilter::Texture: return lower.ends_with(".dds") || lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".tga") || lower.ends_with(".bmp") || lower.ends_with(".hdr");
     case AssetFilter::Script: return lower.ends_with(".lua");
     case AssetFilter::Audio: return lower.ends_with(".wav");
     case AssetFilter::All: return true;
@@ -78,7 +78,7 @@ std::pair<std::string_view, vx::math::Color> asset_badge(std::string_view name, 
     if (lower.ends_with(".json")) return {"SCENE", {0.42f, 0.76f, 1.0f, 1.0f}};
     if (lower.ends_with(".fbx") || lower.ends_with(".gltf") || lower.ends_with(".glb")) return {"MODEL", {0.86f, 0.56f, 0.96f, 1.0f}};
     if (lower.ends_with(".hdr")) return {"HDR", {1.0f, 0.78f, 0.24f, 1.0f}};
-    if (lower.ends_with(".dds") || lower.ends_with(".png") || lower.ends_with(".tga") || lower.ends_with(".bmp")) return {"TEX", {0.98f, 0.62f, 0.32f, 1.0f}};
+    if (lower.ends_with(".dds") || lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".tga") || lower.ends_with(".bmp")) return {"TEX", {0.98f, 0.62f, 0.32f, 1.0f}};
     if (lower.ends_with(".lua")) return {"LUA", {0.44f, 0.84f, 0.98f, 1.0f}};
     if (lower.ends_with(".wav")) return {"AUDIO", {0.98f, 0.48f, 0.64f, 1.0f}};
     return {"FILE", {0.66f, 0.72f, 0.80f, 1.0f}};

@@ -509,25 +509,6 @@ math::Mat4 compute_node_local_matrix(const io::JsonValue& node) {
     return tf.to_mat4();
 }
 
-Result<ImageData> decode_image_auto(std::span<const byte> bytes, std::string_view hint_mime_or_path) {
-    if (bytes.size() >= 8) {
-        const auto* u = reinterpret_cast<const u8*>(bytes.data());
-        if (u[0] == 137 && u[1] == 80 && u[2] == 78 && u[3] == 71) {
-            return decode_png(bytes);
-        }
-        if (u[0] == 'B' && u[1] == 'M') {
-            return decode_bmp(bytes);
-        }
-    }
-    if (hint_mime_or_path.find("png") != std::string_view::npos) {
-        return decode_png(bytes);
-    }
-    if (hint_mime_or_path.find("bmp") != std::string_view::npos) {
-        return decode_bmp(bytes);
-    }
-    return decode_tga(bytes);
-}
-
 i32 texture_info_to_image_index(
     const io::JsonValue* tex_info,
     const io::JsonValue* textures_doc) {
@@ -1331,11 +1312,39 @@ Result<GltfSceneData> load_gltf_scene(const io::VirtualFileSystem& vfs, std::str
     return scene_out;
 }
 
+bool GltfSceneData::repair_placeholder_colors() {
+    // 单个黑色部件可能是有意着色。要求整个模型均为黑色且至少有两种不同的有效底色贴图。
+    i32 first_image = -1;
+    bool multiple = false;
+    for (const auto& sub : submeshes) {
+        if (!std::ranges::all_of(sub.mesh.vertices, [](const Vertex3D& v) {
+            return v.color.r == 0 && v.color.g == 0 && v.color.b == 0;
+        })) return false;
+        if (sub.material_index < 0 || static_cast<usize>(sub.material_index) >= materials.size()) continue;
+        const auto idx = materials[static_cast<usize>(sub.material_index)].base_color_image;
+        if (idx < 0 || static_cast<usize>(idx) >= images.size() || !images[static_cast<usize>(idx)].is_valid()) continue;
+        if (first_image < 0) first_image = idx;
+        multiple |= first_image != idx;
+    }
+    if (!multiple) return false;
+    for (auto& sub : submeshes) {
+        for (auto& v : sub.mesh.vertices) v.color = {1, 1, 1, v.color.a};
+    }
+    // 部分导出器还会将透明发片的底色乘数清零，保留贴图本身的颜色及透明度。
+    for (auto& mat : materials) {
+        auto& c = mat.base_color_factor;
+        if (mat.alpha_mode == "BLEND" && mat.base_color_image >= 0 && c.r == 0 && c.g == 0 && c.b == 0)
+            c = {1, 1, 1, c.a};
+    }
+    return true;
+}
+
 Result<MeshData> load_gltf_mesh(const io::VirtualFileSystem& vfs, std::string_view virtual_path) {
     auto scene_res = load_gltf_scene(vfs, virtual_path);
     if (!scene_res) {
         return std::unexpected(scene_res.error());
     }
+    scene_res->repair_placeholder_colors();
     MeshData merged{};
     for (const auto& sub : scene_res->submeshes) {
         const auto base = static_cast<u32>(merged.vertices.size());

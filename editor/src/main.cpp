@@ -20,6 +20,8 @@ int main(int argc, char** argv) {
     cfg.overlay.show_inspector_hud = false;
 
     vx::editor_app::EditorOptions opts{};
+    bool verify_jump = false;
+    std::filesystem::path jump_output;
 #if defined(VX_BLENDER_PATH)
     opts.blender = VX_BLENDER_PATH;
 #endif
@@ -41,6 +43,12 @@ int main(int argc, char** argv) {
         } else if (arg.starts_with("--character=")) {
             opts.character = arg.substr(12);
             opts.battle_workspace = true;
+        } else if (arg == "--verify-jump") {
+            verify_jump = true;
+        } else if (arg.starts_with("--capture-jump=")) {
+            verify_jump = true;
+            jump_output = arg.substr(15);
+            if (jump_output.empty()) return 2;
         } else if (arg == "--verify-character") {
             opts.verify_character = opts.headless = cfg.headless = opts.start_playing = true;
             if (!cfg.max_frames) cfg.max_frames = 30;
@@ -72,8 +80,19 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (verify_jump) {
+        if (!opts.project.empty() || !opts.source.empty() || !opts.character.empty() ||
+            opts.battle_workspace || opts.start_playing || opts.package_scene || !opts.capture_ui.empty() ||
+            (!jump_output.empty() && cfg.backend == vx::engine::RendererBackend::Null)) {
+            std::println(std::cerr, "跳跃验证使用独立场景，连续截图需要 Vulkan 后端");
+            return 2;
+        }
+        opts.headless = cfg.headless = true;
+        if (cfg.backend == vx::engine::RendererBackend::Auto) cfg.backend = vx::engine::RendererBackend::Vulkan;
+    }
+
 #if defined(VX_ENGINE_SHADER_DIR)
-    if (cfg.backend != vx::engine::RendererBackend::Null && vx::engine::has_vulkan_backend()) {
+    if ((verify_jump || cfg.backend != vx::engine::RendererBackend::Null) && vx::engine::has_vulkan_backend()) {
         vx::engine::apply_default_shader_paths(cfg.renderer, "/shaders");
     }
 #endif
@@ -81,6 +100,15 @@ int main(int argc, char** argv) {
     vx::log::default_logger().set_level(vx::log::Level::Info);
     if ((!opts.source.empty() || !opts.character.empty()) && opts.project.empty()) opts.project = "projects/Local";
     vx::editor_app::VitaminXEditorApp app{std::move(opts)};
+    if (verify_jump) {
+        if (auto status = app.initialize(cfg); !status) {
+            std::println(std::cerr, "跳跃验证初始化失败，{}", status.error().format());
+            return 1;
+        }
+        const bool passed = app.verify_world_jump(jump_output);
+        app.shutdown();
+        return passed ? 0 : 2;
+    }
     const int code = app.run(cfg);
     return code == 0 && !app.capture_ok() ? 2 : code;
 }

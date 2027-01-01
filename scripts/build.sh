@@ -14,6 +14,7 @@ fi
 RUN_TEST=0
 CLEAN=0
 RUN_DEMO=0
+CAPTURE_JUMP=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -29,12 +30,16 @@ while [[ $# -gt 0 ]]; do
             CLEAN=1
             shift
             ;;
+        --capture-jump)
+            CAPTURE_JUMP=1
+            shift
+            ;;
         --run-demo)
             RUN_DEMO=1
             shift
             ;;
         -h|--help)
-            echo "Usage: $0 [--preset <name>] [--clean] [--test] [--run-demo]"
+            echo "Usage: $0 [--preset <name>] [--clean] [--test] [--capture-jump] [--run-demo]"
             exit 0
             ;;
         *)
@@ -68,13 +73,37 @@ cmake --build --preset "$PRESET"
 
 if [[ -f "$BUILD_DIR/compile_commands.json" ]]; then
     mkdir -p "$REPO_ROOT/build"
-    cp "$BUILD_DIR/compile_commands.json" "$REPO_ROOT/build/compile_commands.json"
+    # 编辑器可能已将公共编译数据库链接到当前预设，避免复制到自身或覆盖其他预设。
+    if [[ ! "$BUILD_DIR/compile_commands.json" -ef "$REPO_ROOT/build/compile_commands.json" ]]; then
+        if [[ -L "$REPO_ROOT/build/compile_commands.json" ]]; then
+            ln -sfn "$PRESET/compile_commands.json" "$REPO_ROOT/build/compile_commands.json"
+        else
+            cp "$BUILD_DIR/compile_commands.json" "$REPO_ROOT/build/compile_commands.json"
+        fi
+    fi
     echo "[VitaminX] Updated $REPO_ROOT/build/compile_commands.json"
 fi
 
 if [[ $RUN_TEST -eq 1 ]]; then
     echo "[VitaminX] Running tests for preset '$PRESET'..."
-    ctest --preset "$PRESET" --output-on-failure
+    ctest --preset "$PRESET" --output-on-failure --no-tests=error
+fi
+
+if [[ $CAPTURE_JUMP -eq 1 ]]; then
+    OUTPUT="$(mktemp -d "$BUILD_DIR/jump.XXXXXX")"
+    echo "[VitaminX] 跳跃验证输出目录 $OUTPUT"
+    "$BUILD_DIR/bin/vx_editor" "--capture-jump=$OUTPUT" 2>&1 | tee "$OUTPUT/editor.log"
+    if grep -Eq 'VUID-|Validation Error|\[ERROR\]' "$OUTPUT/editor.log"; then
+        echo "[VitaminX] 跳跃验证出现渲染错误" >&2
+        exit 1
+    fi
+    for ((i=0; i<60; i++)); do
+        printf -v frame '%s/jump-%03d.png' "$OUTPUT" "$i"
+        if [[ ! -s "$frame" ]]; then
+            echo "[VitaminX] 缺少截图 $frame" >&2
+            exit 1
+        fi
+    done
 fi
 
 if [[ $RUN_DEMO -eq 1 ]]; then

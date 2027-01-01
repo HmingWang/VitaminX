@@ -21,6 +21,7 @@ struct ResolveParams {
 static_assert(sizeof(ResolveParams) == 128);
 
 struct DrawItem {
+    u64 entity{};
     const GpuMesh* mesh{nullptr};
     u32 lod_indices{};
     u32 instance_count{1};
@@ -36,6 +37,7 @@ struct DrawItem {
 };
 
 struct SkinnedDrawItem {
+    u64 entity{};
     AnimatorComponent* anim{nullptr};
     math::Mat4 model{math::Mat4::identity()};
 };
@@ -108,6 +110,9 @@ void apply_default_shader_paths(SceneRendererConfig& config, std::string_view pr
     config.vertex_shader_path = join("mesh3d.vert.spv");
     config.fragment_shader_path = join("mesh3d.frag.spv");
     config.skinned_vertex_shader_path = join("skinned_mesh3d.vert.spv");
+    config.motion_vertex_shader_path = join("motion.vert.spv");
+    config.skinned_motion_vertex_shader_path = join("skinned_motion.vert.spv");
+    config.motion_fragment_shader_path = join("motion.frag.spv");
     config.shadow_vertex_shader_path = join("shadow_depth.vert.spv");
     config.debug_vertex_shader_path = join("debug_line.vert.spv");
     config.debug_fragment_shader_path = join("debug_line.frag.spv");
@@ -347,6 +352,12 @@ Status SceneRenderer::initialize(
         return std::unexpected(pipe_res.error());
     }
     pipeline_ = *pipe_res;
+    auto make_double_sided = [&](rhi::Format format) {
+        auto desc = make_pbr_desc(format, "engine_double_sided_pbr");
+        desc.cull_mode = rhi::CullMode::None;
+        return device.create_graphics_pipeline(desc);
+    };
+    if (auto ds = make_double_sided(device.swapchain_format())) double_sided_pipeline_ = *ds;
 
     // 每个实例读取一个根部，叶片按顶点编号展开。
     auto make_grass_pipeline = [&](rhi::Format format) {
@@ -363,7 +374,8 @@ Status SceneRenderer::initialize(
         desc.cull_mode = rhi::CullMode::None;
         desc.depth_write_enable = false;
         desc.enable_blend = true;
-        desc.blend_mode = rhi::BlendMode::Alpha;
+        // 后处理用场景透明度识别水面，发片等透明材质只混合颜色。
+        desc.blend_mode = rhi::BlendMode::AlphaKeepDestination;
         return desc;
     };
     if (auto tp_res = device.create_graphics_pipeline(
@@ -378,6 +390,7 @@ Status SceneRenderer::initialize(
         if (wvs && wfs) {
             auto make_water_desc = [&](rhi::Format color_fmt, std::string_view name) {
                 auto desc = make_transparent_desc(color_fmt, name);
+                desc.blend_mode = rhi::BlendMode::Alpha;
                 desc.vertex_shader = *wvs;
                 desc.fragment_shader = *wfs;
                 desc.push_constant_size = static_cast<u32>(sizeof(WaterPushConstants));
@@ -412,6 +425,7 @@ Status SceneRenderer::initialize(
         auto tm_fs = assets.load_shader(config_.post_tonemap_fragment_shader_path, rhi::ShaderStage::Fragment);
         if (hdr_p && fvs && b_fs && bl_fs && tm_fs) {
             hdr_mesh_pipeline_ = *hdr_p;
+            if (auto ds = make_double_sided(rhi::Format::R16G16B16A16_Float)) hdr_double_sided_pipeline_ = *ds;
             if (auto gp = make_grass_pipeline(rhi::Format::R16G16B16A16_Float)) hdr_grass_pipeline_ = *gp;
             auto bp = device.create_graphics_pipeline({
                 .vertex_shader = *fvs,
@@ -513,7 +527,7 @@ Status SceneRenderer::initialize(
                     rhi::BindingType::CombinedImageSampler, rhi::BindingType::CombinedImageSampler,
                     rhi::BindingType::CombinedImageSampler, rhi::BindingType::CombinedImageSampler,
                     rhi::BindingType::CombinedImageSampler, rhi::BindingType::UniformBuffer,
-                    rhi::BindingType::CombinedImageSampler,
+                    rhi::BindingType::CombinedImageSampler, rhi::BindingType::CombinedImageSampler,
                 },
                 .debug_name = "engine_tonemap_pipeline",
             });
@@ -598,6 +612,11 @@ Status SceneRenderer::initialize(
     }
 
     rebuild_skybox_and_skinned_bgs(device, assets);
+
+    if (auto status = initialize_motion(device, assets); !status) {
+        shutdown(device);
+        return status;
+    }
 
     // 9. 初始化 3D 广告牌粒子渲染器
     if (!config_.particle_vertex_shader_path.empty() && !config_.particle_fragment_shader_path.empty()) {
@@ -815,6 +834,7 @@ void SceneRenderer::destroy_hdr_targets(rhi::IDevice& device) {
     safe_destroy_bg(device, history_tonemap_);
     safe_destroy_bg(device, history_fxaa_);
     safe_destroy_tex(device, history_color_);
+    safe_destroy_tex(device, motion_texture_);
     safe_destroy_bg(device, bg_fxaa_);
     safe_destroy_bg(device, bg_tonemap_);
     safe_destroy_bg(device, bg_ssao_blur_);
@@ -871,7 +891,9 @@ Status SceneRenderer::ensure_hdr_targets(
     auto lc = make_rt(w, h, rhi::Format::R16G16B16A16_Float, col_usage, "ldr_tonemapped");
     auto hist = make_rt(w, h, rhi::Format::R16G16B16A16_Float, col_usage, "temporal_history");
 
-    if (!hc || !hd || !ba || !bb || !sa || !sb || !lc || !hist) {
+    auto motion = make_rt(w, h, rhi::Format::R16G16B16A16_Float, col_usage, "object_motion");
+    if (!hc || !hd || !ba || !bb || !sa || !sb || !lc || !hist || !motion) {
+        if (motion) device.destroy_texture(*motion);
         if (hist) device.destroy_texture(*hist);
         if (hc) device.destroy_texture(*hc);
         if (hd) device.destroy_texture(*hd);
@@ -891,6 +913,7 @@ Status SceneRenderer::ensure_hdr_targets(
     ssao_b_ = *sb;
     ldr_color_ = *lc;
     history_color_ = *hist;
+    motion_texture_ = *motion;
     hdr_size_ = {w, h};
     bloom_size_ = {bw, bh};
 
@@ -933,6 +956,7 @@ Status SceneRenderer::ensure_hdr_targets(
                     {4, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, history_color_, post_sampler_},
                     {5, rhi::BindingType::UniformBuffer, scene_ubo_, 0, sizeof(SceneUniformData)},
                     {6, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, shadow_texture_, shadow_sampler_},
+                    {7, rhi::BindingType::CombinedImageSampler, rhi::BufferHandle::invalid(), 0, 0, motion_texture_, post_sampler_},
                 },
                 .debug_name = "bg_tonemap",
             })) bg_tonemap_ = *bg;
@@ -961,6 +985,14 @@ void SceneRenderer::shutdown(rhi::IDevice& device) {
     ui_renderer_.shutdown(device);
     particle_renderer_.shutdown(device);
 
+    safe_destroy_pipe(device, motion_pipeline_);
+    safe_destroy_pipe(device, skinned_motion_pipeline_);
+    safe_destroy_bg(device, motion_group_);
+    for (auto& [key, slot] : motion_skins_) {
+        safe_destroy_bg(device, slot.group);
+        if (slot.previous.is_valid()) device.destroy_buffer(slot.previous);
+    }
+    motion_skins_.clear();
     safe_destroy_pipe(device, fxaa_pipeline_);
     safe_destroy_pipe(device, tonemap_pipeline_);
     safe_destroy_pipe(device, ssao_blur_pipeline_);
@@ -975,6 +1007,8 @@ void SceneRenderer::shutdown(rhi::IDevice& device) {
     safe_destroy_pipe(device, water_pipeline_);
     safe_destroy_pipe(device, hdr_transparent_pipeline_);
     safe_destroy_pipe(device, hdr_mesh_pipeline_);
+    safe_destroy_pipe(device, double_sided_pipeline_);
+    safe_destroy_pipe(device, hdr_double_sided_pipeline_);
     safe_destroy_pipe(device, grass_pipeline_);
     safe_destroy_pipe(device, hdr_grass_pipeline_);
     safe_destroy_pipe(device, transparent_pipeline_);
@@ -1172,6 +1206,7 @@ Result<RenderStats> SceneRenderer::render_scene(
     bool flip_y_for_vulkan = true;
     f32 cam_fov_deg = 55.0f;
     f32 cam_near = 0.1f;
+    std::optional<u64> camera_id;
 
     if (camera_override_.active) {
         camera_pos = camera_override_.position;
@@ -1183,6 +1218,7 @@ Result<RenderStats> SceneRenderer::render_scene(
     } else {
         CameraComponent active_cam{};
         if (const auto cam_entity = scene.find_primary_camera()) {
+            camera_id = cam_entity->raw();
             if (const auto* cam = scene.world().try_get<CameraComponent>(*cam_entity)) {
                 active_cam = *cam;
             }
@@ -1198,6 +1234,10 @@ Result<RenderStats> SceneRenderer::render_scene(
         proj_draw = active_cam.projection_matrix(aspect, true);
     }
 
+    if (temporal_camera_ != camera_id) {
+        reset_temporal_history();
+        temporal_camera_ = camera_id;
+    }
     const auto& pp = config_.post_process;
     const bool is_vulkan_headless =
         (device.info().backend == rhi::BackendType::Vulkan && device.info().headless);
@@ -1209,6 +1249,8 @@ Result<RenderStats> SceneRenderer::render_scene(
         proj_draw.cols[2].x += 2.0f * j.x / static_cast<f32>(std::max(1u,scene_size.x));
         proj_draw.cols[2].y += 2.0f * j.y / static_cast<f32>(std::max(1u,scene_size.y));
     }
+    const bool motion = temporal && motion_pipeline_.is_valid();
+    motion_draws_.clear();
     const math::Mat4 vp_draw = proj_draw * view;
     const math::Frustum frustum = math::Frustum::from_view_projection_zo(proj_cull * view);
     const math::Vec3 cam_right{view.cols[0].x, view.cols[1].x, view.cols[2].x};
@@ -1250,7 +1292,7 @@ Result<RenderStats> SceneRenderer::render_scene(
     scene.world().view<TransformComponent, CharacterControllerComponent>().each(
         [&](const TransformComponent& tf, const CharacterControllerComponent& cc) {
             if (cc.enabled && cc.accept_input && actor.w == 0.0f) {
-                const auto p = tf.world_matrix.cols[3].xyz();
+                const auto p = tf.render_matrix().cols[3].xyz();
                 actor = {p.x,p.y,p.z,1.0f};
             }
         });
@@ -1336,9 +1378,10 @@ Result<RenderStats> SceneRenderer::render_scene(
                 mr.tint.b * mr.material.base_color.b,
                 mr.tint.a * mr.material.base_color.a,
             };
-            const bool is_transparent = !is_water && (combined_color.a < 0.99f);
+            const bool is_transparent = !is_water && (gpu_mesh->alpha_blend || combined_color.a < 0.99f);
 
             DrawItem item{
+                .entity = e.raw(),
                 .mesh = gpu_mesh,
                 .albedo = mr.texture,
                 .normal = mr.normal_texture,
@@ -1350,6 +1393,11 @@ Result<RenderStats> SceneRenderer::render_scene(
                 .material = mr.material,
                 .view_depth = view.transform_point(tf.world_matrix.cols[3].xyz()).z,
             };
+            // 导入的子网格共享根节点原点，按各自的包围盒中心排序透明部件。
+            if (is_transparent && gpu_mesh->bounds.is_valid()) {
+                const auto center = (gpu_mesh->bounds.min + gpu_mesh->bounds.max) * 0.5f;
+                item.view_depth = view.transform_point(item.model.transform_point(center)).z;
+            }
             if (gpu_mesh->grass_instances) {
                 const auto box = gpu_mesh->bounds.transformed(item.model);
                 const auto delta = camera_pos - math::Vec3{
@@ -1404,14 +1452,14 @@ Result<RenderStats> SceneRenderer::render_scene(
 
     std::vector<SkinnedDrawItem> skinned_list;
     scene.world().view<TransformComponent, AnimatorComponent>().each(
-        [&](TransformComponent& tf, AnimatorComponent& anim) {
+        [&](ecs::Entity e, TransformComponent& tf, AnimatorComponent& anim) {
             if (anim.asset && anim.gpu_mesh.index_count == 0) {
                 if (auto res = create_gpu_skinned_mesh(device, *anim.asset, &assets, anim.asset_path)) {
                     anim.gpu_mesh = *res;
                 }
             }
             if (anim.gpu_mesh.index_count > 0 && anim.gpu_mesh.vertex_buffer.is_valid()) {
-                skinned_list.push_back({&anim, tf.render_matrix()});
+                skinned_list.push_back({e.raw(), &anim, tf.render_matrix()});
             }
         });
 
@@ -1460,7 +1508,7 @@ Result<RenderStats> SceneRenderer::render_scene(
                     std::abs(delta.z) <= zone.half_extents.z) ocean = false;
             });
     }
-    const ResolveParams resolve{
+    ResolveParams resolve{
         {pp.exposure, pp.bloom_intensity, pp.enable_bloom ? 1.0f : 0.0f, use_ssao_fxaa && pp.enable_ssao ? 1.0f : 0.0f},
         {pp.ssao_intensity, pp.fog_density, pp.enable_contact_shadows ? 1.0f : 0.0f, temporal && history_valid_ ? 1.0f : 0.0f},
         {pp.focus_distance, pp.aperture, pp.saturation, use_ssao_fxaa ? 1.0f : 0.0f},
@@ -1573,12 +1621,14 @@ Result<RenderStats> SceneRenderer::render_scene(
 
         // 绘制静态/动态 PBR 网格
         const auto grass_pipe = mesh_pipe == hdr_mesh_pipeline_ ? hdr_grass_pipeline_ : grass_pipeline_;
+        const auto two_sided = use_hdr ? hdr_double_sided_pipeline_ : double_sided_pipeline_;
         auto active_pipe = mesh_pipe;
         c->bind_pipeline(active_pipe);
         for (usize i = 0; i < draw_list.size(); ++i) {
             const auto& item = draw_list[i];
             const bool grass = item.mesh->grass_instances;
-            const auto next_pipe = grass ? grass_pipe : mesh_pipe;
+            const auto next_pipe = grass ? grass_pipe :
+                (item.mesh->double_sided && two_sided.is_valid() ? two_sided : mesh_pipe);
             if (!next_pipe.is_valid()) continue;
             if (active_pipe != next_pipe) {
                 active_pipe = next_pipe;
@@ -1596,6 +1646,7 @@ Result<RenderStats> SceneRenderer::render_scene(
                 .extra_params = {item.normal_scale, item.material.terrain_sea_level ? 1.0f : 0.0f,
                                      item.material.terrain_sea_level.value_or(0.0f), 0.0f},
             };
+            if (item.mesh->double_sided) pc.extra_params.y = -1.0f;
             if (grass) {
                 pc.extra_params = {0.0f, 0.0f, elapsed_time_sec_, grass_distance};
                 pc.base_color = actor;
@@ -1614,6 +1665,11 @@ Result<RenderStats> SceneRenderer::render_scene(
             c->bind_index_buffer(item.mesh->index_buffer, 0, false);
             c->push_constants(active_pipe, std::as_bytes(std::span{&pc, 1}), 0);
             c->draw_indexed(grass ? item.lod_indices : item.mesh->index_count, item.instance_count);
+            if (motion && !grass && pc.extra_params.w != -1.0f) {
+                draw_status = track_motion(device, item.entity, 0, {
+                    item.mesh->vertex_buffer, item.mesh->index_buffer, item.mesh->index_count, 0, item.model});
+                if (!draw_status) return;
+            }
         }
 
         // 绘制骨骼蒙皮网格（每实体独立 SkinUBO 槽位 + 子网格 PBR 贴图）
@@ -1628,20 +1684,31 @@ Result<RenderStats> SceneRenderer::render_scene(
                 }
                 SkinUniformData su{};
                 std::copy_n(sk.anim->bone_palette.begin(), su.joints.size(), su.joints.begin());
-                (void)device.write_buffer(ubo, std::as_bytes(std::span{&su, 1}), 0);
+                draw_status = device.write_buffer(ubo, std::as_bytes(std::span{&su, 1}), 0);
+                if (!draw_status) return;
+                const auto& gpu = sk.anim->gpu_mesh;
+                u32 part = 0;
+                const auto record_skin = [&](u32 count, u32 first, rhi::BufferHandle buffer, const SkinUniformData& pose) {
+                    if (motion) {
+                        draw_status = track_motion(device, sk.entity, ++part,
+                            {gpu.vertex_buffer, gpu.index_buffer, count, first, sk.model}, buffer, &pose);
+                    }
+                };
 
                 c->bind_vertex_buffer(0, sk.anim->gpu_mesh.vertex_buffer, 0);
                 c->bind_index_buffer(sk.anim->gpu_mesh.index_buffer, 0, false);
 
                 if (!sk.anim->gpu_mesh.submeshes.empty()) {
+                    SkinUniformData remapped{};
                     for (const auto& sub : sk.anim->gpu_mesh.submeshes) {
                         auto draw_ubo = ubo;
                         if (!sub.palette.empty()) {
                             draw_ubo = ensure_skin_ubo_slot(device,next_slot++);
                             if (!draw_ubo.is_valid()) continue;
                             for (usize k=0; k<sub.palette.size(); ++k)
-                                su.joints[k] = sk.anim->bone_palette[sub.palette[k]];
-                            (void)device.write_buffer(draw_ubo,std::as_bytes(std::span{&su,1}),0);
+                                remapped.joints[k] = sk.anim->bone_palette[sub.palette[k]];
+                            draw_status = device.write_buffer(draw_ubo, std::as_bytes(std::span{&remapped, 1}));
+                            if (!draw_status) return;
                         }
                         auto bg_res = get_or_create_skinned_bind_group(
                             device, assets, draw_ubo, sub.albedo_texture, sub.normal_texture);
@@ -1669,6 +1736,8 @@ Result<RenderStats> SceneRenderer::render_scene(
                         c->bind_group(active_skin, 0, *bg_res);
                         c->push_constants(active_skin, std::as_bytes(std::span{&pc, 1}), 0);
                         c->draw_indexed(sub.index_count, 1, sub.index_offset, 0, 0);
+                        record_skin(sub.index_count, sub.index_offset, draw_ubo, sub.palette.empty() ? su : remapped);
+                        if (!draw_status) return;
                     }
                 } else {
                     auto bg_res = get_or_create_skinned_bind_group(
@@ -1691,6 +1760,8 @@ Result<RenderStats> SceneRenderer::render_scene(
                     c->bind_group(active_skin, 0, *bg_res);
                     c->push_constants(active_skin, std::as_bytes(std::span{&pc, 1}), 0);
                     c->draw_indexed(sk.anim->gpu_mesh.index_count);
+                    record_skin(gpu.index_count, 0, ubo, su);
+                    if (!draw_status) return;
                 }
             }
         }
@@ -1754,7 +1825,7 @@ Result<RenderStats> SceneRenderer::render_scene(
                         math::saturate(item.material.ao),
                         std::max(item.material.emissive_strength, 0.0f),
                     },
-                    .extra_params = {item.normal_scale, item.material.terrain_sea_level ? 1.0f : 0.0f,
+                    .extra_params = {item.normal_scale, item.mesh->double_sided ? -1.0f : (item.material.terrain_sea_level ? 1.0f : 0.0f),
                                      item.material.terrain_sea_level.value_or(0.0f), 0.0f},
                 };
                 c->bind_group(active_tp, 0, trans_groups[i]);
@@ -1772,14 +1843,15 @@ Result<RenderStats> SceneRenderer::render_scene(
     };
 
     if (use_hdr) {
-        const auto rg_hdr = graph.create_resource("scene_hdr");
+        const auto rg_scene = graph.create_resource("scene_hdr");
+        const auto rg_hdr = motion ? graph.create_resource("scene_with_motion") : rg_scene;
         const auto rg_ssao_raw = graph.create_resource("ssao_raw");
         const auto rg_ssao_out = graph.create_resource("ssao_blur");
         const auto rg_bloom_a = graph.create_resource("bloom_extract");
         const auto rg_bloom_b = graph.create_resource("bloom_blur_h");
         const auto rg_bloom_out = graph.create_resource("bloom_blur_v");
 
-        graph.add_pass("scene_hdr", {rg_shadow}, {rg_hdr}, [&](const rhi::RenderPassContext& ctx) {
+        graph.add_pass("scene_hdr", {rg_shadow}, {rg_scene}, [&](const rhi::RenderPassContext& ctx) {
             if (!ctx.cmd || (!use_offscreen && is_vulkan_headless) || scene_size.x == 0 || scene_size.y == 0) return;
             ctx.cmd->transition_texture(hdr_color_, rhi::TextureLayout::ColorAttachment);
             ctx.cmd->transition_texture(hdr_depth_, rhi::TextureLayout::DepthStencilAttachment);
@@ -1804,8 +1876,25 @@ Result<RenderStats> SceneRenderer::render_scene(
             draw_scene_geometry(ctx.cmd, hdr_mesh_pipeline_, hdr_transparent_pipeline_, hdr_water_pipeline_);
             ctx.cmd->end_rendering();
             ctx.cmd->transition_texture(hdr_color_, rhi::TextureLayout::ShaderReadOnly);
-            ctx.cmd->transition_texture(hdr_depth_, rhi::TextureLayout::ShaderReadOnly);
+            if (!motion) {
+                ctx.cmd->transition_texture(hdr_depth_, rhi::TextureLayout::ShaderReadOnly);
+                ctx.cmd->transition_texture(motion_texture_, rhi::TextureLayout::ShaderReadOnly);
+            }
         });
+
+        if (motion) {
+            graph.add_pass("motion_vectors", {rg_scene}, {rg_hdr}, [&](const rhi::RenderPassContext& ctx) {
+                if (!ctx.cmd) return;
+                if (motion_draws_.empty()) {
+                    ctx.cmd->transition_texture(hdr_depth_, rhi::TextureLayout::ShaderReadOnly);
+                    ctx.cmd->transition_texture(motion_texture_, rhi::TextureLayout::ShaderReadOnly);
+                    return;
+                }
+                draw_motion(*ctx.cmd);
+                stats.motion_draw_calls = static_cast<u32>(motion_draws_.size());
+                resolve.effects.w = 2.0f;
+            });
+        }
 
         graph.add_pass("ssao", {rg_hdr}, {rg_ssao_raw}, [&](const rhi::RenderPassContext& ctx) {
             if (!ctx.cmd || (!use_offscreen && is_vulkan_headless)) return;
@@ -2135,6 +2224,10 @@ Result<RenderStats> SceneRenderer::render_scene(
     ui_renderer_.clear();
     particle_renderer_.clear();
 
+    if (motion) std::erase_if(motion_history_, [this](const auto& entry) {
+        return entry.second.frame != temporal_frame_;
+    });
+    if (!exec_res || !draw_status) reset_temporal_history();
     if (!exec_res) {
         return std::unexpected(exec_res.error());
     }

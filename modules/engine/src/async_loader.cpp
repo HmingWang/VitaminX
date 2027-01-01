@@ -2,7 +2,6 @@ module vx.engine;
 
 import std;
 import vx.core;
-import vx.text;
 import vx.async;
 import vx.io;
 
@@ -32,16 +31,7 @@ std::shared_ptr<AsyncTextureTicket> AsyncAssetLoader::request_texture(std::strin
         if (!bytes_res) {
             decoded = std::unexpected(bytes_res.error());
         } else {
-            const std::string lower = text::to_lower_ascii(path_copy);
-            if (lower.ends_with(".tga")) {
-                decoded = decode_tga(*bytes_res);
-            } else if (lower.ends_with(".bmp")) {
-                decoded = decode_bmp(*bytes_res);
-            } else if (lower.ends_with(".png")) {
-                decoded = decode_png(*bytes_res);
-            } else {
-                decoded = err(ErrorCode::Unsupported, std::format("不支持的异步纹理扩展名: {}", path_copy));
-            }
+            decoded = decode_image_auto(*bytes_res, path_copy);
         }
         std::lock_guard lock(mutex_);
         ready_textures_.push_back(DecodedTexture{ticket, std::move(decoded)});

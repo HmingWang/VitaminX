@@ -137,11 +137,14 @@ void DebugDraw::flush(rhi::IDevice& device, rhi::ICommandList* cmd, const math::
         return;
     }
 
+    // 与精灵、粒子一致，为两帧并行绘制轮换顶点缓冲区。
+    auto& slot = slots_[next_slot_];
+    next_slot_ = (next_slot_ + 1) % slots_.size();
     const auto bytes = std::as_bytes(std::span{vertices_});
-    if (!vertex_buffer_.is_valid() || bytes.size() > buffer_capacity_bytes_) {
-        if (vertex_buffer_.is_valid()) {
-            device.destroy_buffer(vertex_buffer_);
-            vertex_buffer_ = rhi::BufferHandle::invalid();
+    if (!slot.buffer.is_valid() || bytes.size() > slot.capacity) {
+        if (slot.buffer.is_valid()) {
+            device.destroy_buffer(slot.buffer);
+            slot.buffer = rhi::BufferHandle::invalid();
         }
         const usize new_cap = std::max<usize>(bytes.size(), kib(16));
         auto vb = device.create_buffer({
@@ -153,26 +156,26 @@ void DebugDraw::flush(rhi::IDevice& device, rhi::ICommandList* cmd, const math::
         if (!vb) {
             return;
         }
-        vertex_buffer_ = *vb;
-        buffer_capacity_bytes_ = new_cap;
+        slot.buffer = *vb;
+        slot.capacity = new_cap;
     }
 
-    if (!device.write_buffer(vertex_buffer_, bytes, 0)) {
+    if (!device.write_buffer(slot.buffer, bytes, 0)) {
         return;
     }
 
     cmd->bind_pipeline(pipeline_);
-    cmd->bind_vertex_buffer(0, vertex_buffer_, 0);
+    cmd->bind_vertex_buffer(0, slot.buffer, 0);
     cmd->push_constants(pipeline_, std::as_bytes(std::span{&view_proj, 1}), 0);
     cmd->draw(static_cast<u32>(vertices_.size()));
 }
 
 void DebugDraw::shutdown(rhi::IDevice& device) {
-    if (vertex_buffer_.is_valid()) {
-        device.destroy_buffer(vertex_buffer_);
-        vertex_buffer_ = rhi::BufferHandle::invalid();
-        buffer_capacity_bytes_ = 0;
+    for (auto& slot : slots_) {
+        if (slot.buffer.is_valid()) device.destroy_buffer(slot.buffer);
+        slot = {};
     }
+    next_slot_ = 0;
     if (pipeline_.is_valid()) {
         device.destroy_pipeline(pipeline_);
         pipeline_ = rhi::PipelineHandle::invalid();

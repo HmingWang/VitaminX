@@ -812,8 +812,18 @@ void VitaminXEditorApp::draw_environment_panel(vx::ui::UiContext& ui_ctx) {
         ui_ctx.slider_float("SSAO 偏移", pp.ssao_bias, 0.005f, 0.12f);
         ui_ctx.slider_float("SSAO 强度", pp.ssao_intensity, 0.2f, 3.0f);
         ui_ctx.separator();
-        ui_ctx.toggle_switch("启用 FXAA 3.11 抗锯齿", pp.enable_fxaa);
-        ui_ctx.toggle_switch("时域抗锯齿", pp.enable_taa);
+        constexpr std::array<std::string_view, 4> modes{"关闭", "FXAA", "TAA", "TAA + FXAA"};
+        const int mode = (pp.enable_taa ? 2 : 0) | (pp.enable_fxaa ? 1 : 0);
+        if (ui_ctx.begin_combo("抗锯齿", modes[mode])) {
+            for (int i = 0; i < 4; ++i) {
+                if (ui_ctx.selectable(modes[i], mode == i) && mode != i) {
+                    pp.enable_fxaa = (i & 1) != 0;
+                    pp.enable_taa = (i & 2) != 0;
+                    renderer().reset_temporal_history();
+                }
+            }
+            ui_ctx.end_combo();
+        }
         ui_ctx.toggle_switch("接触阴影", pp.enable_contact_shadows);
         ui_ctx.toggle_switch("水面反射与折射", pp.enable_water_optics);
         ui_ctx.slider_float("体积雾密度", pp.fog_density, 0.0f, 0.025f);
@@ -851,6 +861,7 @@ void VitaminXEditorApp::draw_profiler_panel(vx::ui::UiContext& ui_ctx) {
                              last_render_stats().visible_draw_calls,
                              last_render_stats().skinned_draw_calls,
                              last_render_stats().particle_count));
+    ui_ctx.label(std::format("运动矢量绘制次数  {}", last_render_stats().motion_draw_calls));
     ui_ctx.plot_lines("FPS", fps_history_, 0.0f, 144.0f, {0.0f, 52.0f}, std::format("{:.0f} FPS", cur_fps));
     ui_ctx.separator();
 
@@ -1097,7 +1108,7 @@ void VitaminXEditorApp::draw_assets_panel(vx::ui::UiContext& ui_ctx) {
                         }
                     } else if (ev == ".wav") {
                         audition_audio_from_vfs(full);
-                    } else if ((ev == ".lua" || ev == ".png" || ev == ".tga" || ev == ".bmp") && is_selected_valid()) {
+                    } else if ((ev == ".lua" || ev == ".png" || ev == ".jpg" || ev == ".jpeg" || ev == ".tga" || ev == ".bmp") && is_selected_valid()) {
                         apply_asset_to_entity(full, selected_);
                     }
                 }

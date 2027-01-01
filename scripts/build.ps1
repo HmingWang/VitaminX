@@ -1,9 +1,10 @@
 param(
-    [ValidateSet("msvc-debug", "msvc-release")]
+    [ValidateSet("msvc-debug", "msvc-release", "macos-clang-debug")]
     [string]$Preset = "msvc-debug",
     [switch]$Test,
     [switch]$Clean,
-    [switch]$RunDemo
+    [switch]$RunDemo,
+    [switch]$CaptureJump
 )
 
 $ErrorActionPreference = "Stop"
@@ -166,6 +167,17 @@ function Export-IntelliSenseCompileCommands {
 }
 
 try {
+    if ($Preset -eq "macos-clang-debug") {
+        if (-not $IsMacOS) { throw "macos-clang-debug 需要 macOS 环境" }
+        $buildArgs = @("--preset", $Preset)
+        if ($Test) { $buildArgs += "--test" }
+        if ($Clean) { $buildArgs += "--clean" }
+        if ($CaptureJump) { $buildArgs += "--capture-jump" }
+        if ($RunDemo) { $buildArgs += "--run-demo" }
+        & bash (Join-Path $PSScriptRoot "build.sh") @buildArgs
+        exit $LASTEXITCODE
+    }
+
     $vcvars = Find-VcVars64
     Import-VcVarsEnv -VcVarsPath $vcvars
 
@@ -190,6 +202,22 @@ try {
         Write-Host "[VitaminX] Running tests for preset '$Preset'..." -ForegroundColor Cyan
         & ctest --preset $Preset --output-on-failure
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+
+    if ($CaptureJump) {
+        $outputDir = Join-Path $buildDir ("jump." + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $outputDir | Out-Null
+        Write-Host "[VitaminX] 跳跃验证输出目录 $outputDir"
+        $logPath = Join-Path $outputDir "editor.log"
+        & (Join-Path $buildDir "bin/vx_editor.exe") "--capture-jump=$outputDir" 2>&1 | Tee-Object -FilePath $logPath
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if (Select-String -LiteralPath $logPath -Pattern 'VUID-|Validation Error|\[ERROR\]' -Quiet) {
+            throw "跳跃验证出现渲染错误"
+        }
+        for ($i = 0; $i -lt 60; $i++) {
+            $frame = Join-Path $outputDir ("jump-{0:D3}.png" -f $i)
+            if ((Get-Item -LiteralPath $frame).Length -eq 0) { throw "截图为空 $frame" }
+        }
     }
 
     if ($RunDemo) {

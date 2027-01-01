@@ -3,7 +3,6 @@ module vx.engine;
 import std;
 import vx.core;
 import vx.containers;
-import vx.text;
 import vx.math;
 import vx.io;
 import vx.rhi;
@@ -318,6 +317,9 @@ Result<LoadedGltfScene> AssetManager::load_gltf_scene(std::string_view virtual_p
     if (!scene_data_res) {
         return std::unexpected(scene_data_res.error());
     }
+    if (scene_data_res->repair_placeholder_colors()) {
+        log::info("[glTF] 已修正全模型的黑色顶点占位色，保留贴图及顶点透明度 {}", virtual_path);
+    }
     const auto& sd = *scene_data_res;
 
     LoadedGltfScene loaded{};
@@ -383,6 +385,10 @@ Result<LoadedGltfScene> AssetManager::load_gltf_scene(std::string_view virtual_p
 
         if (sub.material_index >= 0 && static_cast<usize>(sub.material_index) < sd.materials.size()) {
             const auto& mat = sd.materials[static_cast<usize>(sub.material_index)];
+            if (auto* mesh = meshes_.get(*mh)) {
+                mesh->double_sided = mat.double_sided;
+                mesh->alpha_blend = mat.alpha_mode == "BLEND";
+            }
             part.base_color = mat.base_color_factor;
             part.metallic = mat.metallic_factor;
             part.roughness = mat.roughness_factor;
@@ -567,18 +573,7 @@ Result<TextureAssetHandle> AssetManager::load_texture(std::string_view virtual_p
         return std::unexpected(bytes_res.error());
     }
 
-    const std::string lower = text::to_lower_ascii(virtual_path);
-    Result<ImageData> img_res = err(ErrorCode::Unsupported, "不支持的纹理格式");
-    if (lower.ends_with(".tga")) {
-        img_res = decode_tga(*bytes_res);
-    } else if (lower.ends_with(".bmp")) {
-        img_res = decode_bmp(*bytes_res);
-    } else if (lower.ends_with(".png")) {
-        img_res = decode_png(*bytes_res);
-    } else {
-        return err(ErrorCode::Unsupported,
-                   std::format("暂不支持该纹理扩展名（当前支持 .tga / .bmp / .png）: {}", virtual_path));
-    }
+    auto img_res = decode_image_auto(*bytes_res, virtual_path);
     if (!img_res) {
         return std::unexpected(img_res.error());
     }
@@ -604,18 +599,7 @@ Result<TextureAssetHandle> AssetManager::reload_texture(std::string_view virtual
     if (!bytes_res) {
         return std::unexpected(bytes_res.error());
     }
-    const std::string lower = text::to_lower_ascii(virtual_path);
-    Result<ImageData> img_res = err(ErrorCode::Unsupported, "不支持的纹理格式");
-    if (lower.ends_with(".tga")) {
-        img_res = decode_tga(*bytes_res);
-    } else if (lower.ends_with(".bmp")) {
-        img_res = decode_bmp(*bytes_res);
-    } else if (lower.ends_with(".png")) {
-        img_res = decode_png(*bytes_res);
-    } else {
-        return err(ErrorCode::Unsupported,
-                   std::format("暂不支持该纹理扩展名（当前支持 .tga / .bmp / .png）: {}", virtual_path));
-    }
+    auto img_res = decode_image_auto(*bytes_res, virtual_path);
     if (!img_res) {
         return std::unexpected(img_res.error());
     }

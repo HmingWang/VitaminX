@@ -43,6 +43,8 @@ layout(location = 4) out vec4 out_light_clip_pos;
 layout(location = 5) out vec4 out_pbr_params;
 layout(location = 6) out vec4 out_extra_params;
 
+invariant gl_Position;
+
 void main() {
     vec4 world_pos = pc.model * vec4(in_pos, 1.0);
     vec3 normal = in_normal;

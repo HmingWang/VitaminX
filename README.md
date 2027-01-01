@@ -53,7 +53,7 @@
 - **`vx.engine`**（通用 3D/2D 游戏引擎层）：
   - `:components` — `MeshHandle` / `TextureAssetHandle` / `ShaderAssetHandle`、内置 ECS 组件（含 `MaterialParams`、`PointLightComponent`、`CameraComponent`、`MeshRendererComponent` 等）与 `register_builtin_components()` 反射注册。
   - `:assets` — `Vertex3D`（48 B 位置/法线/颜色/UV）、程序化几何体工厂（`make_quad` / `make_cube` / `make_pyramid` / `make_uv_sphere`）与 `AssetManager`（GPU 缓冲/纹理/采样器缓存 + VFS glTF/TGA/BMP/SPIR-V 加载）。
-  - `:loaders` — 零第三方依赖的纯 C++23 图像生成/编解码（程序化棋盘格、法线贴图、**PNG**、**TGA**、**BMP**、Radiance **`.hdr` / RGBE** 与 fp16 打包）及 **glTF 2.0（`.gltf` / `.glb`）** 网格加载器。
+  - `:loaders` — C++23 图像生成/编解码（程序化棋盘格、法线贴图、**PNG**、**JPEG**（通过内置的 stb_image 解码）、**TGA**、**BMP**、Radiance **`.hdr` / RGBE** 与 fp16 打包）及 **glTF 2.0（`.gltf` / `.glb`）** 网格加载器。
   - `:ibl` — 真实 **Split-Sum HDR IBL** 预计算（Irradiance 半球卷积、4 档粗糙度 GGX Prefiltered Specular 图集、Hammersley BRDF LUT）与带纹素对齐防抖动的 **3 级联 PSSM CSM** 阴影矩阵计算。
   - `:scene` — 流式 `EntityBuilder`、`Scene` 父子层级（含环路检测与递归销毁）、自顶向下世界矩阵传播、全组件 **JSON v2** 序列化/反序列化往返，以及 **Prefab（`.vxprefab.json`）** 导出与实例化（`export_prefab` / `instantiate_prefab`）。
   - `:debug_draw` — `DebugDraw` 3D 线框调试绘制器（线段/射线/AABB/坐标轴/网格/球体/视锥体）。
@@ -65,7 +65,7 @@
   - `:game_hud` — **游戏内运行时 HUD**：通过 `vx.ui` 透明叠加层矢量 API 绘制主角/目标头像血条框、底部 1–4 技能栏（含冷却遮罩与 GCD）、施法读条、3D 投影头顶姓名板/血条、上浮飘字伤害及状态横幅，在 `vx_third_person_demo` 与 `vx_editor` PIE 视口内无差异复用。
   - `:particles` — 3D 广告牌粒子发射器（`ParticleEmitterComponent` + `ParticleRenderer`，HDR 叠加发光自动触发 Bloom）。
   - `:async_loader` — 基于 `vx.async` 的多线程异步纹理/网格加载器（后台解码、主线程 GPU 上传）。
-  - `:renderer` — `SceneRenderer`（592 B 场景 UBO、多贴图 PBR + 真实 **Split-Sum IBL**、`.hdr`/程序化天空盒、**3 级联 PSSM CSM** `D32_Float` 阴影图集 + 3×3 PCF、**SSAO + 5×5 双边滤波**、HDR `R16G16B16A16_Float` + 半分辨率 Bloom + ACES Filmic 色调映射 + **FXAA 3.11 抗锯齿**多 Pass `RenderGraph`）。
+  - `:renderer` — `SceneRenderer`（592 B 场景 UBO、多贴图 PBR + 真实 **Split-Sum IBL**、`.hdr`/程序化天空盒、**3 级联 PSSM CSM** `D32_Float` 阴影图集 + 3×3 PCF、**SSAO + 5×5 双边滤波**、HDR `R16G16B16A16_Float` + 半分辨率 Bloom + ACES Filmic 色调映射 + **支持刚体与骨骼运动矢量的 TAA**、**FXAA 3.11 抗锯齿**多 Pass `RenderGraph`）。
   - **`vx.script`**（可插拔后端的热重载脚本系统，默认内置 **Lua 5.4.8**）：定义纯 C++23 `IScriptBackend` 抽象与 `ScriptFunctionDoc` 元数据，严格零 `lua.h` 泄漏，支持自定义 VM 后端注入与 FNV-1a VFS 自动热重载。
   - `:script_api` — 完整引擎脚本 API 绑定（实体/变换/反射属性/输入/物理射线/音频/骨骼动画/粒子/AI 寻路/`ScriptEventBus` 自定义事件队列），并基于 `TypeRegistry` + 函数文档元数据一键生成 VS Code **LuaLS（`---@meta` `vx_api.lua`）** 智能补全定义文件。
   - `:packager` — 项目资产打包、清单（`manifest.json` 含 `GameLaunchConfig` 启动配置）生成/解析、场景路径重写、`.vxpak` 完整性校验/解包及 `export_standalone_release` 一键独立发布；正式工具链已独立移入项目主体：**`tools/cook/`**（`vx_cook`：`pack` / `release` / `list` / `verify` / `unpack` / `--self-test`）、**`runtime/player/`**（`vx_player`：零开发路径依赖，直接挂载同目录 `game.vxpak` 并从归档 `/shaders/` 加载 SPIR-V）及 **`editor/`**（一键导出）。
@@ -111,6 +111,28 @@ pwsh -NoProfile -File scripts/build.ps1 -Preset msvc-release -Test -RunDemo
 bash scripts/build.sh --test --run-demo
 bash scripts/build.sh --preset linux-gcc-release --test --run-demo
 ```
+
+### 视口抗锯齿
+
+在「环境遮蔽、抗锯齿与大世界画质」中可以关闭抗锯齿，或选择 FXAA、TAA、TAA + FXAA（默认）。建议在相同机位下对比跑跳时的角色轮廓和远处草木。切换模式后会清除上一模式的历史帧。
+
+### 大世界跳跃验证
+
+macOS 使用 Homebrew LLVM 和 Ninja 即可运行 Debug 构建与测试，无需安装 PowerShell。
+
+```bash
+bash scripts/build.sh --preset macos-clang-debug --test
+```
+
+常规测试中的 `vx_editor_jump_smoke` 使用 Null 后端，创建无缝大世界，从编辑模式进入播放，以 60 Hz 连续起跳两次。它检查起跳高度、相机位移和落地回稳。没有兼容 Vulkan 设备时，硬件用例会标为 `[SKIP]`，可在构建目录的 `Testing/Temporary/LastTest.log` 中核查原因。
+
+在可访问 Metal 的 Mac 上执行以下命令，额外检查真实 Vulkan 渲染并保存第一跳的 60 张连续视口截图。
+
+```bash
+bash scripts/build.sh --preset macos-clang-debug --test --capture-jump
+```
+
+Windows 使用 `pwsh -NoProfile -File scripts/build.ps1 -Preset msvc-debug -Test -CaptureJump`。截图和日志写入当前预设构建目录下新建的 `jump.*` 文件夹。截图模式要求 Vulkan，无法初始化时返回失败。第一跳的同步回读会改变帧间时序，第二跳不回读。离屏图像可用于检查重影与模型错位，显示器上的横向撕裂仍需在窗口模式下验证。
 
 ### 在编辑器中新建场景
 

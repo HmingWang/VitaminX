@@ -11,7 +11,7 @@ namespace {
 using namespace vx;
 using namespace vx::engine;
 
-std::vector<byte> build_synthetic_multipart_glb(const std::vector<byte>& embedded_png) {
+std::vector<byte> build_synthetic_multipart_glb(std::span<const byte> embedded_image, std::string_view mime = "image/png") {
     // 构造一个共享 6 顶点缓冲（前 3 顶点给 part0，中间 1 个未使用离群顶点，后 3 顶点给 part1）
     io::ByteWriter bin{io::Endian::Little};
     const std::array<math::Vec3, 7> positions = {
@@ -46,9 +46,9 @@ std::vector<byte> build_synthetic_multipart_glb(const std::vector<byte>& embedde
     while ((bin.size() & 3u) != 0u) {
         bin.write_u8(0);
     }
-    const usize png_offset = bin.size();
-    bin.write_bytes(embedded_png);
-    const usize png_len = embedded_png.size();
+    const usize image_offset = bin.size();
+    bin.write_bytes(embedded_image);
+    const usize image_len = embedded_image.size();
     while ((bin.size() & 3u) != 0u) {
         bin.write_u8(0);
     }
@@ -75,10 +75,10 @@ std::vector<byte> build_synthetic_multipart_glb(const std::vector<byte>& embedde
             {{"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}},
             {{"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"}}
         ],
-        "images": [{{"bufferView": 3, "mimeType": "image/png"}}],
+        "images": [{{"bufferView": 3, "mimeType": "{}"}}],
         "textures": [{{"source": 0}}],
         "materials": [
-            {{"name": "MatA", "pbrMetallicRoughness": {{"baseColorTexture": {{"index": 0}}, "metallicFactor": 0.2, "roughnessFactor": 0.5}}}}
+            {{"name": "MatA", "doubleSided": true, "alphaMode": "BLEND", "pbrMetallicRoughness": {{"baseColorTexture": {{"index": 0}}, "metallicFactor": 0.2, "roughnessFactor": 0.5}}}}
         ],
         "meshes": [
             {{"primitives": [{{"attributes": {{"POSITION": 0}}, "indices": 1, "material": 0}}]}},
@@ -90,7 +90,7 @@ std::vector<byte> build_synthetic_multipart_glb(const std::vector<byte>& embedde
         pos_offset, pos_len,
         idx0_offset, idx0_len,
         idx1_offset, idx1_len,
-        png_offset, png_len);
+        image_offset, image_len, mime);
 
     std::string padded_json = json;
     while ((padded_json.size() & 3u) != 0u) {
@@ -110,6 +110,46 @@ std::vector<byte> build_synthetic_multipart_glb(const std::vector<byte>& embedde
     glb.write_bytes(bin_bytes);
     return glb.take();
 }
+
+const test::TestRegistrar kEmbeddedJpeg{"tools", "gltf_embedded_jpeg_rgba", [] {
+    // 3×2 纯红色系 JPEG，验证通道顺序和补齐的不透明度。
+    constexpr u8 jpeg[] = {
+        255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
+        255, 219, 0, 67, 0, 8, 6, 6, 7, 6, 5, 8, 7, 7, 7, 9, 9, 8, 10, 12,
+        20, 13, 12, 11, 11, 12, 25, 18, 19, 15, 20, 29, 26, 31, 30, 29, 26, 28, 28, 32,
+        36, 46, 39, 32, 34, 44, 35, 28, 28, 40, 55, 41, 44, 48, 49, 52, 52, 52, 31, 39,
+        57, 61, 56, 50, 60, 46, 51, 52, 50, 255, 219, 0, 67, 1, 9, 9, 9, 12, 11, 12,
+        24, 13, 13, 24, 50, 33, 28, 33, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 255, 192,
+        0, 17, 8, 0, 2, 0, 3, 3, 1, 34, 0, 2, 17, 1, 3, 17, 1, 255, 196, 0,
+        21, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6,
+        255, 196, 0, 20, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 255, 196, 0, 21, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 6, 7, 255, 196, 0, 20, 17, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 255, 218, 0, 12, 3, 1, 0, 2, 17, 3, 17, 0, 63,
+        0, 150, 0, 101, 87, 127, 255, 217,
+    };
+    const auto bytes = std::as_bytes(std::span{jpeg});
+    io::VirtualFileSystem vfs;
+    test::expect_ok(vfs.mount("/assets", std::make_shared<io::MemoryMount>()));
+    const auto glb = build_synthetic_multipart_glb(bytes, "image/jpeg");
+    test::expect_ok(vfs.write_bytes("/assets/jpeg.glb", glb));
+    const auto scene = load_gltf_scene(vfs, "/assets/jpeg.glb");
+    test::require_true(scene && scene->images.size() == 1 && scene->images[0].is_valid());
+    const auto& image = scene->images[0];
+    test::expect_eq(image.width, 3u);
+    test::expect_eq(image.height, 2u);
+    test::expect_true(image.rgba8[0] > 210 && image.rgba8[1] < 45 && image.rgba8[2] < 25);
+    test::expect_eq(image.rgba8[3], u8{255});
+    test::expect_ok(decode_image_auto(bytes, "image/png"));
+    test::expect_ok(decode_image_auto(bytes));
+    test::expect_true(!decode_image_auto(bytes.first(12), "broken.JPG"));
+    constexpr std::string_view unsupported = "RIFF....WEBPVP8 ....";
+    const auto unknown = decode_image_auto(std::as_bytes(std::span{unsupported}), "image/webp");
+    test::require_true(!unknown);
+    test::expect_true(unknown.error().format().find("TGA") == std::string::npos);
+}};
 
 const test::TestRegistrar kSyntheticMultipartGlb{"tools", "gltf_scene_multipart_compaction_and_textures", [] {
     const auto img = make_checkerboard_image(8, 8, 2, {1.0f, 0.2f, 0.2f, 1.0f}, {0.2f, 0.8f, 0.2f, 1.0f});
@@ -164,7 +204,35 @@ const test::TestRegistrar kSyntheticMultipartGlb{"tools", "gltf_scene_multipart_
     const auto r0 = restored.find_by_name("PartA");
     test::expect_true(r0.is_valid());
     const auto* mr = restored.world().try_get<MeshRendererComponent>(r0);
-    test::expect_true(mr != nullptr && mr->mesh.is_valid() && mr->texture.is_valid());
+    test::require_true(mr != nullptr && mr->mesh.is_valid() && mr->texture.is_valid());
+    const auto* gpu = fresh_assets.get_mesh(mr->mesh);
+    test::expect_true(gpu && gpu->double_sided && gpu->alpha_blend);
+}};
+
+const test::TestRegistrar kBlackColors{"tools", "gltf_placeholder_vertex_colors", [] {
+    GltfSceneData data;
+    data.images.assign(2, make_solid_image(1, 1, math::Color::white()));
+    data.materials.resize(2);
+    data.submeshes.resize(2);
+    for (usize i = 0; i < 2; ++i) {
+        auto& sub = data.submeshes[i];
+        sub.material_index = static_cast<i32>(i);
+        sub.mesh = make_quad(1, 1, {0, 0, 0, 0.75f});
+        data.materials[i].base_color_image = 0;
+    }
+    test::expect_true(!data.repair_placeholder_colors());
+    data.materials[1].base_color_image = 1;
+    data.materials[1].alpha_mode = "BLEND";
+    data.materials[1].base_color_factor = {0, 0, 0, 0.5f};
+    auto& v = data.submeshes[0].mesh.vertices[0];
+    v.color.r = 0.1f;
+    test::expect_true(!data.repair_placeholder_colors());
+    v.color.r = 0;
+    test::expect_true(data.repair_placeholder_colors());
+    test::expect_true(v.color.g == 1 && v.color.a == 0.75f);
+    const auto& tint = data.materials[1].base_color_factor;
+    test::expect_true(tint.r == 1 && tint.a == 0.5f);
+    test::expect_true(!data.repair_placeholder_colors());
 }};
 
 const test::TestRegistrar kLargeRig{"tools","character_large_rig_spring",[] {

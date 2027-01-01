@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 struct PointLight {
     vec4 position_range;
@@ -49,20 +50,13 @@ layout(location = 4) out vec4 out_light_clip_pos;
 layout(location = 5) out vec4 out_pbr_params;
 layout(location = 6) out vec4 out_extra_params;
 
+#define VX_BLEND_SKIN blend_current
+#define VX_PALETTE u_skin.joints
+#include "skin_blend.glsl"
+invariant gl_Position;
+
 void main() {
-    ivec4 j = clamp(ivec4(in_joints + 0.5), ivec4(0), ivec4(255));
-    ivec4 h = clamp(ivec4(in_extra + 0.5), ivec4(0), ivec4(255));
-    float wsum = dot(in_weights+in_weight2,vec4(1.0));
-    mat4 skin = (wsum > 1e-4)
-        ? ((u_skin.joints[j.x] * in_weights.x +
-            u_skin.joints[j.y] * in_weights.y +
-            u_skin.joints[j.z] * in_weights.z +
-            u_skin.joints[j.w] * in_weights.w +
-            u_skin.joints[h.x] * in_weight2.x +
-            u_skin.joints[h.y] * in_weight2.y +
-            u_skin.joints[h.z] * in_weight2.z +
-            u_skin.joints[h.w] * in_weight2.w) / wsum)
-        : mat4(1.0);
+    mat4 skin = blend_current();
     vec4 local_pos = skin * vec4(in_pos, 1.0);
     vec3 local_n = normalize(mat3(skin) * in_normal);
     vec4 world_pos = pc.model * local_pos;

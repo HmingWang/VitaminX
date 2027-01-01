@@ -25,10 +25,10 @@ std::optional<std::vector<vx::u32>> try_load_spv(const std::filesystem::path& pa
 
 const vx::test::TestRegistrar t_vk_headless{"vulkan", "cpp_raii_device_buffer_pipeline_and_submit", [] {
     const auto adapters = vx::rhi::vulkan::enumerate_vulkan_adapters();
-    if (!adapters || adapters->empty()) {
-        // 无可用 GPU 驱动时跳过硬件测试
-        return;
-    }
+    if (!adapters && adapters.error().code == vx::ErrorCode::Unsupported)
+        vx::test::skip_current_test(adapters.error().format());
+    vx::test::require_true(adapters.has_value(), "枚举 Vulkan 设备失败");
+    if (adapters->empty()) vx::test::skip_current_test("没有 Vulkan 物理设备");
 
     auto dev_res = vx::rhi::vulkan::create_vulkan_device({
         .app_name = "VitaminX-Vulkan-Test",
@@ -121,22 +121,29 @@ const vx::test::TestRegistrar t_vk_headless{"vulkan", "cpp_raii_device_buffer_pi
     });
     vx::test::expect_ok(shadow_smp);
 
+    // 与 mesh3d 的场景常量及八个采样器保持一致。
+    std::array<float, 592 / sizeof(float)> scene{};
     auto ubo = dev->create_buffer({
-        .size = 320,
+        .size = sizeof(scene),
         .usage = vx::Flags<vx::rhi::BufferUsage>{vx::rhi::BufferUsage::Uniform},
         .memory = vx::rhi::MemoryUsage::CpuToGpu,
         .debug_name = "test_ubo",
+        .per_frame_uniform = true,
     });
-    vx::test::expect_ok(ubo);
-
-    auto bg = dev->create_bind_group({
-        .bindings = {
-            {.binding = 0, .type = vx::rhi::BindingType::UniformBuffer, .buffer = *ubo, .buffer_range = 320},
-            {.binding = 1, .type = vx::rhi::BindingType::CombinedImageSampler, .texture = *tex, .sampler = *smp},
-            {.binding = 2, .type = vx::rhi::BindingType::CombinedImageSampler, .texture = *shadow_tex, .sampler = *shadow_smp},
-        },
-    });
-    vx::test::expect_ok(bg);
+    vx::test::require_true(ubo.has_value());
+    // 写入及描述符范围均受单帧大小限制，不能借用对齐填充或下一帧的空间。
+    vx::test::expect_err(dev->write_buffer(*ubo, payload, sizeof(scene)), vx::ErrorCode::OutOfRange);
+    vx::test::expect_err(dev->create_bind_group({
+        .bindings = {{.buffer = *ubo, .buffer_range = sizeof(scene) + 1}},
+    }), vx::ErrorCode::OutOfRange);
+    vx::rhi::BindGroupDesc group{};
+    group.bindings.push_back({.binding = 0, .type = vx::rhi::BindingType::UniformBuffer, .buffer = *ubo});
+    for (vx::u32 i = 1; i <= 8; ++i) {
+        group.bindings.push_back({.binding = i, .type = vx::rhi::BindingType::CombinedImageSampler,
+                                  .texture = i == 2 ? *shadow_tex : *tex, .sampler = i == 2 ? *shadow_smp : *smp});
+    }
+    auto bg = dev->create_bind_group(group);
+    vx::test::require_true(bg.has_value());
 
 #ifdef VX_TEST_ENGINE_SHADER_DIR
     const std::filesystem::path eng_shader_dir{VX_TEST_ENGINE_SHADER_DIR};
@@ -161,7 +168,9 @@ const vx::test::TestRegistrar t_vk_headless{"vulkan", "cpp_raii_device_buffer_pi
         vx::test::expect_ok(dvs); vx::test::expect_ok(dfs);
         vx::test::expect_ok(pvs); vx::test::expect_ok(pfs);
 
-        // 1) PBR 主管线（Set 0: UBO + albedo + shadow_map）
+        // 1) PBR 主管线
+        std::vector<vx::rhi::BindingType> layout;
+        for (const auto& binding : group.bindings) layout.push_back(binding.type);
         auto eng_pipe = dev->create_graphics_pipeline({
             .vertex_shader = *mvs,
             .fragment_shader = *mfs,
@@ -172,20 +181,77 @@ const vx::test::TestRegistrar t_vk_headless{"vulkan", "cpp_raii_device_buffer_pi
                 {2, 0, vx::rhi::Format::R32G32B32A32_Float, 24},
                 {3, 0, vx::rhi::Format::R32G32_Float, 40},
             },
-            .cull_mode = vx::rhi::CullMode::Back,
-            .color_format = vx::rhi::Format::B8G8R8A8_Srgb,
+            .cull_mode = vx::rhi::CullMode::None,
+            .color_format = vx::rhi::Format::R8G8B8A8_Unorm,
             .depth_format = vx::rhi::Format::D32_Float,
             .depth_test_enable = true,
             .depth_write_enable = true,
             .depth_compare_op = vx::rhi::CompareOp::Less,
-            .push_constant_size = 96,
-            .bind_group_layout = {
-                vx::rhi::BindingType::UniformBuffer,
-                vx::rhi::BindingType::CombinedImageSampler,
-                vx::rhi::BindingType::CombinedImageSampler,
-            },
+            .push_constant_size = 112,
+            .bind_group_layout = layout,
         });
-        vx::test::expect_ok(eng_pipe);
+        vx::test::require_true(eng_pipe.has_value());
+
+        // 模拟起跳、腾空与落地，两个帧槽复用时都要反转中心像素的覆盖状态。
+        constexpr float triangle[][12] = {
+            {-1,-1,0.5f, 0,0,1, 1,1,1,1, 0,0},
+            { 3,-1,0.5f, 0,0,1, 1,1,1,1, 1,0},
+            {-1, 3,0.5f, 0,0,1, 1,1,1,1, 0,1},
+        };
+        vx::test::expect_ok(dev->write_buffer(*vb, std::as_bytes(std::span{triangle})));
+        std::array<float, 112 / sizeof(float)> draw{};
+        draw[0] = draw[5] = draw[10] = draw[15] = 1.0f;
+        draw[16] = draw[17] = draw[18] = draw[19] = 1.0f;
+        scene[0] = scene[5] = scene[10] = scene[15] = 1.0f;
+        auto depth = dev->create_texture({
+            .width = 8, .height = 8, .format = vx::rhi::Format::D32_Float,
+            .usage = vx::Flags{vx::rhi::TextureUsage::DepthStencilAttachment} | vx::rhi::TextureUsage::Sampled,
+        });
+        vx::test::require_true(depth.has_value());
+        constexpr std::array<bool, 4> visible{true, false, false, true};
+        std::array<vx::rhi::TextureHandle, visible.size()> targets{};
+        for (auto& target : targets) {
+            auto color = dev->create_texture({
+                .width = 8, .height = 8, .format = vx::rhi::Format::R8G8B8A8_Unorm,
+                .usage = vx::Flags{vx::rhi::TextureUsage::ColorAttachment} |
+                         vx::rhi::TextureUsage::Sampled | vx::rhi::TextureUsage::TransferSrc,
+            });
+            vx::test::require_true(color.has_value());
+            target = *color;
+        }
+        for (vx::usize i = 0; i < targets.size(); ++i) {
+            auto frame = dev->begin_frame();
+            vx::test::require_true(frame.has_value());
+            auto* cmd = *frame;
+            scene[13] = visible[i] ? 0.0f : 4.0f;
+            vx::test::expect_ok(dev->write_buffer(*ubo, std::as_bytes(std::span{scene})));
+            cmd->transition_texture(*shadow_tex, vx::rhi::TextureLayout::ShaderReadOnly);
+            cmd->transition_texture(targets[i], vx::rhi::TextureLayout::ColorAttachment);
+            cmd->transition_texture(*depth, vx::rhi::TextureLayout::DepthStencilAttachment);
+            cmd->begin_rendering({
+                .render_area = {0, 0, 8, 8},
+                .color_attachments = {{.texture = targets[i], .clear_color = {0, 0, 0, 0}}},
+                .depth_attachment = vx::rhi::DepthAttachment{.texture = *depth},
+            });
+            cmd->set_viewport({0, 0, 8, 8, 0, 1});
+            cmd->set_scissor({0, 0, 8, 8});
+            cmd->bind_pipeline(*eng_pipe);
+            cmd->bind_group(*eng_pipe, 0, *bg);
+            cmd->bind_vertex_buffer(0, *vb);
+            cmd->push_constants(*eng_pipe, std::as_bytes(std::span{draw}));
+            cmd->draw(3);
+            cmd->end_rendering();
+            cmd->transition_texture(*depth, vx::rhi::TextureLayout::ShaderReadOnly);
+            cmd->transition_texture(targets[i], vx::rhi::TextureLayout::ShaderReadOnly);
+            vx::test::expect_ok(dev->end_frame());
+        }
+        for (vx::usize i = 0; i < targets.size(); ++i) {
+            const auto pixels = dev->read_rgba8(targets[i]);
+            vx::test::require_true(pixels && pixels->size() == 8 * 8 * 4);
+            vx::test::expect_eq((*pixels)[(4 * 8 + 4) * 4 + 3], static_cast<vx::u8>(visible[i] ? 255 : 0));
+            dev->destroy_texture(targets[i]);
+        }
+        dev->destroy_texture(*depth);
 
         // 2) 纯深度阴影管线
         auto shadow_pipe = dev->create_graphics_pipeline({

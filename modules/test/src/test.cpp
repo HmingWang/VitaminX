@@ -17,6 +17,8 @@ struct TestCase {
     }
 };
 
+struct TestSkip { std::string reason; };
+
 struct TestAbort final : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
@@ -34,6 +36,10 @@ std::string_view basename(std::string_view path) noexcept {
 }
 
 } // namespace
+
+[[noreturn]] void skip_current_test(std::string reason) {
+    throw TestSkip{std::move(reason)};
+}
 
 void register_test(std::string suite, std::string name, TestFn fn) {
     registry().push_back(TestCase{std::move(suite), std::move(name), std::move(fn)});
@@ -85,6 +91,7 @@ int run_all(int argc, char** argv) {
     std::println("[TEST] Running {} test(s)...", selected.size());
     usize passed = 0;
     usize failed = 0;
+    usize skipped = 0;
     time::Stopwatch total_sw;
     total_sw.start();
 
@@ -100,6 +107,12 @@ int run_all(int argc, char** argv) {
         sw.start();
         try {
             tc->fn();
+        } catch (const TestSkip& skip) {
+            if (failures.empty()) {
+                ++skipped;
+                std::println("[SKIP] {} ({})", full, skip.reason);
+                continue;
+            }
         } catch (const TestAbort&) {
             // 失败信息已由 abort_current_test 记录
         } catch (const std::exception& ex) {
@@ -123,10 +136,11 @@ int run_all(int argc, char** argv) {
     }
 
     total_sw.stop();
-    std::println("[DONE] {} passed, {} failed, {} total ({:.3f} ms)",
-                 passed, failed, selected.size(), total_sw.elapsed().milliseconds());
+    std::println("[DONE] {} passed, {} failed, {} skipped, {} total ({:.3f} ms)",
+                 passed, failed, skipped, selected.size(), total_sw.elapsed().milliseconds());
 
-    return failed == 0 ? 0 : 1;
+    if (failed != 0) return 1;
+    return skipped != 0 && passed == 0 ? 77 : 0;
 }
 
 } // namespace vx::test

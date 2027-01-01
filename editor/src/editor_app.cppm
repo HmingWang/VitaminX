@@ -94,6 +94,7 @@ std::pair<std::string_view, vx::math::Color> asset_badge(std::string_view name, 
 class VitaminXEditorApp final : public vx::engine::Application {
 public:
     explicit VitaminXEditorApp(EditorOptions opts);
+    bool verify_world_jump(const std::filesystem::path& output);
     bool capture_ok() const noexcept { return (options_.capture_ui.empty() || captured_) && (!options_.verify_character || action_verified_); }
 
 protected:

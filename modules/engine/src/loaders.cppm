@@ -1,12 +1,13 @@
 // ============================================================================
-// 模块分区：vx.engine:loaders（纯 C++23 图像与 glTF 2.0 资产加载器）
-// 功能：零第三方依赖实现程序化纹理生成、TGA（24/32 位未压缩与 RLE）编解码、
-//       BMP（24/32 位无压缩）解码、PNG 编解码、Radiance HDR 编解码以及高性能
+// 模块分区：vx.engine:loaders（C++23 图像与 glTF 2.0 资产加载器）
+// 功能：实现程序化纹理生成、TGA（24/32 位未压缩与 RLE）编解码、
+//       BMP、JPEG（stb_image）解码、PNG 编解码、Radiance HDR 编解码以及高性能
 //       glTF 2.0（.gltf + .bin/data-URI 与 .glb）多部件场景/材质/内嵌贴图解析。
 // 核心接口：
 //   ImageData{width, height, rgba8, is_valid}
 //   GltfMaterialData, GltfSubMeshData, GltfSceneData
 //   make_solid_image(), make_checkerboard_image()
+//   decode_image_auto(), decode_jpeg()
 //   decode_tga(), encode_tga(), decode_bmp(), decode_png(), encode_png()
 //   decode_hdr(), encode_hdr(), pack_hdr_to_rgba16f()
 //   load_gltf_scene(vfs, virtual_path), load_gltf_mesh(vfs, virtual_path)
@@ -52,6 +53,10 @@ ImageData make_checkerboard_image(
 // 程序化切线空间法线贴图生成（平坦法线 / 斜面地砖凹凸法线）
 ImageData make_flat_normal_image(u32 width = 1, u32 height = 1);
 ImageData make_bevel_normal_image(u32 width, u32 height, u32 tile_size, f32 strength = 2.0f);
+
+// 按文件头、媒体类型或路径识别格式，统一输出 RGBA8。
+Result<ImageData> decode_image_auto(std::span<const byte> bytes, std::string_view hint = {});
+Result<ImageData> decode_jpeg(std::span<const byte> bytes);
 
 // TGA 图像编解码（支持 24/32 位未压缩 type 2 与 RLE type 10）
 Result<ImageData> decode_tga(std::span<const byte> bytes);
@@ -115,6 +120,8 @@ struct GltfSceneData {
     std::vector<ImageData> images{};
     std::vector<GltfMaterialData> materials{};
     std::vector<GltfSubMeshData> submeshes{};
+    // 仅供导入时兼容用全黑顶点色占位的多材质模型，原始解析保留源数据。
+    bool repair_placeholder_colors();
     math::Aabb bounds{math::Aabb::empty()};
 };
 

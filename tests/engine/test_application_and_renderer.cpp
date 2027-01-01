@@ -9,6 +9,9 @@ import vx.audio;
 import vx.rhi;
 import vx.engine;
 import vx.test;
+#ifdef VX_TEST_VULKAN
+import vx.rhi.vulkan;
+#endif
 
 namespace {
 
@@ -156,6 +159,67 @@ const test::TestRegistrar kFrustumCullingAndGraph{"engine", "renderer_frustum_cu
     renderer.shutdown(*device);
 }};
 
+#ifdef VX_TEST_ENGINE_SHADER_DIR
+const test::TestRegistrar kObjectMotion{"engine", "temporal_object_motion_history", [] {
+    auto device = rhi::create_null_device("MotionNull");
+    io::VirtualFileSystem vfs;
+    test::require_true(vfs.mount("/shaders", std::make_shared<io::PhysicalMount>(VX_TEST_ENGINE_SHADER_DIR, true)).has_value());
+    AssetManager assets{*device, vfs};
+    SceneRenderer renderer;
+    SceneRendererConfig config{};
+    apply_default_shader_paths(config);
+    config.shadow_map_size = 64;
+    test::require_true(renderer.initialize(*device, assets, config).has_value());
+    Scene scene;
+    scene.spawn("camera").with_camera({.primary = true});
+    const auto cube = make_cube(1.0f);
+    const auto mesh = assets.create_mesh("motion_cube", cube);
+    test::require_true(mesh.has_value());
+    const auto entity = scene.spawn("cube").with_position({0,0,-4})
+        .with_mesh(*mesh, math::Color::white(), true, cube.bounds).entity();
+    auto frame = [&](u32 draws, u32 width = 128) {
+        scene.update_transforms();
+        auto cmd = device->begin_frame();
+        test::require_true(cmd.has_value());
+        auto stats = renderer.render_scene(*device, assets, scene, *cmd, {width, 96});
+        test::expect_ok(device->end_frame());
+        test::require_true(stats.has_value());
+        test::expect_eq(stats->motion_draw_calls, draws);
+        test::expect_eq(std::ranges::find(stats->executed_passes, "motion_vectors") != stats->executed_passes.end(),
+                        renderer.post_process().enable_taa);
+    };
+    auto& tf = scene.world().get<TransformComponent>(entity);
+    frame(0);
+    frame(0);
+    tf.set_position({0.5f, 0, -4});
+    frame(1);
+    frame(0);
+    tf.set_position({1, 0, -4});
+    renderer.reset_temporal_history();
+    frame(0);
+    tf.set_position({0, 0, -4});
+    frame(0, 160);
+    renderer.post_process().enable_taa = false;
+    frame(0);
+    renderer.post_process().enable_taa = true;
+    frame(0);
+    tf.set_position({0, 0, 5});
+    frame(0);
+    tf.set_position({0, 0, -4});
+    frame(1); // 重新进入视野时写入拒绝历史的标记
+    frame(0);
+    const auto camera = scene.find_primary_camera();
+    test::require_true(camera.has_value());
+    scene.world().get<CameraComponent>(*camera).primary = false;
+    scene.spawn("second_camera").with_camera({.primary = true});
+    scene.world().get<TransformComponent>(entity).set_position({0.5f, 0, -4});
+    frame(0); // 切换主相机后不可沿用旧视角的运动历史
+    scene.world().get<TransformComponent>(entity).set_position({0, 0, -4});
+    frame(1);
+    renderer.shutdown(*device);
+}};
+#endif
+
 const test::TestRegistrar kGrassLod{"engine", "grass_distance_density_and_budget", [] {
     auto device = rhi::create_null_device("GrassLod");
     io::VirtualFileSystem vfs;
@@ -274,9 +338,12 @@ const test::TestRegistrar kApplicationLifecycleNull{"engine", "application_lifec
 }};
 
 const test::TestRegistrar kApplicationHeadlessVulkan{"engine", "application_headless_vulkan_backend", [] {
-    if (!has_vulkan_backend()) {
-        return;
-    }
+#ifdef VX_TEST_VULKAN
+    const auto adapters = vx::rhi::vulkan::enumerate_vulkan_adapters();
+    if (!adapters && adapters.error().code == vx::ErrorCode::Unsupported)
+        vx::test::skip_current_test(adapters.error().format());
+    vx::test::require_true(adapters.has_value(), "枚举 Vulkan 设备失败");
+    if (adapters->empty()) vx::test::skip_current_test("没有 Vulkan 物理设备");
     TestApp app;
     const int exit_code = app.run({
         .app_name = "TestVulkanEngine",
@@ -292,6 +359,9 @@ const test::TestRegistrar kApplicationHeadlessVulkan{"engine", "application_head
     test::expect_eq(app.frame_index(), 3u);
     test::expect_eq(app.init_calls, 1u);
     test::expect_eq(app.shutdown_calls, 1u);
+#else
+    test::skip_current_test("未构建 Vulkan 后端");
+#endif
 }};
 
 class PhysicsTestApp final : public Application {

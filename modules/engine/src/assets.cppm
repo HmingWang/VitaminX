@@ -72,6 +72,8 @@ struct GpuMesh {
     u32 index_count{0};
     math::Aabb bounds{math::Aabb::empty()};
     bool grass_instances{false};
+    bool double_sided{false};
+    bool alpha_blend{false};
 };
 
 // GPU 纹理资产描述
@@ -125,7 +127,7 @@ public:
     MeshHandle find_mesh(std::string_view name) const noexcept;
     bool destroy_mesh(MeshHandle handle);
 
-    // 纹理资产管理（RGBA8 上传，支持经 VFS 自动解码 .tga / .bmp）
+    // 纹理资产管理（RGBA8 上传，支持经 VFS 自动解码 .tga / .bmp / .png / .jpg / .jpeg）
     Result<TextureAssetHandle> create_texture(
         std::string name,
         u32 width,

@@ -268,6 +268,7 @@ void main() {
     vec3 emissive_col = texture(u_emissive_map, in_uv).rgb * albedo * emissive;
 
     vec3 geom_n = normalize(in_world_normal);
+    if (in_extra_params.y < -0.5 && !gl_FrontFacing) geom_n = -geom_n;
     vec3 N = in_extra_params.y > 1.5 ? geom_n : perturb_normal(in_world_pos, geom_n, in_uv, in_extra_params.x);
     if (in_extra_params.y > 0.5) {
         shade_ground(in_world_pos, in_extra_params.z, albedo, roughness, N);

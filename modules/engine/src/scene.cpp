@@ -1827,6 +1827,8 @@ void sync_bone_sockets(Scene& scene) {
     bool any_updated = false;
     world.view<TransformComponent, BoneSocketComponent>().each(
         [&](ecs::Entity socket, TransformComponent& tf, BoneSocketComponent& bs) {
+            tf.render_offset_xz = {};
+            tf.render_offset_y = 0.0f;
             if (!bs.enabled) return;
             if (bs.target_entity.is_valid() && world.alive(bs.target_entity)) {
                 if (!bs.target_name.empty()) {
@@ -1870,6 +1872,9 @@ void sync_bone_sockets(Scene& scene) {
                 const auto direction = math::normalize_safe(socket_pose[axis].xyz(),math::Mat4::identity()[axis].xyz());
                 socket_pose[axis] = {direction.x,direction.y,direction.z,0};
             }
+            // 挂点继承角色显示偏移，物理和存档仍使用未插值的世界坐标。
+            tf.render_offset_xz = target_tf->render_offset_xz;
+            tf.render_offset_y = target_tf->render_offset_y;
             const math::Mat4 world_m = target_tf->world_matrix * socket_pose * offset.to_mat4();
             tf.local.position = world_m.cols[3].xyz();
             if (bs.follow_rotation) {

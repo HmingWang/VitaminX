@@ -628,27 +628,7 @@ int main(int argc, char** argv) {
 
 #if defined(VX_ENGINE_SHADER_DIR)
     if (cfg.backend != vx::engine::RendererBackend::Null && vx::engine::has_vulkan_backend()) {
-        cfg.renderer.vertex_shader_path = "/shaders/mesh3d.vert.spv";
-        cfg.renderer.fragment_shader_path = "/shaders/mesh3d.frag.spv";
-        cfg.renderer.skinned_vertex_shader_path = "/shaders/skinned_mesh3d.vert.spv";
-        cfg.renderer.shadow_vertex_shader_path = "/shaders/shadow_depth.vert.spv";
-        cfg.renderer.debug_vertex_shader_path = "/shaders/debug_line.vert.spv";
-        cfg.renderer.debug_fragment_shader_path = "/shaders/debug_line.frag.spv";
-        cfg.renderer.sprite_vertex_shader_path = "/shaders/sprite2d.vert.spv";
-        cfg.renderer.sprite_fragment_shader_path = "/shaders/sprite2d.frag.spv";
-        cfg.renderer.ui_vertex_shader_path = "/shaders/imgui.vert.spv";
-        cfg.renderer.ui_fragment_shader_path = "/shaders/imgui.frag.spv";
-        cfg.renderer.skybox_vertex_shader_path = "/shaders/skybox.vert.spv";
-        cfg.renderer.skybox_fragment_shader_path = "/shaders/skybox.frag.spv";
-        cfg.renderer.fullscreen_vertex_shader_path = "/shaders/fullscreen.vert.spv";
-        cfg.renderer.post_bright_fragment_shader_path = "/shaders/post_bright.frag.spv";
-        cfg.renderer.post_blur_fragment_shader_path = "/shaders/post_blur.frag.spv";
-        cfg.renderer.post_ssao_fragment_shader_path = "/shaders/post_ssao.frag.spv";
-        cfg.renderer.post_ssao_blur_fragment_shader_path = "/shaders/post_ssao_blur.frag.spv";
-        cfg.renderer.post_tonemap_fragment_shader_path = "/shaders/post_tonemap.frag.spv";
-        cfg.renderer.post_fxaa_fragment_shader_path = "/shaders/post_fxaa.frag.spv";
-        cfg.renderer.particle_vertex_shader_path = "/shaders/particle.vert.spv";
-        cfg.renderer.particle_fragment_shader_path = "/shaders/particle.frag.spv";
+        vx::engine::apply_default_shader_paths(cfg.renderer, "/shaders");
     }
 #endif
 

@@ -19,6 +19,7 @@ layout(set=0,binding=5) uniform Scene {
     vec4 ground;
 } scene;
 layout(set=0,binding=6) uniform sampler2D u_shadow;
+layout(set=0,binding=7) uniform sampler2D u_motion;
 layout(push_constant) uniform Resolve {
     vec4 light;   // 曝光、辉光强度、辉光开关、环境遮蔽开关
     vec4 effects; // 遮蔽强度、雾密度、接触阴影开关、历史有效
@@ -161,15 +162,26 @@ void main() {
     float luminance = dot(current,vec3(0.2126,0.7152,0.0722));
     current = mix(vec3(luminance),current,pc.lens.z);
     current *= mix(vec3(0.955,0.985,1.036),vec3(1.03,1.008,0.974),luminance);
-    if (pc.effects.w>0.5) {
-        vec4 previous = pc.previous*vec4(p,1);
-        vec2 st = previous.xy/max(previous.w,0.0001)*0.5+0.5;
-        if (previous.w>0.0 && inside(st)) {
+    if (pc.effects.w>0.5 && !water_pixel) {
+        // 运动边界不能双线性混合不同实体的速度。静态像素仍由深度重建。
+        vec4 mv = pc.effects.w>1.5 ? texelFetch(u_motion, ivec2(gl_FragCoord.xy), 0) : vec4(0);
+        bool sky = d>=1.0;
+        vec4 prior = pc.previous * (sky ? vec4(delta,0) : vec4(p,1));
+        vec2 st = mv.w>0.5 ? in_uv-mv.xy : prior.xy/max(prior.w,0.0001)*0.5+0.5;
+        float expected = mv.w>0.5 ? mv.z : (sky ? z : prior.w);
+        vec2 margin = pixel*0.5;
+        if (mv.w>=0.0 && (mv.w>0.5 || prior.w>0.0) && all(greaterThanEqual(st,margin)) && all(lessThanEqual(st,1.0-margin))) {
             vec4 history = textureLod(u_history,st,0);
-            if (abs(previous.w-history.a)<max(0.08,previous.w*0.024)) {
+            float err = abs(expected-history.a);
+            float tolerance = max(0.025,expected*0.015);
+            if (err<tolerance) {
                 vec3 old = clamp(history.rgb,current+film(lo)-film(raw.rgb)-0.025,
                                             current+film(hi)-film(raw.rgb)+0.025);
-                float weight = 0.83 * exp(-4.0*length(old-current));
+                float speed = length((in_uv-st)/pixel);
+                float weight = mix(0.83,0.42,smoothstep(1.0,18.0,speed));
+                weight *= (1.0-smoothstep(0.25,1.0,err/tolerance))*exp(-4.0*length(old-current));
+                // 风吹草木等没有独立运动矢量，历史颜色偏离当前邻域时降低其权重。
+                weight *= 1.0 - 0.75*smoothstep(0.03,0.18,length(history.rgb-old));
                 current = mix(current,old,weight);
             }
         }

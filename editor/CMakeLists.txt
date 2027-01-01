@@ -9,6 +9,7 @@ target_sources(vx_editor
                 src/editor_app.cppm
     PRIVATE
         src/editor_app.cpp
+        src/editor_jump_check.cpp
         src/editor_scenes.cpp
         src/editor_assets.cpp
         src/editor_project.cpp
@@ -55,4 +56,5 @@ endif ()
 
 if (VX_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME vx_editor_smoke COMMAND vx_editor --null --frames=10)
+    add_test(NAME vx_editor_jump_smoke COMMAND vx_editor --null --verify-jump)
 endif ()

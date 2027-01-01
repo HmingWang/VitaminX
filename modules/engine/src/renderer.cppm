@@ -4,6 +4,7 @@
 //       1) shadow_map     — 3 级联 PSSM CSM D32_Float 图集（3x3 PCF 软阴影）；
 //       2) scene_hdr      — R16G16B16A16_Float HDR 场景（HDR/程序化天空盒 + 多贴图 PBR
 //                           + 真实 Split-Sum IBL + 64 骨骼蒙皮 + 叠加发光 3D 粒子）；
+//          motion_vectors — 为移动刚体和蒙皮角色记录屏幕位移与上一帧深度；
 //       3) ssao / blur    — 半分辨率深度重构 SSAO + 5x5 双边滤波去噪；
 //       4) bloom_*        — 半分辨率软阈值亮度提取 + 9-tap 可分离高斯模糊；
 //       5) tonemap        — SSAO 调制 + Bloom 叠加 + 曝光 + ACES Filmic 色调映射；
@@ -184,6 +185,7 @@ struct RenderStats {
     u32 total_renderables{0};
     u32 visible_draw_calls{0};
     u32 skinned_draw_calls{0};
+    u32 motion_draw_calls{0};
     u32 particle_count{0};
     u32 culled_count{0};
     u32 triangle_count{0};
@@ -215,6 +217,9 @@ struct SceneRendererConfig {
     std::string vertex_shader_path{};
     std::string fragment_shader_path{};
     std::string skinned_vertex_shader_path{};
+    std::string motion_vertex_shader_path{};
+    std::string skinned_motion_vertex_shader_path{};
+    std::string motion_fragment_shader_path{};
     std::string shadow_vertex_shader_path{};
     std::string debug_vertex_shader_path{};
     std::string debug_fragment_shader_path{};
@@ -293,6 +298,8 @@ public:
     void reset_temporal_history() noexcept {
         history_valid_ = false;
         temporal_frame_ = 0;
+        motion_history_.clear();
+        motion_draws_.clear();
     }
     void set_camera_override(const CameraOverride& cam) noexcept {
         if (cam.active != camera_override_.active) reset_temporal_history();
@@ -343,6 +350,34 @@ public:
         math::Vec2u viewport_size);
 
 private:
+    struct MotionPose {
+        rhi::BufferHandle mesh{};
+        math::Mat4 model{};
+        u32 frame{};
+        std::unique_ptr<SkinUniformData> skin{};
+    };
+    struct MotionSkinSlot {
+        rhi::BufferHandle previous{};
+        rhi::BindGroupHandle group{};
+    };
+    struct MotionDraw {
+        rhi::BufferHandle vertices{}, indices{};
+        u32 count{}, offset{};
+        math::Mat4 model{}, previous_mvp{};
+        rhi::BindGroupHandle group{};
+    };
+    // 使用含世代的实体句柄和子网格序号，排序或批次槽位改变不影响历史匹配。
+    std::map<std::pair<u64, u32>, MotionPose> motion_history_{};
+    std::unordered_map<u64, MotionSkinSlot> motion_skins_{};
+    std::vector<MotionDraw> motion_draws_{};
+    rhi::PipelineHandle motion_pipeline_{}, skinned_motion_pipeline_{};
+    rhi::BindGroupHandle motion_group_{};
+    rhi::TextureHandle motion_texture_{};
+    Status initialize_motion(rhi::IDevice& device, AssetManager& assets);
+    Status track_motion(rhi::IDevice& device, u64 entity, u32 part, MotionDraw draw,
+                        rhi::BufferHandle current = {}, const SkinUniformData* skin = nullptr);
+    void draw_motion(rhi::ICommandList& cmd) const;
+
     struct MaterialKey {
         u64 albedo{0};
         u64 normal{0};
@@ -445,6 +480,7 @@ private:
     rhi::TextureHandle ssao_b_{rhi::TextureHandle::invalid()};
     // 历史帧与当前帧交替读写，透明通道记录线性深度。
     math::Mat4 previous_vp_{math::Mat4::identity()};
+    std::optional<u64> temporal_camera_;
     u32 temporal_frame_{0};
     bool history_valid_{false};
     rhi::TextureHandle history_color_{rhi::TextureHandle::invalid()};
@@ -472,6 +508,7 @@ private:
     rhi::PipelineHandle shadow_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle transparent_pipeline_{rhi::PipelineHandle::invalid()};
+    rhi::PipelineHandle double_sided_pipeline_{}, hdr_double_sided_pipeline_{};
     rhi::PipelineHandle grass_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle hdr_grass_pipeline_{rhi::PipelineHandle::invalid()};
     rhi::PipelineHandle hdr_mesh_pipeline_{rhi::PipelineHandle::invalid()};

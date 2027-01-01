@@ -248,7 +248,7 @@ void Application::register_builtin_systems() {
                                          }
                                          step_character_controller(tf, cc, anim, *physics_, dt, e, &water_sample);
                                          cc.sample_height(from.y, tf.local.position.y, grounded && cc.grounded, dt);
-                                         cc.sample_flight(from, tf.local.position);
+                                         cc.sample_horizontal(from, tf.local.position);
                                      });
                              })
             .exclusive();
@@ -262,7 +262,7 @@ void Application::register_builtin_systems() {
                              ctx.world.view<TransformComponent, CharacterControllerComponent>().each(
                                  [alpha](TransformComponent& tf, const CharacterControllerComponent& cc) {
                                      tf.render_offset_y = cc.height_offset(tf.local.position.y, alpha);
-                                     tf.render_offset_xz = cc.flight_offset(tf.local.position, alpha);
+                                     tf.render_offset_xz = cc.horizontal_offset(tf.local.position, alpha);
                                  });
                          })
         .exclusive();

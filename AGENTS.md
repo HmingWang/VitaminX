@@ -1,10 +1,14 @@
 # VitaminX 项目开发与验证规则
 
 ## 构建与验证规则
-- 统一使用 `scripts/build.ps1` 执行构建与测试，避免裸跑 `cmake --build`。
-- 常规修改验证**仅执行 `msvc-debug`**：
+- 使用项目脚本构建与测试，避免裸跑 `cmake --build`。
+- Windows 常规修改验证仅执行 `msvc-debug`。
   ```powershell
   pwsh -NoProfile -File scripts/build.ps1 -Preset msvc-debug -Test
+  ```
+- macOS 常规修改验证仅执行 `macos-clang-debug`，使用以下命令或等效的 `pwsh -NoProfile -File scripts/build.ps1 -Preset macos-clang-debug -Test`。
+  ```bash
+  bash scripts/build.sh --preset macos-clang-debug --test
   ```
 - 仅在需要时补充运行 Debug 无头冒烟验证；**不要**在常规验证中等待或执行 `msvc-release`，除非用户明确要求 Release 构建、打包或基准测试。
 - 构建与测试必须保持零警告、零失败。

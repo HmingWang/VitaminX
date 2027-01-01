@@ -95,6 +95,7 @@ constexpr u32 format_bytes_per_pixel(Format fmt) noexcept {
 enum class BlendMode : u8 {
     Alpha = 0,
     Additive,
+    AlphaKeepDestination, // 混合颜色并保留目标的透明度标记
 };
 
 // 缓冲区用途标志

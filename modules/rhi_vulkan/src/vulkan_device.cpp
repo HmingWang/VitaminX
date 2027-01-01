@@ -443,7 +443,8 @@ public:
             return;
         }
         const vk::ImageLayout target = to_vk_image_layout(new_layout);
-        if (tex->current_layout == target) {
+        // 颜色通道写入的深度会由运动矢量通道原布局加载，仍需显式同步。
+        if (tex->current_layout == target && target != vk::ImageLayout::eDepthStencilAttachmentOptimal) {
             return;
         }
 
@@ -1145,6 +1146,10 @@ public:
                     (desc.blend_mode == BlendMode::Additive)
                         ? vk::BlendFactor::eOne
                         : vk::BlendFactor::eZero;
+                if (desc.blend_mode == BlendMode::AlphaKeepDestination) {
+                    color_blend_att.srcAlphaBlendFactor = vk::BlendFactor::eZero;
+                    color_blend_att.dstAlphaBlendFactor = vk::BlendFactor::eOne;
+                }
                 color_blend_att.alphaBlendOp = vk::BlendOp::eAdd;
             }
             vk::PipelineColorBlendStateCreateInfo color_blend{};
@@ -1773,6 +1778,8 @@ Result<std::vector<std::string>> enumerate_vulkan_adapters() {
             names.emplace_back(pd.getProperties().deviceName.data());
         }
         return names;
+    } catch (const vk::IncompatibleDriverError& ex) {
+        return err(ErrorCode::Unsupported, std::format("无兼容的 Vulkan 驱动: {}", ex.what()));
     } catch (const std::exception& ex) {
         return err(ErrorCode::InternalError, std::format("枚举 Vulkan 设备失败: {}", ex.what()));
     }

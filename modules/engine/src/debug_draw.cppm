@@ -63,8 +63,12 @@ public:
 private:
     std::vector<DebugVertex> vertices_{};
     rhi::PipelineHandle pipeline_{rhi::PipelineHandle::invalid()};
-    rhi::BufferHandle vertex_buffer_{rhi::BufferHandle::invalid()};
-    usize buffer_capacity_bytes_{0};
+    struct VertexSlot {
+        rhi::BufferHandle buffer{rhi::BufferHandle::invalid()};
+        usize capacity{0};
+    };
+    std::array<VertexSlot, 2> slots_{};
+    usize next_slot_{0};
 };
 
 } // namespace vx::engine

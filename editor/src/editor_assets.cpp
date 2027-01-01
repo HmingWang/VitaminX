@@ -244,7 +244,7 @@ void VitaminXEditorApp::apply_asset_to_entity(std::string_view vfs_path, vx::ecs
     const auto before = scene().to_json();
     bool changed = false;
 
-    if (ext_v == ".png" || ext_v == ".tga" || ext_v == ".bmp") {
+    if (ext_v == ".png" || ext_v == ".jpg" || ext_v == ".jpeg" || ext_v == ".tga" || ext_v == ".bmp") {
         if (auto* mr = scene().world().try_get<vx::engine::MeshRendererComponent>(target)) {
             if (auto th = assets().load_texture(vfs_path)) {
                 mr->texture = *th;

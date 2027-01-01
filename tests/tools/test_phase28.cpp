@@ -147,6 +147,22 @@ const test::TestRegistrar kPhase28CharController{"phase28", "phase28_character_c
     test::expect_eq(anim.state_machine.current_state_name(), std::string_view{"Jump"});
 }};
 
+const test::TestRegistrar kJumpInterpolation{"phase28", "running_jump_render_interpolation", [] {
+    CharacterControllerComponent cc{};
+    const math::Vec3 from{0.0f, 0.0f, 2.0f};
+    const math::Vec3 to{0.04f, 0.13f, 1.9f};
+    cc.sample_height(from.y, to.y, false, 1.0f / 60.0f);
+    cc.sample_horizontal(from, to);
+    TransformComponent tf{};
+    tf.world_matrix = math::Mat4::translation(to);
+    for (const float alpha : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+        tf.render_offset_xz = cc.horizontal_offset(to, alpha);
+        tf.render_offset_y = cc.height_offset(to.y, alpha);
+        test::expect_near(math::length(tf.render_matrix()[3].xyz() - math::lerp(from, to, alpha)), 0.0, 1e-5);
+    }
+    test::expect_true(cc.horizontal_offset({12, to.y, to.z}, 0.5f) == math::Vec2::zero());
+}};
+
 const test::TestRegistrar kSpringArmPreviewToPlay{"phase28", "spring_arm_preview_to_play", [] {
     Scene scene;
     physics::PhysicsWorld phys;
@@ -253,6 +269,14 @@ const test::TestRegistrar kPhase28SocketWeapon{"phase28", "phase28_bone_socket_w
         const math::Vec3 tip_swing = scene.world().get<TransformComponent>(tip).world_matrix.cols[3].xyz();
         max_moved = std::max(max_moved, math::length(tip_swing - tip_idle));
     }
+    auto& actor = scene.world().get<TransformComponent>(hero);
+    const auto& blade = scene.world().get<TransformComponent>(weapon);
+    const auto position = blade.world_matrix[3].xyz();
+    actor.render_offset_xz = {0.04f, -0.03f};
+    actor.render_offset_y = -0.1f;
+    sync_bone_sockets(scene);
+    test::expect_true(blade.world_matrix[3].xyz() == position);
+    test::expect_near(math::length(blade.render_matrix()[3].xyz() - position - math::Vec3{0.04f,-0.1f,-0.03f}), 0.0, 1e-5);
     test::expect_true(max_moved > 0.25f, std::format("Attack 挥砍最大位移过小: {:.4f} m", max_moved));
 }};
 
@@ -623,6 +647,8 @@ const test::TestRegistrar kPhase28WowMmo{"phase28", "phase28_wow_mmo_controller_
 
     Scene scene;
     const auto hero = scene.spawn("WowHero").with_position({0.0f, 0.0f, 0.0f}).entity();
+    // 先创建相机再获取角色变换引用，避免组件池扩容后引用失效。
+    const auto cam = scene.spawn("WowCam").with_camera({.primary = true}).entity();
     auto& tf = scene.world().get<TransformComponent>(hero);
     AnimatorComponent anim{};
     anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
@@ -701,7 +727,6 @@ const test::TestRegistrar kPhase28WowMmo{"phase28", "phase28_wow_mmo_controller_
     test::expect_eq(hero_anim.state_machine.current_state_name(), std::string_view{"WalkBack"});
 
     // 4. 验证 A/D 180°/s 原地转向与弹簧臂联动（左键环绕 / 自动回正 / 右键转向）
-    const auto cam = scene.spawn("WowCam").with_camera({.primary = true}).entity();
     auto& cam_tf = scene.world().get<TransformComponent>(cam);
     SpringArmCameraComponent arm{};
     arm.target_entity = hero;

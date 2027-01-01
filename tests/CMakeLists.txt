@@ -272,6 +272,7 @@ if (VX_HAS_VULKAN)
     endif ()
 
     add_test(NAME vx_rhi_vulkan_tests COMMAND vx_rhi_vulkan_tests)
+    set_tests_properties(vx_rhi_vulkan_tests PROPERTIES SKIP_RETURN_CODE 77)
 endif ()
 
 add_executable(vx_engine_tests
@@ -287,6 +288,14 @@ target_link_libraries(vx_engine_tests
         VitaminX::ProjectOptions
 )
 
+if (VX_HAS_VULKAN)
+    target_link_libraries(vx_engine_tests PRIVATE VitaminX::RhiVulkan)
+    target_compile_definitions(vx_engine_tests PRIVATE VX_TEST_VULKAN=1)
+endif ()
+if (TARGET vx_engine_shaders)
+    add_dependencies(vx_engine_tests vx_engine_shaders)
+    target_compile_definitions(vx_engine_tests PRIVATE VX_TEST_ENGINE_SHADER_DIR="${VX_ENGINE_SHADER_DIR}")
+endif ()
 add_test(NAME vx_engine_tests COMMAND vx_engine_tests)
 
 add_executable(vx_tools_tests

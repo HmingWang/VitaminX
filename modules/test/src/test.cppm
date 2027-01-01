@@ -38,6 +38,7 @@ struct TestFailure {
     std::source_location location{};
 };
 
+[[noreturn]] void skip_current_test(std::string reason);
 void record_failure(std::string message, std::source_location loc = std::source_location::current());
 [[noreturn]] void abort_current_test(std::string message, std::source_location loc = std::source_location::current());
 

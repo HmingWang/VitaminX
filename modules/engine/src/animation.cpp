@@ -1079,17 +1079,6 @@ Result<std::vector<byte>> sk_decode_base64(std::string_view input) {
     return out;
 }
 
-Result<ImageData> sk_decode_image_auto(std::span<const byte> bytes, std::string_view hint) {
-    if (bytes.size() >= 8) {
-        const auto* u = reinterpret_cast<const u8*>(bytes.data());
-        if (u[0] == 137 && u[1] == 80 && u[2] == 78 && u[3] == 71) return decode_png(bytes);
-        if (u[0] == 'B' && u[1] == 'M') return decode_bmp(bytes);
-    }
-    if (hint.find("png") != std::string_view::npos) return decode_png(bytes);
-    if (hint.find("bmp") != std::string_view::npos) return decode_bmp(bytes);
-    return decode_tga(bytes);
-}
-
 i32 sk_tex_to_img(const io::JsonValue* ti, const io::JsonValue* textures_doc) {
     if (!ti || !ti->is_object() || !textures_doc || !textures_doc->is_array()) return -1;
     const auto* iv = ti->find("index");
@@ -1885,7 +1874,7 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                     if (bv.buffer >= 0 && static_cast<usize>(bv.buffer) < buffers.size()) {
                         const auto& buf = buffers[static_cast<usize>(bv.buffer)];
                         if (bv.byte_offset <= buf.size() && bv.byte_length <= (buf.size() - bv.byte_offset)) {
-                            if (auto dec = sk_decode_image_auto({buf.data() + bv.byte_offset, bv.byte_length}, mime)) {
+                            if (auto dec = decode_image_auto({buf.data() + bv.byte_offset, bv.byte_length}, mime)) {
                                 asset.images[static_cast<usize>(img_idx)] = std::move(*dec);
                             }
                         }
@@ -1896,13 +1885,13 @@ Result<SkeletonAsset> load_gltf_skinned_asset(
                     if (us->starts_with("data:")) {
                         if (const usize comma = us->find(','); comma != std::string_view::npos) {
                             if (auto raw = sk_decode_base64(us->substr(comma + 1))) {
-                                if (auto dec = sk_decode_image_auto(*raw, mime)) {
+                                if (auto dec = decode_image_auto(*raw, mime)) {
                                     asset.images[static_cast<usize>(img_idx)] = std::move(*dec);
                                 }
                             }
                         }
                     } else if (auto raw = vfs.read_bytes(sk_join_path(base_dir, *us))) {
-                        if (auto dec = sk_decode_image_auto(*raw, *us)) {
+                        if (auto dec = decode_image_auto(*raw, *us)) {
                             asset.images[static_cast<usize>(img_idx)] = std::move(*dec);
                         }
                     }

@@ -37,12 +37,12 @@ if (Vulkan_FOUND)
             string(REGEX REPLACE "(^|\n)module;[ \t]*\r?\n" "\\1module;\n#include <stdlib.h>\n"
                    _vx_vk_cppm_content "${_vx_vk_cppm_content}")
             set(_vx_vk_cppm_use "${_vx_vk_gen_dir}/vulkan.cppm")
-            file(WRITE "${_vx_vk_cppm_use}" "${_vx_vk_cppm_content}")
+            file(CONFIGURE OUTPUT "${_vx_vk_cppm_use}" CONTENT "${_vx_vk_cppm_content}" @ONLY)
         endif ()
 
         if (_vx_vk_video_modified)
             set(_vx_vk_video_cppm_use "${_vx_vk_gen_dir}/vulkan_video.cppm")
-            file(WRITE "${_vx_vk_video_cppm_use}" "${_vx_vk_video_content}")
+            file(CONFIGURE OUTPUT "${_vx_vk_video_cppm_use}" CONTENT "${_vx_vk_video_content}" @ONLY)
         endif ()
 
         add_library(vx_vulkan_hpp STATIC)

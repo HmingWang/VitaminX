@@ -1,5 +1,6 @@
 add_library(vx_engine STATIC)
 add_library(VitaminX::Engine ALIAS vx_engine)
+target_include_directories(vx_engine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/stb")
 
 target_link_libraries(vx_engine
     PUBLIC
@@ -63,6 +64,7 @@ target_sources(vx_engine
         src/components.cpp
         src/assets.cpp
         src/loaders.cpp
+        src/image_decode.cpp
         src/ibl.cpp
         src/scene.cpp
         src/debug_draw.cpp
@@ -73,6 +75,7 @@ target_sources(vx_engine
         src/particles.cpp
         src/async_loader.cpp
         src/renderer.cpp
+        src/motion.cpp
         src/hot_reload.cpp
         src/inspector.cpp
         src/overlay.cpp
@@ -95,6 +98,9 @@ if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
         mesh3d.vert
         mesh3d.frag
         skinned_mesh3d.vert
+        motion.vert
+        skinned_motion.vert
+        motion.frag
         shadow_depth.vert
         debug_line.vert
         debug_line.frag
@@ -120,10 +126,14 @@ if (VX_HAS_VULKAN AND TARGET Vulkan::glslc)
     foreach (_sh IN LISTS _eng_shaders)
         set(_sh_in "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_sh}")
         set(_sh_spv "${_eng_shader_dir}/${_sh}.spv")
+        set(_sh_deps "${_sh_in}")
+        if (_sh MATCHES "^skinned_")
+            list(APPEND _sh_deps "${CMAKE_CURRENT_SOURCE_DIR}/shaders/skin_blend.glsl")
+        endif ()
         add_custom_command(
             OUTPUT "${_sh_spv}"
             COMMAND Vulkan::glslc "${_sh_in}" -o "${_sh_spv}"
-            DEPENDS "${_sh_in}"
+            DEPENDS ${_sh_deps}
             COMMENT "正在编译引擎着色器 ${_sh} -> SPIR-V"
             VERBATIM
         )
