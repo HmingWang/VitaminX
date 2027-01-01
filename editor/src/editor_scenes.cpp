@@ -260,10 +260,14 @@ void VitaminXEditorApp::build_third_person_scene() {
     const std::string kGlbPath = active_character_.empty()
         ? "/workspace/editor/assets/bloodelffemale_hd.glb" : active_character_;
     if (vfs().exists(kGlbPath) && vx::engine::has_gltf_skin(vfs(), kGlbPath)) {
-        if (auto loaded = vx::engine::load_gltf_skinned_asset(vfs(), kGlbPath)) {
-            hero_asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(*loaded));
+        if (auto loaded = vx::engine::load_gltf_skinned_asset_cached(vfs(), kGlbPath, assets().model_cache_dir())) {
+            hero_asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(loaded->asset));
             hero_key = std::string{kGlbPath};
-            vx::log::info("训练场角色 {}，骨骼 {}，动作 {}，网格 {}，贴图 {}",hero_key,
+            vx::log::info("训练场角色 {} | {} {:.2f} 毫秒 | 缓存 {:.2f} MiB | 骨骼 {}，动作 {}，网格 {}，贴图 {}",
+                hero_key,
+                loaded->disk_hit ? "磁盘命中" : "源文件导入",
+                loaded->load_ms,
+                static_cast<double>(loaded->cache_bytes) / 1048576.0,
                 hero_asset->skeleton.joints.size(),hero_asset->clips.size(),hero_asset->submeshes.size(),
                 std::ranges::count_if(hero_asset->images,[](const auto& img){return img.is_valid();}));
         }

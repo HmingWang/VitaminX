@@ -405,6 +405,11 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
             }
         }
     }
+    scene().world().view<vx::engine::TransformComponent, vx::engine::AnimatorComponent>().each(
+        [&](vx::ecs::Entity, const vx::engine::TransformComponent& tf, const vx::engine::AnimatorComponent& anim) {
+            vx::engine::draw_animator_spring_debug(
+                anim, tf.world_matrix, dbg, show_spring_physics_, show_spring_physics_);
+        });
     if (show_grid_ && workspace_!=3 && editor_state_ == EditorState::Edit) {
         dbg.grid(16.0f, 16, {0.26f, 0.30f, 0.36f, 0.55f});
         dbg.axes(vx::math::Transform::identity(), 1.2f);

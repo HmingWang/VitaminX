@@ -1305,4 +1305,242 @@ const test::TestRegistrar kDynamicFacialMorph{"phase28", "dynamic_facial_morph_b
     test::expect_false(anim.facial.gpu_dirty);
 }};
 
+const test::TestRegistrar kSkinnedModelDiskCache{"phase28", "skinned_model_disk_cache_roundtrip", [] {
+    // 构造含骨骼、动画、关键帧、材质贴图与稀疏 Morph Target 的合成 GLB
+    std::vector<byte> bin;
+    auto push_f32 = [&](f32 v) {
+        u32 u = std::bit_cast<u32>(v);
+        for (int i = 0; i < 4; ++i) bin.push_back(static_cast<byte>((u >> (i * 8)) & 0xFFu));
+    };
+    auto push_u16 = [&](u16 v) {
+        bin.push_back(static_cast<byte>(v & 0xFFu));
+        bin.push_back(static_cast<byte>((v >> 8) & 0xFFu));
+    };
+    // acc0: pos 3 verts (0, 36)
+    push_f32(0.0f); push_f32(0.0f); push_f32(0.0f);
+    push_f32(1.0f); push_f32(0.0f); push_f32(0.0f);
+    push_f32(0.0f); push_f32(1.0f); push_f32(0.0f);
+    // acc1: norm 3 verts (36, 36)
+    for (int i = 0; i < 3; ++i) { push_f32(0.0f); push_f32(0.0f); push_f32(1.0f); }
+    // acc2: indices u16 x3 (72, 6, pad to 80)
+    push_u16(0); push_u16(1); push_u16(2); push_u16(0);
+    // acc3: joints u8 x4 x3 (80, 12)
+    for (int i = 0; i < 12; ++i) bin.push_back(byte{0});
+    // acc4: weights f32 x4 x3 (92, 48)
+    for (int i = 0; i < 3; ++i) { push_f32(1.0f); push_f32(0.0f); push_f32(0.0f); push_f32(0.0f); }
+    // acc5: times [0, 1] (140, 8)
+    push_f32(0.0f); push_f32(1.0f);
+    // acc6: translations (148, 24)
+    push_f32(0.0f); push_f32(0.0f); push_f32(0.0f);
+    push_f32(0.0f); push_f32(0.5f); push_f32(0.0f);
+    // acc7: sparse idx u16 [2] (172, 2, pad to 176)
+    push_u16(2); push_u16(0);
+    // acc8: sparse delta (0, 0.25, 0) (176, 12)
+    push_f32(0.0f); push_f32(0.25f); push_f32(0.0f);
+    // img0: 2x2 PNG (188, png_bytes.size())
+    auto img = make_solid_image(2, 2, {0.2f, 0.6f, 1.0f, 1.0f});
+    auto png_res = encode_png(img);
+    test::require_true(png_res.has_value());
+    const usize img_off = bin.size();
+    bin.insert(bin.end(), png_res->begin(), png_res->end());
+    const usize img_len = png_res->size();
+
+    const std::string json = std::format(R"({{
+        "asset": {{"version": "2.0"}},
+        "scene": 0,
+        "scenes": [{{"nodes": [0, 1]}}],
+        "buffers": [{{"byteLength": {}}}],
+        "bufferViews": [
+            {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+            {{"buffer": 0, "byteOffset": 36, "byteLength": 36}},
+            {{"buffer": 0, "byteOffset": 72, "byteLength": 6}},
+            {{"buffer": 0, "byteOffset": 80, "byteLength": 12}},
+            {{"buffer": 0, "byteOffset": 92, "byteLength": 48}},
+            {{"buffer": 0, "byteOffset": 140, "byteLength": 8}},
+            {{"buffer": 0, "byteOffset": 148, "byteLength": 24}},
+            {{"buffer": 0, "byteOffset": 172, "byteLength": 2}},
+            {{"buffer": 0, "byteOffset": 176, "byteLength": 12}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}}
+        ],
+        "accessors": [
+            {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}},
+            {{"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}},
+            {{"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"}},
+            {{"bufferView": 3, "componentType": 5121, "count": 3, "type": "VEC4"}},
+            {{"bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC4"}},
+            {{"bufferView": 5, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]}},
+            {{"bufferView": 6, "componentType": 5126, "count": 2, "type": "VEC3"}},
+            {{"componentType": 5126, "count": 3, "type": "VEC3", "sparse": {{"count": 1, "indices": {{"bufferView": 7, "componentType": 5123}}, "values": {{"bufferView": 8}}}}}}
+        ],
+        "images": [{{"bufferView": 9, "mimeType": "image/png"}}],
+        "textures": [{{"source": 0}}],
+        "materials": [{{"name": "SkinBody", "pbrMetallicRoughness": {{"baseColorTexture": {{"index": 0}}, "metallicFactor": 0.1, "roughnessFactor": 0.4}}}}],
+        "skins": [{{"joints": [0]}}],
+        "meshes": [{{
+            "name": "HeroMesh",
+            "extras": {{"targetNames": ["facs_bs_MouthSmileLeft"]}},
+            "primitives": [{{
+                "attributes": {{"POSITION": 0, "NORMAL": 1, "JOINTS_0": 3, "WEIGHTS_0": 4}},
+                "indices": 2,
+                "material": 0,
+                "targets": [{{"POSITION": 7}}]
+            }}]
+        }}],
+        "nodes": [
+            {{"name": "Root"}},
+            {{"name": "HeroNode", "mesh": 0, "skin": 0}}
+        ],
+        "animations": [{{
+            "name": "Bounce",
+            "samplers": [{{"input": 5, "output": 6}}],
+            "channels": [{{"sampler": 0, "target": {{"node": 0, "path": "translation"}}}}]
+        }}]
+    }})", bin.size(), img_off, img_len);
+
+    io::VirtualFileSystem vfs;
+    vfs.mount("/assets", std::make_unique<io::MemoryMount>());
+    vfs.mount("/cache", std::make_unique<io::MemoryMount>());
+    test::expect_ok(vfs.write_bytes("/assets/cache_hero.glb", pack_test_glb(json, bin)));
+
+    // 1. 首次加载：未命中缓存并自动写入 .vxskin
+    auto first = load_gltf_skinned_asset_cached(vfs, "/assets/cache_hero.glb", "/cache");
+    test::require_true(first.has_value());
+    test::expect_false(first->disk_hit);
+    test::expect_true(first->cache_bytes > 0u);
+
+    // 2. 二次加载：命中缓存且字段完全一致
+    auto second = load_gltf_skinned_asset_cached(vfs, "/assets/cache_hero.glb", "/cache");
+    test::require_true(second.has_value());
+    test::expect_true(second->disk_hit);
+    test::expect_eq(second->cache_bytes, first->cache_bytes);
+    test::expect_eq(second->asset.vertices.size(), first->asset.vertices.size());
+    test::expect_eq(second->asset.indices.size(), first->asset.indices.size());
+    test::expect_eq(second->asset.skeleton.joints.size(), first->asset.skeleton.joints.size());
+    test::expect_eq(second->asset.clips.size(), first->asset.clips.size());
+    test::expect_eq(second->asset.clips[0].name, first->asset.clips[0].name);
+    test::expect_near(second->asset.clips[0].duration, first->asset.clips[0].duration, 1e-5);
+    test::expect_eq(second->asset.submeshes.size(), first->asset.submeshes.size());
+    test::expect_eq(second->asset.images.size(), first->asset.images.size());
+    test::expect_true(second->asset.images[0].is_valid());
+    test::expect_eq(second->asset.images[0].rgba8.size(), first->asset.images[0].rgba8.size());
+    test::expect_eq(second->asset.morph_targets.size(), first->asset.morph_targets.size());
+    test::expect_eq(second->asset.morph_targets[0].name, first->asset.morph_targets[0].name);
+    test::expect_near(second->asset.morph_targets[0].deltas[0].position_delta.y, 0.25, 1e-5);
+
+    // 3. 只读版本应直接命中缓存
+    const io::VirtualFileSystem& cvfs = vfs;
+    auto ro = load_gltf_skinned_asset_cached_readonly(cvfs, "/assets/cache_hero.glb", "/cache");
+    test::require_true(ro.has_value());
+    test::expect_true(ro->disk_hit);
+
+    // 4. 篡改缓存文件尾部字节 -> 校验失败回退重解析并自动重写
+    const std::string cache_path = std::format("/cache/{:016x}.vxskin", fnv1a_64("/assets/cache_hero.glb"));
+    auto raw_cache = vfs.read_bytes(cache_path);
+    test::require_true(raw_cache.has_value() && !raw_cache->empty());
+    (*raw_cache)[raw_cache->size() - 1] ^= byte{0xFF};
+    test::expect_ok(vfs.write_bytes(cache_path, *raw_cache));
+
+    auto repaired = load_gltf_skinned_asset_cached(vfs, "/assets/cache_hero.glb", "/cache");
+    test::require_true(repaired.has_value());
+    test::expect_false(repaired->disk_hit);
+    test::expect_true(repaired->cache_bytes > 0u);
+
+    auto after_repair = load_gltf_skinned_asset_cached(vfs, "/assets/cache_hero.glb", "/cache");
+    test::require_true(after_repair.has_value());
+    test::expect_true(after_repair->disk_hit);
+}};
+
+const test::TestRegistrar kDebugCapsuleAndSpringConfig{"phase28", "debug_draw_capsule_and_spring_physics_tuning", [] {
+    // 1. 验证 DebugDraw::capsule 正常与退化情况
+    DebugDraw dbg;
+    dbg.capsule({0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, 0.2f, {0.2f, 0.9f, 0.7f, 1.0f}, 12);
+    const usize cap_verts = dbg.vertex_count();
+    test::expect_true(cap_verts >= 60u && (cap_verts % 2u == 0u));
+    dbg.capsule({1.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f}, 0.15f, {1.0f, 0.5f, 0.1f, 1.0f}, 12);
+    test::expect_true(dbg.vertex_count() > cap_verts);
+    for (const auto& v : dbg.vertices()) {
+        test::expect_true(std::isfinite(v.position.x) && std::isfinite(v.position.y) && std::isfinite(v.position.z));
+    }
+
+    // 2. 验证 SpringPhysicsConfig 开关与倍率、draw_animator_spring_debug
+    auto rig = std::make_shared<SkeletonAsset>();
+    auto add = [&](std::string name, i32 parent, math::Vec3 pos) {
+        Joint j{};
+        j.name = std::move(name);
+        j.parent_index = parent;
+        j.rest_local.position = pos;
+        const i32 id = static_cast<i32>(rig->skeleton.joints.size());
+        rig->skeleton.joints.push_back(std::move(j));
+        return id;
+    };
+    const i32 hips = add("hip", -1, {0.0f, 1.0f, 0.0f});
+    const i32 thigh = add("thigh.L", hips, {0.0f, 0.0f, 0.0f});
+    const i32 shin = add("shin.L", thigh, {0.0f, -0.45f, 0.0f});
+    add("foot.L", shin, {0.0f, -0.45f, 0.0f});
+    const i32 spo = add("L_SkirtA_Spo", hips, {0.0f, 0.0f, -0.14f});
+    const i32 sa = add("L_SkirtA_a_Phy", spo, {0.0f, 0.0f, 0.0f});
+    const i32 sb = add("L_SkirtA_b_Phy", sa, {0.0f, -0.10f, 0.0f});
+    add("L_SkirtA_c_Phy", sb, {0.0f, -0.10f, 0.0f});
+
+    std::vector<math::Mat4> g(rig->skeleton.joints.size(), math::Mat4::identity());
+    for (usize i = 0; i < rig->skeleton.joints.size(); ++i) {
+        const math::Mat4 local = rig->skeleton.joints[i].pre_transform * rig->skeleton.joints[i].rest_local.to_mat4();
+        const i32 p = rig->skeleton.joints[i].parent_index;
+        g[i] = (p >= 0) ? (g[static_cast<usize>(p)] * local) : local;
+        if (auto inv = g[i].inverse()) rig->skeleton.joints[i].inverse_bind_matrix = *inv;
+    }
+    AnimationClip swing{};
+    swing.name = "Swing";
+    swing.duration = 0.6f;
+    AnimationChannel ch{};
+    ch.joint_index = static_cast<u32>(thigh);
+    ch.rot_times = {0.0f, 0.3f, 0.6f};
+    ch.rotations = {
+        math::Quat::identity(),
+        math::Quat::from_axis_angle({1.0f, 0.0f, 0.0f}, math::to_radians(-40.0f)),
+        math::Quat::identity(),
+    };
+    swing.channels.push_back(std::move(ch));
+    rig->clips.push_back(std::move(swing));
+
+    AnimatorComponent anim{};
+    anim.asset = rig;
+    anim.playing = true;
+    anim.looping = true;
+    advance_animator(anim, 1.0f / 60.0f);
+    test::require_true(!anim.springs.empty());
+    test::require_true(!anim.spring_colliders.empty());
+
+    // 禁用弹簧时速度清零且位置贴合静息目标
+    anim.spring_config.enabled = false;
+    advance_animator(anim, 1.0f / 60.0f);
+    for (const auto& sp : anim.springs) {
+        test::expect_near(math::length(sp.velocity), 0.0, 1e-5);
+    }
+
+    // 开启弹簧并缩放参数无 NaN
+    anim.spring_config.enabled = true;
+    anim.spring_config.stiffness_scale = 1.5f;
+    anim.spring_config.damping_scale = 1.2f;
+    anim.spring_config.follow_scale = 0.8f;
+    anim.spring_config.max_angle_scale = 1.3f;
+    anim.spring_config.collider_radius_scale = 1.25f;
+    for (int f = 0; f < 15; ++f) {
+        advance_animator(anim, 1.0f / 60.0f);
+    }
+    for (const auto& sp : anim.springs) {
+        test::expect_true(std::isfinite(sp.position.x) && std::isfinite(sp.position.y) && std::isfinite(sp.position.z));
+    }
+
+    // 验证调试线框响应开关
+    DebugDraw dbg2;
+    draw_animator_spring_debug(anim, math::Mat4::identity(), dbg2, false, false);
+    test::expect_eq(dbg2.vertex_count(), 0u);
+    draw_animator_spring_debug(anim, math::Mat4::identity(), dbg2, true, false);
+    const usize only_springs = dbg2.vertex_count();
+    test::expect_true(only_springs > 0u);
+    draw_animator_spring_debug(anim, math::Mat4::identity(), dbg2, false, true);
+    test::expect_true(dbg2.vertex_count() > only_springs);
+}};
+
 } // namespace

@@ -1116,6 +1116,28 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         return;
     }
 
+    // 读取运行时弹簧物理全局调节倍率
+    const f32 stiff_scale = std::clamp(anim.spring_config.stiffness_scale, 0.05f, 4.0f);
+    const f32 damp_scale = std::clamp(anim.spring_config.damping_scale, 0.1f, 4.0f);
+    const f32 follow_scale = std::clamp(anim.spring_config.follow_scale, 0.0f, 2.0f);
+    const f32 ang_scale = std::clamp(anim.spring_config.max_angle_scale, 0.1f, 2.5f);
+    const f32 col_scale = std::clamp(anim.spring_config.collider_radius_scale, 0.25f, 2.5f);
+
+    if (!anim.spring_config.enabled) {
+        for (auto& spring : anim.springs) {
+            const auto i = spring.index;
+            if (i >= joint_count) continue;
+            const math::Vec3 rest_pos = (spring.bone_length > 0.0f)
+                ? anim.global_bone_poses[i].transform_point(spring.rest_tail_local)
+                : sp_location(i);
+            spring.position = rest_pos;
+            spring.prev_target = rest_pos;
+            spring.velocity = math::Vec3::zero();
+        }
+        update_facial_morphs(anim, dt);
+        return;
+    }
+
     // 备份纯动画求值姿态，供链节继承父级弹簧旋转并计算相对胶囊逼近量
     bool has_chain_spring = false;
     for (const auto& sp : anim.springs) {
@@ -1174,7 +1196,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             const math::Vec3 mid = 0.5f * (head + pos);
             const math::Vec3 closest_mid = sp_closest_on_segment(mid, ca, cb);
             const f32 d_raw_mid = math::length(raw_mid - sp_closest_on_segment(raw_mid, ca, cb));
-            const f32 r_eff_mid = compute_effective_radius(c.radius * 0.96f, d_rest_mid, d_raw_mid);
+            const f32 r_eff_mid = compute_effective_radius(c.radius * col_scale * 0.96f, d_rest_mid, d_raw_mid);
             const math::Vec3 diff_mid = mid - closest_mid;
             const f32 dist_mid_sq = math::length_sq(diff_mid);
             if (dist_mid_sq < r_eff_mid * r_eff_mid) {
@@ -1191,7 +1213,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             // 2. 骨段尾部精确表面推离
             const math::Vec3 closest = sp_closest_on_segment(pos, ca, cb);
             const f32 d_raw_tail = math::length(raw_tail - sp_closest_on_segment(raw_tail, ca, cb));
-            const f32 r_eff = compute_effective_radius(c.radius, d_rest, d_raw_tail);
+            const f32 r_eff = compute_effective_radius(c.radius * col_scale, d_rest, d_raw_tail);
             const math::Vec3 diff = pos - closest;
             const f32 dist_sq = math::length_sq(diff);
             if (dist_sq < r_eff * r_eff) {
@@ -1237,7 +1259,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             const int steps = std::clamp(static_cast<int>(std::ceil(dt * 120.0f)), 1, 18);
             const auto h = dt / static_cast<f32>(steps);
             for (int n = 0; n < steps; ++n) {
-                spring.velocity += ((goal - spring.position) * 320.0f - spring.velocity * 24.0f) * h;
+                spring.velocity += ((goal - spring.position) * (320.0f * stiff_scale) - spring.velocity * (24.0f * damp_scale)) * h;
                 spring.position += spring.velocity * h;
             }
             const auto delta = spring.position - goal;
@@ -1268,14 +1290,19 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         const f32 len = std::max(1e-4f, math::length(target_vec));
         const math::Vec3 target_dir = target_vec / len;
 
+        const f32 k_stiff = spring.stiffness * stiff_scale;
+        const f32 k_damp = spring.damping * damp_scale;
+        const f32 k_follow = std::clamp(spring.follow * follow_scale, 0.0f, 0.98f);
+        const f32 k_max_ang = std::clamp(spring.max_angle_rad * ang_scale, 0.02f, math::kHalfPi);
+
         if (!anim.playing || dt <= 0.0f || dt > 0.15f || math::length_sq(target_tail - spring.position) > 0.64f) {
             spring.position = target_tail;
             spring.prev_target = target_tail;
             spring.velocity = math::Vec3::zero();
         } else {
             // 按跟随率预先补偿部分父级位移，抑制多节骨链级联放大
-            if (spring.follow > 0.0f) {
-                spring.position += (target_tail - spring.prev_target) * spring.follow;
+            if (k_follow > 0.0f) {
+                spring.position += (target_tail - spring.prev_target) * k_follow;
             }
             spring.prev_target = target_tail;
 
@@ -1283,8 +1310,8 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             const f32 h = dt / static_cast<f32>(steps);
             for (int n = 0; n < steps; ++n) {
                 const math::Vec3 acc =
-                    (target_tail - spring.position) * spring.stiffness -
-                    spring.velocity * spring.damping +
+                    (target_tail - spring.position) * k_stiff -
+                    spring.velocity * k_damp +
                     math::Vec3{0.0f, -spring.gravity, 0.0f};
                 spring.velocity += acc * h;
                 spring.position += spring.velocity * h;
@@ -1296,7 +1323,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
 
         // 1. 先限制自由惯性摆角，并在触碰角限幅时同步衰减残余切向速度防止反弹
         const math::Vec3 pre_clamp_dir = math::normalize_safe(spring.position - head, target_dir);
-        math::Vec3 dir = clamp_cone_dir(target_dir, pre_clamp_dir, spring.max_angle_rad);
+        math::Vec3 dir = clamp_cone_dir(target_dir, pre_clamp_dir, k_max_ang);
         if (math::dot(pre_clamp_dir, dir) < 0.9999f) {
             spring.velocity *= 0.5f;
         }
@@ -1325,6 +1352,62 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
 
     // 3. 推进动态面部 Morph Targets 与自动眨眼
     update_facial_morphs(anim, dt);
+}
+
+void draw_animator_spring_debug(
+    const AnimatorComponent& anim,
+    const math::Mat4& world_matrix,
+    DebugDraw& dbg,
+    bool force_springs,
+    bool force_colliders) {
+    if (!anim.asset) return;
+    const bool draw_sp = force_springs || anim.spring_config.debug_draw_springs;
+    const bool draw_col = force_colliders || anim.spring_config.debug_draw_colliders;
+    if (!draw_sp && !draw_col) return;
+
+    const usize joint_count = std::min(anim.asset->skeleton.joints.size(), kMaxSkinJoints);
+    const f32 sx = math::length(world_matrix.cols[0].xyz());
+    const f32 sy = math::length(world_matrix.cols[1].xyz());
+    const f32 sz = math::length(world_matrix.cols[2].xyz());
+    const f32 world_scale = std::max(1e-4f, (sx + sy + sz) / 3.0f);
+    const f32 col_scale = std::clamp(anim.spring_config.collider_radius_scale, 0.25f, 2.5f);
+
+    if (draw_col) {
+        for (const auto& c : anim.spring_colliders) {
+            if (c.joint_a >= joint_count || c.joint_b >= joint_count) continue;
+            const math::Vec3 a = world_matrix.transform_point(anim.global_bone_poses[c.joint_a].transform_point(c.offset_a));
+            const math::Vec3 b = world_matrix.transform_point(anim.global_bone_poses[c.joint_b].transform_point(c.offset_b));
+            const f32 radius = c.radius * col_scale * world_scale;
+            math::Color color{0.96f, 0.90f, 0.35f, 0.85f};
+            if (c.group == 1u) {
+                color = {0.18f, 0.95f, 0.72f, 0.85f}; // 下肢/骨盆（青绿）
+            } else if (c.group == 2u) {
+                color = {0.35f, 0.74f, 1.0f, 0.85f};  // 头/躯干/手臂（浅蓝）
+            }
+            dbg.capsule(a, b, radius, color, 14);
+        }
+    }
+
+    if (draw_sp) {
+        for (const auto& sp : anim.springs) {
+            if (sp.index >= joint_count) continue;
+            math::Color color{1.0f, 0.90f, 0.22f, 0.95f};
+            if (sp.collider_mask == 1u) {
+                color = {0.98f, 0.30f, 0.76f, 0.95f}; // 裙摆/布料（洋红）
+            } else if (sp.collider_mask == 2u) {
+                color = {1.0f, 0.56f, 0.14f, 0.95f};  // 头发（亮橙）
+            }
+            if (sp.bone_length <= 0.0f) {
+                const math::Vec3 p = world_matrix.transform_point(sp.position);
+                dbg.sphere(p, 0.015f * world_scale, color, 8);
+                continue;
+            }
+            const math::Vec3 head_w = world_matrix.transform_point(anim.global_bone_poses[sp.index].cols[3].xyz());
+            const math::Vec3 tail_w = world_matrix.transform_point(sp.position);
+            dbg.line(head_w, tail_w, color);
+            dbg.sphere(tail_w, 0.008f * world_scale, color, 8);
+        }
+    }
 }
 
 Result<GpuSkinnedMesh> create_gpu_skinned_mesh(

@@ -139,6 +139,7 @@ public:
     AssetManager(rhi::IDevice& device, io::VirtualFileSystem& vfs) noexcept;
     ~AssetManager();
     void set_model_cache_dir(std::string dir) { model_cache_dir_ = std::move(dir); }
+    std::string_view model_cache_dir() const noexcept { return model_cache_dir_; }
     // 在首次创建默认采样器前设置，实际倍率由设备能力限制。
     void set_texture_sampling(f32 anisotropy, f32 bias) noexcept {
         anisotropy_ = std::clamp(anisotropy, 1.0f, 16.0f);

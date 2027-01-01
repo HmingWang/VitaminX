@@ -113,12 +113,17 @@ void VitaminXEditorApp::spawn_gltf_from_vfs(
         if (auto it = skinned_asset_cache_.find(sk_key); it != skinned_asset_cache_.end()) {
             skel_asset = it->second;
         } else {
-            auto loaded_sk = vx::engine::load_gltf_skinned_asset(vfs(), vfs_path);
+            auto loaded_sk = vx::engine::load_gltf_skinned_asset_cached(vfs(), vfs_path, assets().model_cache_dir());
             if (!loaded_sk) {
                 vx::log::error("[Editor] 加载 glTF 骨骼动画失败 ({}): {}", vfs_path, loaded_sk.error().format());
                 return;
             }
-            skel_asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(*loaded_sk));
+            vx::log::info("[蒙皮模型] {} | {} {:.2f} 毫秒 | 磁盘缓存 {:.2f} MiB",
+                          base_name,
+                          loaded_sk->disk_hit ? "磁盘命中" : "源文件导入",
+                          loaded_sk->load_ms,
+                          static_cast<double>(loaded_sk->cache_bytes) / 1048576.0);
+            skel_asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(loaded_sk->asset));
             skinned_asset_cache_.emplace(sk_key, skel_asset);
         }
 

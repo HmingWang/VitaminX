@@ -4,7 +4,7 @@
 //       局部坐标轴、地面参考网格、线框球体与视锥体可视化，辅助碰撞与渲染调试。
 // 核心接口：
 //   DebugVertex{position, color}（28 字节平凡可拷贝）
-//   DebugDraw（line/ray/aabb/axes/grid/sphere/frustum/clear/vertex_count/line_count）
+//   DebugDraw（line/ray/aabb/axes/grid/sphere/capsule/frustum/clear/vertex_count/line_count）
 //   DebugDraw::initialize/flush/shutdown/has_pipeline
 // 用法：
 //   import vx.engine;
@@ -43,6 +43,12 @@ public:
     void axes(const math::Transform& transform, f32 scale = 1.0f);
     void grid(f32 half_extent, u32 divisions, const math::Color& color, f32 y = 0.0f);
     void sphere(const math::Vec3& center, f32 radius, const math::Color& color, u32 segments = 16);
+    void capsule(
+        const math::Vec3& a,
+        const math::Vec3& b,
+        f32 radius,
+        const math::Color& color,
+        u32 segments = 16);
     void frustum(const math::Mat4& inv_view_proj, const math::Color& color);
 
     usize vertex_count() const noexcept { return vertices_.size(); }

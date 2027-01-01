@@ -46,6 +46,8 @@ void VitaminXEditorApp::draw_battle_inspector(vx::ui::UiContext& ui) {
     draw_character_import(ui);
     ui.checkbox("显示骨架",show_skeleton_);
     ui.same_line();
+    ui.checkbox("显示物理/胶囊",show_spring_physics_);
+    ui.same_line();
     if (ui.button("角色正面")) {
         editor_cam_.yaw_deg = 180.0f;
         editor_cam_.pitch_deg = -3.0f;

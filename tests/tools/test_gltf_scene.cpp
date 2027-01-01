@@ -1207,6 +1207,27 @@ const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regr
     test::expect_true(math::length(head_fwd_after - head_fwd_before) > 0.05f);
     test::expect_true(std::isfinite(anim->global_bone_poses[j_eye_l].cols[2].x));
     test::expect_true(std::isfinite(anim->global_bone_poses[j_eye_r].cols[2].x));
+
+    // 验证 Tifa_Test.glb .vxskin 二进制磁盘缓存写入与命中往返
+    vfs.mount("/cache", std::make_shared<io::MemoryMount>());
+    auto cold = load_gltf_skinned_asset_cached(vfs, "/assets/Tifa_Test.glb", "/cache");
+    test::require_true(cold.has_value());
+    test::expect_false(cold->disk_hit);
+    test::expect_true(cold->cache_bytes > 0u);
+
+    auto warm = load_gltf_skinned_asset_cached(vfs, "/assets/Tifa_Test.glb", "/cache");
+    test::require_true(warm.has_value());
+    test::expect_true(warm->disk_hit);
+    test::expect_eq(warm->cache_bytes, cold->cache_bytes);
+    test::expect_eq(warm->asset.vertices.size(), sk.vertices.size());
+    test::expect_eq(warm->asset.indices.size(), sk.indices.size());
+    test::expect_eq(warm->asset.skeleton.joints.size(), sk.skeleton.joints.size());
+    test::expect_eq(warm->asset.clips.size(), sk.clips.size());
+    test::expect_eq(warm->asset.submeshes.size(), sk.submeshes.size());
+    test::expect_eq(warm->asset.images.size(), sk.images.size());
+    test::expect_eq(warm->asset.morph_targets.size(), sk.morph_targets.size());
+    log::info("[Tifa .vxskin] 冷加载 {:.2f} ms | 命中加载 {:.2f} ms | 缓存 {:.2f} MiB",
+              cold->load_ms, warm->load_ms, static_cast<double>(warm->cache_bytes) / 1048576.0);
 }};
 
 const test::TestRegistrar kSpringChainCollision{"tools", "spring_chain_cloth_capsule_collision", [] {

@@ -807,6 +807,28 @@ void draw_animator_panel(ui::UiContext& ui, AnimatorComponent& anim) {
                              anim.foot_ik.smoothed_pelvis_offset),
                  {0.62f, 0.84f, 0.76f, 1.0f});
     }
+    if (!anim.springs.empty() || !anim.spring_colliders.empty()) {
+        if (ui.collapsing_header(
+                std::format("弹簧物理与碰撞体 ({} 骨链 / {} 胶囊)", anim.springs.size(), anim.spring_colliders.size()),
+                false)) {
+            ui.checkbox("启用弹簧物理", anim.spring_config.enabled);
+            ui.checkbox("绘制物理骨链", anim.spring_config.debug_draw_springs);
+            ui.same_line();
+            ui.checkbox("绘制碰撞胶囊", anim.spring_config.debug_draw_colliders);
+            ui.slider_float("刚度倍率 (Stiffness)", anim.spring_config.stiffness_scale, 0.1f, 3.0f);
+            ui.slider_float("阻尼倍率 (Damping)", anim.spring_config.damping_scale, 0.2f, 3.0f);
+            ui.slider_float("跟随倍率 (Follow)", anim.spring_config.follow_scale, 0.0f, 1.5f);
+            ui.slider_float("最大摆角倍率", anim.spring_config.max_angle_scale, 0.2f, 2.0f);
+            ui.slider_float("胶囊半径缩放", anim.spring_config.collider_radius_scale, 0.5f, 1.8f);
+            if (ui.button("重置物理参数")) {
+                anim.spring_config.stiffness_scale = 1.0f;
+                anim.spring_config.damping_scale = 1.0f;
+                anim.spring_config.follow_scale = 1.0f;
+                anim.spring_config.max_angle_scale = 1.0f;
+                anim.spring_config.collider_radius_scale = 1.0f;
+            }
+        }
+    }
 }
 
 void draw_bone_socket_panel(ui::UiContext& ui, Scene& scene, ecs::Entity selected_entity) {

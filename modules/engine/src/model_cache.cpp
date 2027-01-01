@@ -12,7 +12,22 @@ namespace {
 // 本机派生缓存，只包含当前渲染路径使用的材质字段与贴图。布局或滤波算法变化时升级版本。
 constexpr u32 cache_version = 3;
 constexpr u32 cache_magic = 0x444d5856;
+constexpr u32 skin_cache_version = 1;
+constexpr u32 skin_cache_magic = 0x4b535856; // "VXSK"
 constexpr usize max_entries = 65536;
+constexpr usize max_skin_verts = 8'000'000;
+constexpr usize max_skin_indices = 32'000'000;
+constexpr usize max_skin_keyframes = 2'000'000;
+
+static_assert(std::is_trivially_copyable_v<math::Mat4> && sizeof(math::Mat4) == 64);
+static_assert(std::is_trivially_copyable_v<math::Vec3> && sizeof(math::Vec3) == 12);
+static_assert(std::is_trivially_copyable_v<math::Quat> && sizeof(math::Quat) == 16);
+
+bool is_glb_bytes(std::span<const byte> data) noexcept {
+    if (data.size() < 4) return false;
+    return static_cast<char>(data[0]) == 'g' && static_cast<char>(data[1]) == 'l' &&
+           static_cast<char>(data[2]) == 'T' && static_cast<char>(data[3]) == 'F';
+}
 
 struct Maps {
     u32 w{}, h{};
@@ -214,7 +229,367 @@ std::optional<PreparedModel> decode_model(std::span<const byte> bytes, u64 sourc
         return {};
     }
 }
+
+template <typename T>
+void write_pod_vec(io::ByteWriter& out, const std::vector<T>& vec) {
+    out.write_u32(static_cast<u32>(vec.size()));
+    if (!vec.empty()) {
+        out.write_bytes(std::as_bytes(std::span{vec}));
+    }
+}
+
+template <typename T>
+bool read_pod_vec(io::ByteReader& in, std::vector<T>& vec, usize max_count) {
+    const auto count = in.read_u32().value();
+    if (count > max_count || count > in.remaining() / sizeof(T)) {
+        return false;
+    }
+    vec.resize(count);
+    if (count > 0) {
+        const auto raw = in.read_bytes(static_cast<usize>(count) * sizeof(T)).value();
+        std::memcpy(vec.data(), raw.data(), raw.size());
+    }
+    return true;
+}
+
+std::vector<byte> encode_skinned_asset(const SkeletonAsset& asset, u64 source_hash) {
+    io::ByteWriter out{io::Endian::Little};
+    usize est = 128 + asset.vertices.size() * sizeof(SkinnedVertex3D) + asset.indices.size() * sizeof(u32);
+    for (const auto& img : asset.images) {
+        if (img.is_valid()) est += img.rgba8.size() + 16;
+    }
+    for (const auto& mt : asset.morph_targets) {
+        est += mt.name.size() + 16 + mt.deltas.size() * sizeof(MorphDelta);
+    }
+    out.reserve(est);
+    out.write_u32(skin_cache_magic);
+    out.write_u32(skin_cache_version);
+    out.write_u64(source_hash);
+
+    for (f32 v : {asset.bounds.min.x, asset.bounds.min.y, asset.bounds.min.z,
+                  asset.bounds.max.x, asset.bounds.max.y, asset.bounds.max.z}) {
+        out.write_f32(v);
+    }
+    out.write_u32(static_cast<u32>(asset.default_clip_index));
+
+    write_pod_vec(out, asset.vertices);
+    write_pod_vec(out, asset.indices);
+
+    // 骨架
+    out.write_u32(static_cast<u32>(asset.skeleton.joints.size()));
+    for (const auto& j : asset.skeleton.joints) {
+        out.write_string(j.name);
+        out.write_i32(j.parent_index);
+        out.write_bytes(std::as_bytes(std::span{&j.pre_transform, 1}));
+        for (f32 v : {j.rest_local.position.x, j.rest_local.position.y, j.rest_local.position.z,
+                      j.rest_local.rotation.x, j.rest_local.rotation.y, j.rest_local.rotation.z, j.rest_local.rotation.w,
+                      j.rest_local.scale.x, j.rest_local.scale.y, j.rest_local.scale.z}) {
+            out.write_f32(v);
+        }
+        out.write_bytes(std::as_bytes(std::span{&j.inverse_bind_matrix, 1}));
+    }
+
+    // 动画片段与关键帧事件
+    out.write_u32(static_cast<u32>(asset.clips.size()));
+    for (const auto& clip : asset.clips) {
+        out.write_string(clip.name);
+        out.write_f32(clip.duration);
+        out.write_u32(static_cast<u32>(clip.channels.size()));
+        for (const auto& ch : clip.channels) {
+            out.write_u32(ch.joint_index);
+            write_pod_vec(out, ch.pos_times);
+            write_pod_vec(out, ch.positions);
+            write_pod_vec(out, ch.rot_times);
+            write_pod_vec(out, ch.rotations);
+            write_pod_vec(out, ch.scale_times);
+            write_pod_vec(out, ch.scales);
+        }
+        out.write_u32(static_cast<u32>(clip.events.size()));
+        for (const auto& ev : clip.events) {
+            out.write_f32(ev.time_sec);
+            out.write_string(ev.name);
+        }
+    }
+
+    // 子网格与材质元数据
+    out.write_u32(static_cast<u32>(asset.submeshes.size()));
+    for (const auto& sub : asset.submeshes) {
+        write_pod_vec(out, sub.palette);
+        out.write_u32(sub.index_offset);
+        out.write_u32(sub.index_count);
+        for (f32 v : {sub.base_color.r, sub.base_color.g, sub.base_color.b, sub.base_color.a,
+                      sub.metallic, sub.roughness, sub.emissive_strength, sub.normal_scale}) {
+            out.write_f32(v);
+        }
+        out.write_u8(static_cast<u8>(sub.alpha_mode));
+        out.write_f32(sub.alpha_cutoff);
+        out.write_bool(sub.double_sided);
+        out.write_bool(sub.layered);
+        out.write_u8(static_cast<u8>(sub.shading_model));
+        out.write_i32(sub.albedo_image);
+        out.write_i32(sub.normal_image);
+        out.write_i32(sub.mr_image);
+        out.write_i32(sub.emissive_image);
+    }
+
+    // 图像像素（已解码 RGBA8）
+    out.write_u32(static_cast<u32>(asset.images.size()));
+    for (const auto& img : asset.images) {
+        if (img.is_valid()) {
+            out.write_u32(img.width);
+            out.write_u32(img.height);
+            out.write_bytes(std::as_bytes(std::span{img.rgba8}));
+        } else {
+            out.write_u32(0);
+            out.write_u32(0);
+        }
+    }
+
+    // 动态面部 Morph Target 通道
+    out.write_u32(static_cast<u32>(asset.morph_targets.size()));
+    for (const auto& mt : asset.morph_targets) {
+        out.write_string(mt.name);
+        out.write_f32(mt.default_weight);
+        write_pod_vec(out, mt.deltas);
+    }
+
+    out.write_u64(fingerprint(out.bytes()));
+    return out.take();
+}
+
+std::optional<SkeletonAsset> decode_skinned_asset(std::span<const byte> bytes, u64 source_hash) {
+    if (bytes.size() < 32) {
+        return {};
+    }
+    io::ByteReader in{bytes.first(bytes.size() - 8), io::Endian::Little};
+    io::ByteReader check{bytes.last(8), io::Endian::Little};
+    try {
+        if (in.read_u32().value() != skin_cache_magic ||
+            in.read_u32().value() != skin_cache_version ||
+            in.read_u64().value() != source_hash ||
+            check.read_u64().value() != fingerprint(bytes.first(bytes.size() - 8))) {
+            return {};
+        }
+
+        SkeletonAsset asset{};
+        asset.bounds.min.x = in.read_f32().value();
+        asset.bounds.min.y = in.read_f32().value();
+        asset.bounds.min.z = in.read_f32().value();
+        asset.bounds.max.x = in.read_f32().value();
+        asset.bounds.max.y = in.read_f32().value();
+        asset.bounds.max.z = in.read_f32().value();
+        asset.default_clip_index = in.read_u32().value();
+
+        if (!read_pod_vec(in, asset.vertices, max_skin_verts) ||
+            !read_pod_vec(in, asset.indices, max_skin_indices)) {
+            return {};
+        }
+        const auto nv = static_cast<u32>(asset.vertices.size());
+        for (u32 idx : asset.indices) {
+            if (idx >= nv) return {};
+        }
+
+        const auto joint_count = in.read_u32().value();
+        if (joint_count > max_entries) return {};
+        asset.skeleton.joints.resize(joint_count);
+        for (auto& j : asset.skeleton.joints) {
+            j.name = in.read_string().value();
+            j.parent_index = in.read_i32().value();
+            if (in.remaining() < sizeof(math::Mat4)) return {};
+            const auto pre = in.read_bytes(sizeof(math::Mat4)).value();
+            std::memcpy(&j.pre_transform, pre.data(), sizeof(math::Mat4));
+            j.rest_local.position.x = in.read_f32().value();
+            j.rest_local.position.y = in.read_f32().value();
+            j.rest_local.position.z = in.read_f32().value();
+            j.rest_local.rotation.x = in.read_f32().value();
+            j.rest_local.rotation.y = in.read_f32().value();
+            j.rest_local.rotation.z = in.read_f32().value();
+            j.rest_local.rotation.w = in.read_f32().value();
+            j.rest_local.scale.x = in.read_f32().value();
+            j.rest_local.scale.y = in.read_f32().value();
+            j.rest_local.scale.z = in.read_f32().value();
+            if (in.remaining() < sizeof(math::Mat4)) return {};
+            const auto ibm = in.read_bytes(sizeof(math::Mat4)).value();
+            std::memcpy(&j.inverse_bind_matrix, ibm.data(), sizeof(math::Mat4));
+        }
+
+        const auto clip_count = in.read_u32().value();
+        if (clip_count > max_entries) return {};
+        asset.clips.resize(clip_count);
+        for (auto& clip : asset.clips) {
+            clip.name = in.read_string().value();
+            clip.duration = in.read_f32().value();
+            const auto ch_count = in.read_u32().value();
+            if (ch_count > max_entries) return {};
+            clip.channels.resize(ch_count);
+            for (auto& ch : clip.channels) {
+                ch.joint_index = in.read_u32().value();
+                if (!read_pod_vec(in, ch.pos_times, max_skin_keyframes) ||
+                    !read_pod_vec(in, ch.positions, max_skin_keyframes) ||
+                    !read_pod_vec(in, ch.rot_times, max_skin_keyframes) ||
+                    !read_pod_vec(in, ch.rotations, max_skin_keyframes) ||
+                    !read_pod_vec(in, ch.scale_times, max_skin_keyframes) ||
+                    !read_pod_vec(in, ch.scales, max_skin_keyframes)) {
+                    return {};
+                }
+            }
+            const auto ev_count = in.read_u32().value();
+            if (ev_count > max_entries) return {};
+            clip.events.resize(ev_count);
+            for (auto& ev : clip.events) {
+                ev.time_sec = in.read_f32().value();
+                ev.name = in.read_string().value();
+            }
+        }
+        if (asset.clips.empty()) {
+            asset.default_clip_index = 0;
+        } else if (asset.default_clip_index >= asset.clips.size()) {
+            asset.default_clip_index = 0;
+        }
+
+        const auto sub_count = in.read_u32().value();
+        if (sub_count > max_entries) return {};
+        asset.submeshes.resize(sub_count);
+        for (auto& sub : asset.submeshes) {
+            if (!read_pod_vec(in, sub.palette, kMaxSkinJoints * 4)) return {};
+            sub.index_offset = in.read_u32().value();
+            sub.index_count = in.read_u32().value();
+            if (static_cast<usize>(sub.index_offset) + static_cast<usize>(sub.index_count) > asset.indices.size()) {
+                return {};
+            }
+            for (f32* v : {&sub.base_color.r, &sub.base_color.g, &sub.base_color.b, &sub.base_color.a,
+                           &sub.metallic, &sub.roughness, &sub.emissive_strength, &sub.normal_scale}) {
+                *v = in.read_f32().value();
+            }
+            const u8 amode = in.read_u8().value();
+            sub.alpha_mode = (amode <= static_cast<u8>(AlphaMode::Blend))
+                ? static_cast<AlphaMode>(amode)
+                : AlphaMode::Opaque;
+            sub.alpha_cutoff = in.read_f32().value();
+            sub.double_sided = in.read_bool().value();
+            sub.layered = in.read_bool().value();
+            const u8 smodel = in.read_u8().value();
+            sub.shading_model = (smodel <= static_cast<u8>(SurfaceShadingModel::Eye))
+                ? static_cast<SurfaceShadingModel>(smodel)
+                : SurfaceShadingModel::Standard;
+            sub.albedo_image = in.read_i32().value();
+            sub.normal_image = in.read_i32().value();
+            sub.mr_image = in.read_i32().value();
+            sub.emissive_image = in.read_i32().value();
+        }
+
+        const auto img_count = in.read_u32().value();
+        if (img_count > max_entries) return {};
+        asset.images.resize(img_count);
+        for (auto& img : asset.images) {
+            const u32 w = in.read_u32().value();
+            const u32 h = in.read_u32().value();
+            if (w == 0 || h == 0) {
+                continue;
+            }
+            if (w > 16384 || h > 16384) return {};
+            const usize byte_count = static_cast<usize>(w) * static_cast<usize>(h) * 4u;
+            if (byte_count > in.remaining()) return {};
+            const auto raw = in.read_bytes(byte_count).value();
+            img.width = w;
+            img.height = h;
+            img.rgba8.resize(byte_count);
+            std::memcpy(img.rgba8.data(), raw.data(), byte_count);
+        }
+
+        const auto mt_count = in.read_u32().value();
+        if (mt_count > max_entries) return {};
+        asset.morph_targets.resize(mt_count);
+        for (auto& mt : asset.morph_targets) {
+            mt.name = in.read_string().value();
+            mt.default_weight = in.read_f32().value();
+            if (!read_pod_vec(in, mt.deltas, max_skin_verts)) return {};
+            for (const auto& d : mt.deltas) {
+                if (d.vertex_index >= nv) return {};
+            }
+        }
+
+        if (in.remaining()) {
+            return {};
+        }
+        return asset;
+    } catch (const std::bad_expected_access<Error> &) {
+        return {};
+    }
+}
+
+Result<SkinnedLoadResult> load_skinned_cached_impl(
+    const io::VirtualFileSystem& vfs,
+    io::VirtualFileSystem* writable_vfs,
+    std::string_view virtual_path,
+    std::string_view cache_dir) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto elapsed = [&] {
+        return std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - start).count();
+    };
+
+    auto source = vfs.read_bytes(virtual_path);
+    if (!source) {
+        return std::unexpected(source.error());
+    }
+
+    const bool enabled = !cache_dir.empty() && std::endian::native == std::endian::little && is_glb_bytes(*source);
+    const std::string cache_path = enabled
+        ? std::format("{}/{:016x}.vxskin", cache_dir, fnv1a_64(virtual_path))
+        : std::string{};
+    const u64 source_hash = enabled ? fingerprint(*source) : 0;
+
+    if (enabled && vfs.exists(cache_path)) {
+        if (auto data = vfs.read_bytes(cache_path)) {
+            if (auto decoded = decode_skinned_asset(*data, source_hash)) {
+                return SkinnedLoadResult{
+                    .asset = std::move(*decoded),
+                    .load_ms = elapsed(),
+                    .cache_bytes = data->size(),
+                    .disk_hit = true,
+                };
+            }
+        }
+    }
+
+    auto loaded = load_gltf_skinned_asset(vfs, virtual_path);
+    if (!loaded) {
+        return std::unexpected(loaded.error());
+    }
+
+    SkinnedLoadResult result{
+        .asset = std::move(*loaded),
+        .load_ms = 0.0,
+        .cache_bytes = 0,
+        .disk_hit = false,
+    };
+
+    if (enabled && writable_vfs != nullptr) {
+        auto encoded = encode_skinned_asset(result.asset, source_hash);
+        if (writable_vfs->write_bytes(cache_path, encoded)) {
+            result.cache_bytes = encoded.size();
+        } else {
+            log::warn("[glTF] 蒙皮缓存写入失败，仍可使用当前模型 {}", cache_path);
+        }
+    }
+    result.load_ms = elapsed();
+    return result;
+}
 } // namespace
+
+Result<SkinnedLoadResult> load_gltf_skinned_asset_cached(
+    io::VirtualFileSystem& vfs,
+    std::string_view virtual_path,
+    std::string_view cache_dir) {
+    return load_skinned_cached_impl(vfs, &vfs, virtual_path, cache_dir);
+}
+
+Result<SkinnedLoadResult> load_gltf_skinned_asset_cached_readonly(
+    const io::VirtualFileSystem& vfs,
+    std::string_view virtual_path,
+    std::string_view cache_dir) {
+    return load_skinned_cached_impl(vfs, nullptr, virtual_path, cache_dir);
+}
 
 Result<LoadedGltfScene> AssetManager::load_gltf_scene(std::string_view virtual_path) {
     const auto start = std::chrono::steady_clock::now();

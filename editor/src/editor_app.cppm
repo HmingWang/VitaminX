@@ -216,6 +216,7 @@ private:
     bool captured_{false};
     bool action_verified_{false};
     bool show_skeleton_{false};
+    bool show_spring_physics_{false};
     bool reset_layout_{false};
     int workspace_{0};
     int skill_selection_{0};

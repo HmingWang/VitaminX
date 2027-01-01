@@ -981,8 +981,9 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
             } else if (anim.asset_path == "procedural:demo_combat_humanoid") {
                 anim.asset = std::make_shared<SkeletonAsset>(make_demo_combat_humanoid());
             } else if (anim.asset_path.starts_with('/') && vfs != nullptr) {
-                if (auto loaded = load_gltf_skinned_asset(*vfs, anim.asset_path)) {
-                    anim.asset = std::make_shared<SkeletonAsset>(std::move(*loaded));
+                const std::string_view cache_dir = assets ? assets->model_cache_dir() : std::string_view{};
+                if (auto loaded = load_gltf_skinned_asset_cached_readonly(*vfs, anim.asset_path, cache_dir)) {
+                    anim.asset = std::make_shared<SkeletonAsset>(std::move(loaded->asset));
                 }
             }
             if (anim.asset) {

@@ -9,10 +9,12 @@
 //   SkinnedSubMesh, GpuSkinnedSubMesh, MorphDelta, MorphTargetChannel
 //   AnimationEvent, AnimationChannel, AnimationClip
 //   SkeletonAsset, GpuSkinnedMesh, AnimationStateMachine
-//   LookAtIkConfig, FootIkConfig, FacialExpressionState, AnimatorComponent
+//   LookAtIkConfig, FootIkConfig, FacialExpressionState, SpringPhysicsConfig
+//   SkinnedLoadResult, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation()
-//   update_facial_morphs(), advance_animator()
+//   update_facial_morphs(), advance_animator(), draw_animator_spring_debug()
 //   has_gltf_skin(), load_gltf_skinned_asset(), load_gltf_animation_library()
+//   load_gltf_skinned_asset_cached(), load_gltf_skinned_asset_cached_readonly()
 //   make_demo_skinned_beacon()
 //   create_gpu_skinned_mesh(), destroy_gpu_skinned_mesh()
 // 依赖：vx.core, vx.math, vx.io, vx.rhi
@@ -33,6 +35,7 @@ import vx.io;
 import vx.rhi;
 import :components;
 import :assets;
+import :debug_draw;
 import :loaders;
 
 export namespace vx::engine {
@@ -142,6 +145,8 @@ struct MorphDelta {
     math::Vec3 position_delta{math::Vec3::zero()};
     math::Vec3 normal_delta{math::Vec3::zero()};
 };
+
+static_assert(std::is_trivially_copyable_v<MorphDelta> && sizeof(MorphDelta) == 28);
 
 // 单个运行时动态形态键通道（跨同角色多子网格合并）
 struct MorphTargetChannel {
@@ -282,6 +287,18 @@ struct FacialExpressionState {
     bool gpu_dirty{false};
 };
 
+// 骨骼弹簧物理全局调节参数与调试可视化开关（不进入场景序列化）
+struct SpringPhysicsConfig {
+    bool enabled{true};
+    f32 stiffness_scale{1.0f};       // 刚度倍率 [0.1, 3.0]
+    f32 damping_scale{1.0f};         // 阻尼倍率 [0.2, 3.0]
+    f32 follow_scale{1.0f};          // 父级跟随率倍率 [0.0, 1.5]
+    f32 max_angle_scale{1.0f};       // 最大摆角缩放 [0.2, 2.0]
+    f32 collider_radius_scale{1.0f}; // 胶囊碰撞半径缩放 [0.5, 1.8]
+    bool debug_draw_springs{false};  // 绘制 _Phy 物理骨链
+    bool debug_draw_colliders{false};// 绘制人体防穿模胶囊碰撞器
+};
+
 // 骨骼动画播放器 ECS 组件（支持交叉淡入淡出、状态机、事件与骨骼挂点姿态）
 struct AnimatorComponent {
     std::shared_ptr<SkeletonAsset> asset{};
@@ -338,6 +355,7 @@ struct AnimatorComponent {
     std::vector<Spring> springs{};
     std::vector<SpringCollider> spring_colliders{};
     const SkeletonAsset* spring_source{nullptr};
+    SpringPhysicsConfig spring_config{};
     LookAtIkConfig look_at_ik{};
     FootIkConfig foot_ik{};
     FacialExpressionState facial{};
@@ -403,6 +421,34 @@ bool has_gltf_skin(const io::VirtualFileSystem& vfs, std::string_view virtual_pa
 Result<SkeletonAsset> load_gltf_skinned_asset(
     const io::VirtualFileSystem& vfs,
     std::string_view virtual_path);
+
+// 带二进制磁盘缓存（.vxskin）的蒙皮资产加载结果
+struct SkinnedLoadResult {
+    SkeletonAsset asset{};
+    f64 load_ms{0.0};
+    usize cache_bytes{0};
+    bool disk_hit{false};
+};
+
+// 将 AnimatorComponent 的弹簧物理骨链与胶囊碰撞器提交到 DebugDraw
+void draw_animator_spring_debug(
+    const AnimatorComponent& anim,
+    const math::Mat4& world_matrix,
+    DebugDraw& dbg,
+    bool force_springs = false,
+    bool force_colliders = false);
+
+// 带二进制磁盘缓存（.vxskin）的 glTF 蒙皮资产加载器（命中则跳过解析，未命中自动写入）
+Result<SkinnedLoadResult> load_gltf_skinned_asset_cached(
+    io::VirtualFileSystem& vfs,
+    std::string_view virtual_path,
+    std::string_view cache_dir);
+
+// 只读 VFS 版本（命中 .vxskin 缓存则直接读盘，未命中仅解析不写盘）
+Result<SkinnedLoadResult> load_gltf_skinned_asset_cached_readonly(
+    const io::VirtualFileSystem& vfs,
+    std::string_view virtual_path,
+    std::string_view cache_dir);
 
 // 轻量 glTF/GLB 动画库加载器（仅解析骨架与动画片段，跳过网格与贴图）
 Result<SkeletonAsset> load_gltf_animation_library(
