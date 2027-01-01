@@ -253,6 +253,7 @@ private:
     void draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx);
     void draw_anim_state_machine_inspector(vx::ui::UiContext& ui_ctx, vx::ecs::Entity target, vx::engine::AnimatorComponent& anim);
     void draw_anim_state_machine_canvas(vx::ui::UiContext& ui_ctx, vx::ecs::Entity target, vx::engine::AnimatorComponent& anim);
+    void draw_anim_layers_inspector(vx::ui::UiContext& ui_ctx, vx::ecs::Entity target, vx::engine::AnimatorComponent& anim);
     void draw_anim_timeline_panel(vx::ui::UiContext& ui_ctx);
     void update_anim_workspace(vx::f32 fdt);
     void draw_anim_skeleton_debug(vx::engine::DebugDraw& dbg);
@@ -267,7 +268,9 @@ private:
     bool anim_highlight_humanoid_only_{false};
     bool anim_show_springs_{false};
     bool anim_hover_preview_{true};
-    int anim_inspector_tab_{0}; // 0=骨骼树, 1=骨骼映射, 2=剪辑与事件, 3=混合空间, 4=状态机
+    int anim_inspector_tab_{0}; // 0=骨骼树, 1=骨骼映射, 2=剪辑与事件, 3=混合空间, 4=状态机, 5=分层
+    int anim_selected_layer_{0};
+    bool anim_highlight_layer_mask_{false};
     int anim_bottom_mode_{0};   // 0=时间轴, 1=状态机图
     int anim_sm_selected_state_{-1};
     int anim_sm_selected_transition_{-1};

@@ -447,6 +447,12 @@ void VitaminXEditorApp::draw_anim_skeleton_debug(vx::engine::DebugDraw& dbg) {
     const vx::usize n = std::min(sk.joints.size(), anim->global_bone_poses.size());
     std::vector<bool> is_humanoid;
     const auto colors = build_humanoid_joint_mask(*anim, is_humanoid);
+    std::vector<vx::f32> layer_mask_w;
+    if (anim_inspector_tab_ == 5 && anim_highlight_layer_mask_ &&
+        anim_selected_layer_ >= 0 && static_cast<vx::usize>(anim_selected_layer_) < anim->layers.size()) {
+        const auto& lyr = anim->layers[static_cast<vx::usize>(anim_selected_layer_)];
+        layer_mask_w = vx::engine::resolve_bone_mask_weights(sk, lyr.mask, anim->humanoid_bone_overrides);
+    }
 
     auto world_pt = [&](vx::usize i) {
         return (tf->world_matrix * anim->global_bone_poses[i])[3].xyz();
@@ -460,7 +466,12 @@ void VitaminXEditorApp::draw_anim_skeleton_debug(vx::engine::DebugDraw& dbg) {
         if (anim_highlight_humanoid_only_ && !is_humanoid[i] && !is_humanoid[pu] && !sel) {
             continue;
         }
-        const vx::math::Color col = sel ? vx::math::Color{1.0f, 0.28f, 0.22f, 1.0f} : colors[i];
+        vx::math::Color col = sel ? vx::math::Color{1.0f, 0.28f, 0.22f, 1.0f} : colors[i];
+        if (!sel && !layer_mask_w.empty() && i < layer_mask_w.size()) {
+            col = (layer_mask_w[i] > 0.01f)
+                      ? vx::math::Color{0.18f, 0.94f, 0.96f, 1.0f}
+                      : vx::math::Color{0.28f, 0.30f, 0.34f, 0.55f};
+        }
         dbg.line(world_pt(pu), world_pt(i), col);
         if (anim_show_joint_dots_) {
             const vx::f32 half = sel ? 0.028f : (is_humanoid[i] ? 0.015f : 0.010f);
@@ -913,7 +924,8 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
     tab_btn("骨骼映射", 1, true);
     tab_btn("剪辑与事件", 2, false);
     tab_btn("混合空间", 3, true);
-    tab_btn("状态机", 4, false);
+    tab_btn("状态机", 4, true);
+    tab_btn("分层", 5, false);
     ui_ctx.separator();
 
     auto& sk = anim->asset->skeleton;
@@ -1241,6 +1253,8 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
         }
     } else if (anim_inspector_tab_ == 4) {
         draw_anim_state_machine_inspector(ui_ctx, target, *anim);
+    } else if (anim_inspector_tab_ == 5) {
+        draw_anim_layers_inspector(ui_ctx, target, *anim);
     } else {
         // 选项卡 3：Blend Space 1D / 2D 可视化编辑与实时预览
         if (ui_ctx.button("+ 1D")) {
@@ -1990,6 +2004,165 @@ void VitaminXEditorApp::draw_anim_state_machine_canvas(
         }
         anim_sm_dragging_state_ = -1;
         anim_sm_connect_from_ = -1;
+    }
+}
+
+void VitaminXEditorApp::draw_anim_layers_inspector(
+    vx::ui::UiContext& ui_ctx,
+    vx::ecs::Entity /*target*/,
+    vx::engine::AnimatorComponent& anim) {
+    auto preset_label = [](vx::engine::BoneMaskPreset p) -> const char* {
+        switch (p) {
+        case vx::engine::BoneMaskPreset::FullBody: return "全身";
+        case vx::engine::BoneMaskPreset::UpperBody: return "上半身";
+        case vx::engine::BoneMaskPreset::LowerBody: return "下半身";
+        case vx::engine::BoneMaskPreset::HeadOnly: return "仅头部";
+        case vx::engine::BoneMaskPreset::LeftArm: return "左臂";
+        case vx::engine::BoneMaskPreset::RightArm: return "右臂";
+        case vx::engine::BoneMaskPreset::Custom:
+        default: return "自定义";
+        }
+    };
+
+    if (ui_ctx.button("+ 上半身")) {
+        auto before = scene().to_json();
+        auto& l = anim.ensure_layer(std::format("UpperBody_{}", anim.layers.size() + 1), vx::engine::BoneMaskPreset::UpperBody);
+        l.blend_mode = vx::engine::LayerBlendMode::Override;
+        l.weight = 0.0f;
+        anim_selected_layer_ = static_cast<int>(anim.layers.size()) - 1;
+        push_scene_undo("添加上半身动画层", before);
+    }
+    ui_ctx.same_line(0.0f, 4.0f);
+    if (ui_ctx.button("+ 头部")) {
+        auto before = scene().to_json();
+        auto& l = anim.ensure_layer(std::format("Head_{}", anim.layers.size() + 1), vx::engine::BoneMaskPreset::HeadOnly);
+        l.blend_mode = vx::engine::LayerBlendMode::Override;
+        l.weight = 0.0f;
+        anim_selected_layer_ = static_cast<int>(anim.layers.size()) - 1;
+        push_scene_undo("添加头部动画层", before);
+    }
+    ui_ctx.same_line(0.0f, 4.0f);
+    if (ui_ctx.button("+ 叠加层")) {
+        auto before = scene().to_json();
+        auto& l = anim.ensure_layer(std::format("Additive_{}", anim.layers.size() + 1), vx::engine::BoneMaskPreset::UpperBody);
+        l.blend_mode = vx::engine::LayerBlendMode::Additive;
+        l.weight = 0.5f;
+        anim_selected_layer_ = static_cast<int>(anim.layers.size()) - 1;
+        push_scene_undo("添加叠加动画层", before);
+    }
+
+    if (anim.layers.empty()) {
+        ui_ctx.label_wrapped("尚未配置动画层。点击上方按钮添加上半身/头部/叠加层，可在跑步或待机时叠加挥剑、喝药或瞄准动作，并自动保护 _Phy 头发/裙装物理模拟。",
+                             {0.70f, 0.76f, 0.84f, 1.0f});
+        return;
+    }
+
+    anim_selected_layer_ = std::clamp(anim_selected_layer_, 0, static_cast<int>(anim.layers.size()) - 1);
+    if (ui_ctx.begin_child("anim_layer_list", {0.0f, 110.0f}, true)) {
+        for (vx::usize i = 0; i < anim.layers.size(); ++i) {
+            const auto& lyr = anim.layers[i];
+            const bool sel = (anim_selected_layer_ == static_cast<int>(i));
+            const char* mode_tag = (lyr.blend_mode == vx::engine::LayerBlendMode::Additive) ? "ADD" : "OVR";
+            if (ui_ctx.selectable(std::format("{} [{}] {} ({:.0f}%)##lyr{}",
+                                              lyr.enabled ? "●" : "○", mode_tag, lyr.name, lyr.weight * 100.0f, i), sel)) {
+                anim_selected_layer_ = static_cast<int>(i);
+            }
+        }
+        ui_ctx.end_child();
+    }
+
+    auto& layer = anim.layers[static_cast<vx::usize>(anim_selected_layer_)];
+    ui_ctx.separator();
+    ui_ctx.text_input("层名称", layer.name);
+    ui_ctx.checkbox("启用该层", layer.enabled);
+    ui_ctx.same_line();
+    if (ui_ctx.button("删除该层")) {
+        auto before = scene().to_json();
+        anim.layers.erase(anim.layers.begin() + anim_selected_layer_);
+        anim_selected_layer_ = std::max(0, anim_selected_layer_ - 1);
+        push_scene_undo("删除动画层", before);
+        return;
+    }
+    ui_ctx.slider_float("混合权重", layer.weight, 0.0f, 1.0f, "%.2f");
+    if (ui_ctx.button("试播一次")) {
+        anim.play_layer_clip(layer.name, layer.clip_index, 1.0f, 0.08f, false, layer.auto_fade_out);
+        anim_sm_live_test_ = true;
+    }
+    ui_ctx.same_line(0.0f, 6.0f);
+    if (ui_ctx.button("淡出归零")) {
+        layer.target_weight = 0.0f;
+        layer.weight_blend_speed = 1.0f / std::max(layer.fade_out_duration, 0.01f);
+    }
+
+    const char* cur_mode = (layer.blend_mode == vx::engine::LayerBlendMode::Additive) ? "叠加 (Additive)" : "覆盖 (Override)";
+    if (ui_ctx.begin_combo("混合模式", cur_mode)) {
+        if (ui_ctx.selectable("覆盖 (Override)", layer.blend_mode == vx::engine::LayerBlendMode::Override)) {
+            layer.blend_mode = vx::engine::LayerBlendMode::Override;
+        }
+        if (ui_ctx.selectable("叠加 (Additive)", layer.blend_mode == vx::engine::LayerBlendMode::Additive)) {
+            layer.blend_mode = vx::engine::LayerBlendMode::Additive;
+        }
+        ui_ctx.end_combo();
+    }
+
+    if (anim.asset && !anim.asset->clips.empty()) {
+        layer.clip_index = std::min(layer.clip_index, anim.asset->clips.size() - 1u);
+        if (ui_ctx.begin_combo("绑定剪辑##lyrc", anim.asset->clips[layer.clip_index].name)) {
+            for (vx::usize ci = 0; ci < anim.asset->clips.size(); ++ci) {
+                if (ui_ctx.selectable(std::format("{}##lyrc{}", anim.asset->clips[ci].name, ci), ci == layer.clip_index)) {
+                    layer.clip_index = ci;
+                    layer.clip_id = std::string{vx::engine::clip_stable_id(anim.asset->clips[ci])};
+                }
+            }
+            ui_ctx.end_combo();
+        }
+    }
+    ui_ctx.checkbox("播放##lyrp", layer.playing);
+    ui_ctx.same_line();
+    ui_ctx.checkbox("循环##lyrl", layer.looping);
+    ui_ctx.drag_float("速率##lyrsp", layer.speed, 0.05f, 0.05f, 4.0f, "%.2f");
+    ui_ctx.checkbox("播完自动淡出", layer.auto_fade_out);
+    if (layer.auto_fade_out) {
+        ui_ctx.drag_float("淡出时长(s)", layer.fade_out_duration, 0.02f, 0.02f, 2.0f, "%.2f");
+    }
+
+    ui_ctx.separator();
+    ui_ctx.heading("骨骼遮罩");
+    if (ui_ctx.begin_combo("遮罩预设", preset_label(layer.mask.preset))) {
+        for (int pi = 0; pi <= static_cast<int>(vx::engine::BoneMaskPreset::Custom); ++pi) {
+            const auto p = static_cast<vx::engine::BoneMaskPreset>(pi);
+            if (ui_ctx.selectable(preset_label(p), layer.mask.preset == p)) {
+                layer.mask.preset = p;
+            }
+        }
+        ui_ctx.end_combo();
+    }
+    ui_ctx.checkbox("保护 _Phy 物理骨（头发/裙装）", layer.mask.exclude_physics_bones);
+    ui_ctx.checkbox("3D 视口高亮遮罩骨骼", anim_highlight_layer_mask_);
+
+    if (anim.asset) {
+        const auto mw = vx::engine::resolve_bone_mask_weights(anim.asset->skeleton, layer.mask, anim.humanoid_bone_overrides);
+        vx::usize active_bones = 0;
+        for (vx::f32 w : mw) active_bones += (w > 0.01f) ? 1u : 0u;
+        ui_ctx.label(std::format("受影响骨骼: {} / {}", active_bones, mw.size()));
+
+        if (anim_selected_joint_ >= 0 && static_cast<vx::usize>(anim_selected_joint_) < anim.asset->skeleton.joints.size()) {
+            const std::string jname = anim.asset->skeleton.joints[static_cast<vx::usize>(anim_selected_joint_)].name;
+            ui_ctx.label(std::format("当前选中骨骼: {}", jname));
+            if (ui_ctx.button("+ 包含子树")) {
+                layer.mask.include_roots.push_back(jname);
+            }
+            ui_ctx.same_line(0.0f, 4.0f);
+            if (ui_ctx.button("+ 排除子树")) {
+                layer.mask.exclude_roots.push_back(jname);
+            }
+        }
+        if (!layer.mask.include_roots.empty() || !layer.mask.exclude_roots.empty()) {
+            if (ui_ctx.button("清空手动包含/排除列表")) {
+                layer.mask.include_roots.clear();
+                layer.mask.exclude_roots.clear();
+            }
+        }
     }
 }
 

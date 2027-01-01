@@ -350,6 +350,207 @@ std::optional<math::Mat4> AnimatorComponent::find_bone_pose(std::string_view bon
     return std::nullopt;
 }
 
+AnimationLayer* AnimatorComponent::find_layer(std::string_view name) noexcept {
+    for (auto& layer : layers) {
+        if (layer.name == name) return &layer;
+    }
+    return nullptr;
+}
+
+const AnimationLayer* AnimatorComponent::find_layer(std::string_view name) const noexcept {
+    for (const auto& layer : layers) {
+        if (layer.name == name) return &layer;
+    }
+    return nullptr;
+}
+
+AnimationLayer& AnimatorComponent::ensure_layer(std::string_view name, BoneMaskPreset preset) {
+    if (auto* existing = find_layer(name)) {
+        return *existing;
+    }
+    AnimationLayer layer{};
+    layer.name = std::string{name};
+    layer.mask.name = std::string{name};
+    layer.mask.preset = preset;
+    layer.mask.exclude_physics_bones = true;
+    layers.push_back(std::move(layer));
+    return layers.back();
+}
+
+bool AnimatorComponent::play_layer_clip(
+    std::string_view layer_name,
+    usize clip_idx,
+    f32 target_w,
+    f32 fade_in_sec,
+    bool is_looping,
+    bool auto_fade) {
+    if (!asset || asset->clips.empty()) return false;
+    auto* layer = find_layer(layer_name);
+    if (!layer) return false;
+    const usize clamped = std::min(clip_idx, asset->clips.size() - 1u);
+    if (layer->weight > 1e-3f && fade_in_sec > 1e-4f && layer->clip_index != clamped) {
+        layer->prev_clip_index = layer->clip_index;
+        layer->prev_time_sec = layer->time_sec;
+        layer->prev_looping = layer->looping;
+        layer->blending = true;
+        layer->blend_elapsed = 0.0f;
+        layer->blend_duration = fade_in_sec;
+    } else {
+        layer->blending = false;
+        layer->blend_elapsed = 0.0f;
+    }
+    layer->enabled = true;
+    layer->clip_index = clamped;
+    layer->clip_id = std::string{clip_stable_id(asset->clips[clamped])};
+    layer->time_sec = 0.0f;
+    layer->playing = true;
+    layer->looping = is_looping;
+    layer->auto_fade_out = auto_fade;
+    layer->target_weight = math::saturate(target_w);
+    if (fade_in_sec > 1e-4f) {
+        layer->weight_blend_speed = std::max(0.01f, std::abs(layer->target_weight - layer->weight) / fade_in_sec);
+    } else {
+        layer->weight = layer->target_weight;
+        layer->weight_blend_speed = 0.0f;
+    }
+    return true;
+}
+
+std::vector<f32> resolve_bone_mask_weights(
+    const Skeleton& skeleton,
+    const BoneMask& mask,
+    const std::unordered_map<std::string, std::string>& humanoid_overrides) {
+    const usize joint_count = std::min(skeleton.joints.size(), kMaxSkinJoints);
+    std::vector<f32> weights(joint_count, 0.0f);
+    if (joint_count == 0) return weights;
+
+    auto lower_ascii = [](std::string_view sv) {
+        std::string out;
+        out.reserve(sv.size());
+        for (char c : sv) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        return out;
+    };
+    auto norm_name = [&](std::string_view raw) {
+        std::string out = lower_ascii(raw);
+        if (const auto pos = out.find_last_of(':'); pos != std::string::npos) out.erase(0, pos + 1u);
+        std::erase_if(out, [](char c) { return c == '_' || c == '.' || c == '-' || c == ' '; });
+        for (std::string_view prefix : {"mixamorig", "bip001", "bip01", "jbip", "def"}) {
+            if (out.starts_with(prefix)) out.erase(0, prefix.size());
+        }
+        return out;
+    };
+    std::vector<std::vector<usize>> children(joint_count);
+    for (usize i = 0; i < joint_count; ++i) {
+        const i32 p = skeleton.joints[i].parent_index;
+        if (p >= 0 && static_cast<usize>(p) < joint_count) {
+            children[static_cast<usize>(p)].push_back(i);
+        }
+    }
+    auto fill_subtree = [&](usize root_idx, f32 val) {
+        if (root_idx >= joint_count) return;
+        std::vector<usize> stack{root_idx};
+        std::vector<u8> visited(joint_count, 0u);
+        while (!stack.empty()) {
+            const usize cur = stack.back();
+            stack.pop_back();
+            if (visited[cur]) continue;
+            visited[cur] = 1u;
+            weights[cur] = val;
+            for (usize c : children[cur]) stack.push_back(c);
+        }
+    };
+    auto find_joint_exact_or_norm = [&](std::string_view name) -> std::optional<usize> {
+        for (usize i = 0; i < joint_count; ++i) {
+            if (skeleton.joints[i].name == name) return i;
+        }
+        const std::string target_norm = norm_name(name);
+        if (target_norm.empty()) return std::nullopt;
+        for (usize i = 0; i < joint_count; ++i) {
+            if (norm_name(skeleton.joints[i].name) == target_norm) return i;
+        }
+        return std::nullopt;
+    };
+    auto find_slot = [&](std::string_view slot_key, std::initializer_list<const char*> aliases) -> std::optional<usize> {
+        if (auto it = humanoid_overrides.find(std::string{slot_key}); it != humanoid_overrides.end() && !it->second.empty()) {
+            if (auto idx = find_joint_exact_or_norm(it->second)) return idx;
+        }
+        for (const char* a : aliases) {
+            for (usize i = 0; i < joint_count; ++i) {
+                if (norm_name(skeleton.joints[i].name) == a) return i;
+            }
+        }
+        return std::nullopt;
+    };
+
+    switch (mask.preset) {
+    case BoneMaskPreset::FullBody:
+        std::fill(weights.begin(), weights.end(), 1.0f);
+        break;
+    case BoneMaskPreset::UpperBody: {
+        auto root = find_slot("Spine", {"spine", "spine01", "spine1", "cspine"});
+        if (!root) root = find_slot("Chest", {"chest", "upperchest", "spine2", "spine02", "cchest"});
+        if (!root) root = find_slot("Neck", {"neck", "cneck"});
+        if (!root) root = find_slot("Head", {"head", "chead"});
+        if (root) {
+            fill_subtree(*root, 1.0f);
+        } else {
+            for (usize i = 0; i < joint_count; ++i) weights[i] = 1.0f;
+        }
+        break;
+    }
+    case BoneMaskPreset::LowerBody: {
+        std::fill(weights.begin(), weights.end(), 1.0f);
+        auto upper = find_slot("Spine", {"spine", "spine01", "spine1", "cspine"});
+        if (!upper) upper = find_slot("Chest", {"chest", "upperchest", "spine2", "spine02", "cchest"});
+        if (upper) fill_subtree(*upper, 0.0f);
+        break;
+    }
+    case BoneMaskPreset::HeadOnly: {
+        if (auto neck = find_slot("Neck", {"neck", "cneck"})) fill_subtree(*neck, 1.0f);
+        else if (auto head = find_slot("Head", {"head", "chead"})) fill_subtree(*head, 1.0f);
+        break;
+    }
+    case BoneMaskPreset::LeftArm: {
+        auto lroot = find_slot("LeftShoulder", {"leftshoulder", "lclavicle", "shoulderl", "claviclel"});
+        if (!lroot) lroot = find_slot("LeftUpperArm", {"leftarm", "leftupperarm", "lupperarm", "upperarml"});
+        if (lroot) fill_subtree(*lroot, 1.0f);
+        break;
+    }
+    case BoneMaskPreset::RightArm: {
+        auto rroot = find_slot("RightShoulder", {"rightshoulder", "rclavicle", "shoulderr", "clavicler"});
+        if (!rroot) rroot = find_slot("RightUpperArm", {"rightarm", "rightupperarm", "rupperarm", "upperarmr"});
+        if (rroot) fill_subtree(*rroot, 1.0f);
+        break;
+    }
+    case BoneMaskPreset::Custom:
+        break;
+    }
+
+    // 自定义包含/排除子树
+    for (const auto& inc : mask.include_roots) {
+        if (auto idx = find_joint_exact_or_norm(inc)) fill_subtree(*idx, 1.0f);
+    }
+    for (const auto& exc : mask.exclude_roots) {
+        if (auto idx = find_joint_exact_or_norm(exc)) fill_subtree(*idx, 0.0f);
+    }
+    // 单骨骼权重覆写
+    for (const auto& [bname, w] : mask.bone_weights) {
+        if (auto idx = find_joint_exact_or_norm(bname)) {
+            weights[*idx] = math::saturate(w);
+        }
+    }
+    // 默认保护 _Phy 物理骨及其后代，防止头发/裙装模拟被覆盖
+    if (mask.exclude_physics_bones) {
+        for (usize i = 0; i < joint_count; ++i) {
+            const std::string lname = lower_ascii(skeleton.joints[i].name);
+            if (lname.find("_phy") != std::string::npos) {
+                fill_subtree(i, 0.0f);
+            }
+        }
+    }
+    return weights;
+}
+
 void evaluate_animation(
     const Skeleton& skeleton,
     const AnimationClip& clip,
@@ -1387,6 +1588,149 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         }
     } else {
         anim.has_prev_root_pos_ = false;
+    }
+
+    // 4. 动画分层与骨骼遮罩混合（Base Layer + Root Motion 之后、弹簧物理之前）
+    for (auto& layer : anim.layers) {
+        if (!layer.enabled) continue;
+
+        if (layer.weight_blend_speed > 0.0f && dt > 0.0f) {
+            const f32 diff = layer.target_weight - layer.weight;
+            const f32 step = layer.weight_blend_speed * dt;
+            if (std::abs(diff) <= step) {
+                layer.weight = layer.target_weight;
+                layer.weight_blend_speed = 0.0f;
+            } else {
+                layer.weight += (diff > 0.0f ? step : -step);
+            }
+            layer.weight = math::saturate(layer.weight);
+        }
+
+        if (!layer.clip_id.empty()) {
+            if (auto resolved = find_clip_index(*anim.asset, layer.clip_id); resolved && *resolved < clips.size()) {
+                layer.clip_index = *resolved;
+            }
+        }
+
+        if (layer.state_machine.active && !layer.state_machine.states.empty()) {
+            auto& lsm = layer.state_machine;
+            lsm.current_state = std::min(lsm.current_state, lsm.states.size() - 1u);
+            const std::string_view lcur = lsm.states[lsm.current_state].name;
+            for (const auto& tr : lsm.transitions) {
+                if (!tr.from_state.empty() && tr.from_state != "*" && tr.from_state != lcur) continue;
+                if (tr.to_state == lcur) continue;
+                bool matched = false;
+                if (tr.compare == TransitionCompare::BoolOrTrigger) {
+                    if (tr.is_trigger) {
+                        if (auto it = lsm.triggers.find(tr.condition_param); it != lsm.triggers.end()) {
+                            matched = true;
+                            lsm.triggers.erase(it);
+                        }
+                    } else if (auto it = lsm.bool_params.find(tr.condition_param); it != lsm.bool_params.end()) {
+                        matched = (it->second == tr.expected_value);
+                    }
+                } else if (tr.compare == TransitionCompare::OnClipFinished) {
+                    const f32 ldur = std::max(clips[std::min(layer.clip_index, clips.size() - 1u)].duration, 1e-4f);
+                    matched = (!layer.looping && layer.time_sec >= ldur - 1e-4f);
+                }
+                if (matched) {
+                    for (usize si = 0; si < lsm.states.size(); ++si) {
+                        if (lsm.states[si].name == tr.to_state && si != lsm.current_state) {
+                            lsm.current_state = si;
+                            const auto& st = lsm.states[si];
+                            layer.prev_clip_index = layer.clip_index;
+                            layer.prev_time_sec = layer.time_sec;
+                            layer.prev_looping = layer.looping;
+                            layer.clip_index = std::min(st.clip_index, clips.size() - 1u);
+                            layer.clip_id = std::string{clip_stable_id(clips[layer.clip_index])};
+                            layer.time_sec = 0.0f;
+                            layer.speed = st.speed;
+                            layer.looping = st.looping;
+                            layer.blending = (tr.blend_duration > 1e-4f);
+                            layer.blend_elapsed = 0.0f;
+                            layer.blend_duration = tr.blend_duration;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        layer.clip_index = std::min(layer.clip_index, clips.size() - 1u);
+        const auto& lclip = clips[layer.clip_index];
+        const f32 lprev_t = layer.time_sec;
+        bool lwrapped = false;
+        const f32 ldur = std::max(lclip.duration, 1e-4f);
+
+        if (layer.playing && dt > 0.0f && layer.weight > 1e-4f) {
+            layer.time_sec += dt * layer.speed;
+            if (layer.looping && layer.time_sec >= ldur) {
+                layer.time_sec = std::fmod(layer.time_sec, ldur);
+                lwrapped = true;
+            } else if (!layer.looping && layer.time_sec >= ldur) {
+                layer.time_sec = ldur;
+                if (layer.auto_fade_out && layer.target_weight > 0.0f) {
+                    layer.target_weight = 0.0f;
+                    layer.weight_blend_speed = 1.0f / std::max(layer.fade_out_duration, 0.01f);
+                }
+            }
+            const usize ev_before = anim.fired_events.size();
+            collect_crossed_events(lclip, lprev_t, layer.time_sec, lwrapped, anim.fired_events);
+            if (anim.fired_events.size() > ev_before) {
+                anim.last_event_name = anim.fired_events.back();
+                anim.event_count += static_cast<u64>(anim.fired_events.size() - ev_before);
+            }
+        }
+
+        if (layer.weight <= 1e-4f) continue;
+
+        std::vector<math::Transform> layer_locals;
+        sample_clip_locals(anim.asset->skeleton, lclip, layer.time_sec, layer_locals, false);
+        if (layer.blending && layer.prev_clip_index < clips.size()) {
+            const auto& lpclip = clips[layer.prev_clip_index];
+            if (layer.playing && dt > 0.0f && lpclip.duration > 1e-4f) {
+                if (layer.prev_looping) {
+                    layer.prev_time_sec = std::fmod(layer.prev_time_sec + dt * layer.speed, lpclip.duration);
+                } else {
+                    layer.prev_time_sec = std::min(layer.prev_time_sec + dt * layer.speed, lpclip.duration);
+                }
+            }
+            layer.blend_elapsed += std::max(dt, 0.0f);
+            const f32 alpha = layer.blend_duration > 1e-4f
+                                  ? math::saturate(layer.blend_elapsed / layer.blend_duration)
+                                  : 1.0f;
+            std::vector<math::Transform> prev_ll;
+            sample_clip_locals(anim.asset->skeleton, lpclip, layer.prev_time_sec, prev_ll, false);
+            const usize jc = std::min(layer_locals.size(), prev_ll.size());
+            for (usize i = 0; i < jc; ++i) {
+                layer_locals[i].position = math::lerp(prev_ll[i].position, layer_locals[i].position, alpha);
+                layer_locals[i].rotation = math::slerp(prev_ll[i].rotation, layer_locals[i].rotation, alpha);
+                layer_locals[i].scale = math::lerp(prev_ll[i].scale, layer_locals[i].scale, alpha);
+            }
+            if (alpha >= 1.0f) layer.blending = false;
+        }
+
+        const auto mask_w = resolve_bone_mask_weights(anim.asset->skeleton, layer.mask, anim.humanoid_bone_overrides);
+        const usize jc = std::min({base_locals.size(), layer_locals.size(), mask_w.size()});
+        for (usize i = 0; i < jc; ++i) {
+            const f32 w = math::saturate(layer.weight * mask_w[i]);
+            if (w <= 1e-5f) continue;
+            if (layer.blend_mode == LayerBlendMode::Additive) {
+                const auto& rest = anim.asset->skeleton.joints[i].rest_local;
+                const math::Vec3 dpos = layer_locals[i].position - rest.position;
+                const math::Vec3 dscl = layer_locals[i].scale - rest.scale;
+                const math::Quat drot = (layer_locals[i].rotation * rest.rotation.conjugate()).normalize();
+                base_locals[i].position += dpos * w;
+                base_locals[i].scale += dscl * w;
+                const math::Quat step_rot = math::slerp(math::Quat::identity(), drot, w);
+                base_locals[i].rotation = (step_rot * base_locals[i].rotation).normalize();
+            } else {
+                base_locals[i].position = math::lerp(base_locals[i].position, layer_locals[i].position, w);
+                base_locals[i].rotation = math::slerp(base_locals[i].rotation, layer_locals[i].rotation, w);
+                base_locals[i].scale = math::lerp(base_locals[i].scale, layer_locals[i].scale, w);
+            }
+        }
     }
 
     finalize_palette(anim.asset->skeleton, base_locals, anim.bone_palette, &anim.global_bone_poses);

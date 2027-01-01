@@ -1036,4 +1036,183 @@ const test::TestRegistrar kStateMachineJsonRoundtrip{
         test::expect_near(rsm.get_float("speed"), 2.0f, 1e-3f);
     }};
 
+const test::TestRegistrar kBoneMaskPresetsAndPhysicsExclusion{
+    "tools", "phase32_4_bone_mask_presets_and_physics_exclusion", [] {
+        Skeleton sk{};
+        auto add = [&](std::string nm, i32 parent) -> usize {
+            Joint j{};
+            j.name = std::move(nm);
+            j.parent_index = parent;
+            j.rest_local.scale = {1.0f, 1.0f, 1.0f};
+            j.inverse_bind_matrix = math::Mat4::identity();
+            sk.joints.push_back(std::move(j));
+            return sk.joints.size() - 1u;
+        };
+        const usize hips = add("Hips", -1);
+        const usize leg = add("LeftUpLeg", static_cast<i32>(hips));
+        const usize spine = add("Spine", static_cast<i32>(hips));
+        const usize head = add("Head", static_cast<i32>(spine));
+        const usize hair = add("Hair_Phy", static_cast<i32>(head));
+        const usize hair_tip = add("Hair_Tip", static_cast<i32>(hair));
+        const usize larm = add("LeftUpperArm", static_cast<i32>(spine));
+
+        BoneMask upper{.name = "Upper", .preset = BoneMaskPreset::UpperBody, .exclude_physics_bones = true};
+        const auto uw = resolve_bone_mask_weights(sk, upper);
+        test::expect_near(uw[hips], 0.0f, 1e-4f);
+        test::expect_near(uw[leg], 0.0f, 1e-4f);
+        test::expect_near(uw[spine], 1.0f, 1e-4f);
+        test::expect_near(uw[head], 1.0f, 1e-4f);
+        test::expect_near(uw[larm], 1.0f, 1e-4f);
+        test::expect_near(uw[hair], 0.0f, 1e-4f);
+        test::expect_near(uw[hair_tip], 0.0f, 1e-4f);
+
+        BoneMask lower{.name = "Lower", .preset = BoneMaskPreset::LowerBody, .exclude_physics_bones = true};
+        const auto lw = resolve_bone_mask_weights(sk, lower);
+        test::expect_near(lw[hips], 1.0f, 1e-4f);
+        test::expect_near(lw[leg], 1.0f, 1e-4f);
+        test::expect_near(lw[spine], 0.0f, 1e-4f);
+
+        BoneMask head_only{.name = "Head", .preset = BoneMaskPreset::HeadOnly, .exclude_physics_bones = true};
+        const auto hw = resolve_bone_mask_weights(sk, head_only);
+        test::expect_near(hw[head], 1.0f, 1e-4f);
+        test::expect_near(hw[spine], 0.0f, 1e-4f);
+        test::expect_near(hw[hair], 0.0f, 1e-4f);
+
+        BoneMask custom{};
+        custom.preset = BoneMaskPreset::Custom;
+        custom.exclude_physics_bones = false;
+        custom.include_roots = {"LeftUpperArm"};
+        custom.bone_weights["Head"] = 0.5f;
+        const auto cw = resolve_bone_mask_weights(sk, custom);
+        test::expect_near(cw[larm], 1.0f, 1e-4f);
+        test::expect_near(cw[head], 0.5f, 1e-4f);
+        test::expect_near(cw[hips], 0.0f, 1e-4f);
+    }};
+
+const test::TestRegistrar kLayeredOverrideUpperLowerBody{
+    "tools", "phase32_4_layered_override_upper_lower_body", [] {
+        auto asset = std::make_shared<SkeletonAsset>();
+        auto add = [&](std::string nm, i32 parent) -> u32 {
+            Joint j{};
+            j.name = std::move(nm);
+            j.parent_index = parent;
+            j.rest_local.scale = {1.0f, 1.0f, 1.0f};
+            j.inverse_bind_matrix = math::Mat4::identity();
+            asset->skeleton.joints.push_back(std::move(j));
+            return static_cast<u32>(asset->skeleton.joints.size() - 1u);
+        };
+        const u32 hips = add("Hips", -1);
+        const u32 spine = add("Spine", static_cast<i32>(hips));
+
+        AnimationClip walk{.name = "Walk", .source_id = "Walk", .duration = 1.0f};
+        walk.channels.push_back({hips, {0.0f, 1.0f}, {{0.0f, 0.2f, 0.0f}, {0.0f, 0.2f, 0.0f}}, {}, {}, {}, {}});
+        walk.channels.push_back({spine, {0.0f, 1.0f}, {{0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f}}, {}, {}, {}, {}});
+
+        AnimationClip slash{.name = "Slash", .source_id = "Slash", .duration = 1.0f};
+        slash.channels.push_back({hips, {0.0f, 1.0f}, {{0.0f, 9.0f, 0.0f}, {0.0f, 9.0f, 0.0f}}, {}, {}, {}, {}});
+        slash.channels.push_back({spine, {0.0f, 1.0f}, {{0.0f, 2.5f, 0.0f}, {0.0f, 2.5f, 0.0f}}, {}, {}, {}, {}});
+        asset->clips = {walk, slash};
+
+        AnimatorComponent anim{};
+        anim.asset = asset;
+        anim.clip_index = 0;
+        anim.looping = true;
+        auto& upper = anim.ensure_layer("UpperBody", BoneMaskPreset::UpperBody);
+        upper.blend_mode = LayerBlendMode::Override;
+        test::expect_true(anim.play_layer_clip("UpperBody", 1, 1.0f, 0.0f, true, false));
+
+        advance_animator(anim, 0.1f);
+        // 下半身 Hips 必须保留 Walk(0.2)，上半身 Spine 必须被 Slash(2.5) 覆盖
+        test::expect_near(anim.global_bone_poses[hips].cols[3].y, 0.2f, 1e-3f);
+        test::expect_near(anim.global_bone_poses[spine].cols[3].y, 2.7f, 1e-3f);
+    }};
+
+const test::TestRegistrar kLayeredAdditiveAndAutoFadeOut{
+    "tools", "phase32_4_layered_additive_and_auto_fade_out", [] {
+        auto asset = std::make_shared<SkeletonAsset>();
+        Joint spine{};
+        spine.name = "Spine";
+        spine.parent_index = -1;
+        spine.rest_local.position = {0.0f, 1.0f, 0.0f};
+        spine.rest_local.scale = {1.0f, 1.0f, 1.0f};
+        spine.inverse_bind_matrix = math::Mat4::identity();
+        asset->skeleton.joints.push_back(spine);
+
+        AnimationClip base{.name = "Base", .source_id = "Base", .duration = 1.0f};
+        base.channels.push_back({0, {0.0f, 1.0f}, {{0.0f, 1.2f, 0.0f}, {0.0f, 1.2f, 0.0f}}, {}, {}, {}, {}});
+
+        AnimationClip add{.name = "Recoil", .source_id = "Recoil", .duration = 0.2f};
+        add.channels.push_back({0, {0.0f, 0.2f}, {{0.0f, 1.5f, 0.0f}, {0.0f, 1.5f, 0.0f}}, {}, {}, {}, {}});
+        add.events.push_back({0.05f, "recoil_hit"});
+        asset->clips = {base, add};
+
+        AnimatorComponent anim{};
+        anim.asset = asset;
+        anim.clip_index = 0;
+        auto& lyr = anim.ensure_layer("AddRecoil", BoneMaskPreset::FullBody);
+        lyr.blend_mode = LayerBlendMode::Additive;
+        lyr.fade_out_duration = 0.1f;
+        test::expect_true(anim.play_layer_clip("AddRecoil", 1, 1.0f, 0.0f, false, true));
+
+        // 0.10s 处：相对 rest(1.0) 增量为 +0.5，叠加到 base(1.2) 后应为 1.7，且应触发事件 recoil_hit
+        advance_animator(anim, 0.10f);
+        test::expect_near(anim.global_bone_poses[0].cols[3].y, 1.7f, 1e-3f);
+        test::require_true(!anim.fired_events.empty());
+        test::expect_eq(anim.fired_events[0], std::string{"recoil_hit"});
+
+        // 超过剪辑时长后应自动启动淡出，并最终回到 weight == 0
+        advance_animator(anim, 0.15f);
+        test::expect_near(lyr.target_weight, 0.0f, 1e-4f);
+        advance_animator(anim, 0.20f);
+        test::expect_near(lyr.weight, 0.0f, 1e-3f);
+        test::expect_near(anim.global_bone_poses[0].cols[3].y, 1.2f, 1e-3f);
+    }};
+
+const test::TestRegistrar kAnimationLayersJsonRoundtrip{
+    "tools", "phase32_4_animation_layers_json_roundtrip", [] {
+        Scene src;
+        const auto hero = src.spawn("LayerHero").entity();
+        AnimatorComponent anim{};
+        anim.asset_path = "procedural:demo_beacon";
+        anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_beacon());
+        auto& lyr = anim.ensure_layer("UpperSlash", BoneMaskPreset::UpperBody);
+        lyr.weight = 0.75f;
+        lyr.blend_mode = LayerBlendMode::Additive;
+        lyr.clip_index = std::min<usize>(1, anim.asset->clips.size() - 1u);
+        lyr.clip_id = std::string{clip_stable_id(anim.asset->clips[lyr.clip_index])};
+        lyr.speed = 1.3f;
+        lyr.looping = false;
+        lyr.auto_fade_out = true;
+        lyr.fade_out_duration = 0.25f;
+        lyr.mask.exclude_physics_bones = true;
+        lyr.mask.include_roots = {"Mid"};
+        lyr.mask.exclude_roots = {"Tip"};
+        lyr.mask.bone_weights["Base"] = 0.4f;
+        src.world().emplace<AnimatorComponent>(hero, std::move(anim));
+
+        const std::string text = io::dump_json(src.to_json(), 2);
+        auto parsed = io::parse_json(text);
+        test::require_true(parsed.has_value());
+
+        Scene dst;
+        test::expect_ok(dst.from_json(*parsed));
+        const auto r_hero = dst.find_by_name("LayerHero");
+        test::require_true(r_hero.is_valid());
+        const auto* r_anim = dst.world().try_get<AnimatorComponent>(r_hero);
+        test::require_true(r_anim != nullptr);
+        test::require_true(r_anim->layers.size() == 1);
+        const auto& rl = r_anim->layers[0];
+        test::expect_eq(rl.name, std::string{"UpperSlash"});
+        test::expect_near(rl.weight, 0.75f, 1e-4f);
+        test::expect_true(rl.blend_mode == LayerBlendMode::Additive);
+        test::expect_near(rl.speed, 1.3f, 1e-4f);
+        test::expect_true(rl.auto_fade_out);
+        test::expect_near(rl.fade_out_duration, 0.25f, 1e-4f);
+        test::expect_true(rl.mask.preset == BoneMaskPreset::UpperBody);
+        test::expect_true(rl.mask.exclude_physics_bones);
+        test::require_true(rl.mask.include_roots.size() == 1 && rl.mask.include_roots[0] == "Mid");
+        test::require_true(rl.mask.exclude_roots.size() == 1 && rl.mask.exclude_roots[0] == "Tip");
+        test::expect_near(rl.mask.bone_weights.at("Base"), 0.4f, 1e-4f);
+    }};
+
 } // namespace

@@ -11,11 +11,12 @@
 //   SkeletonAsset, GpuSkinnedMesh, AnimationStateMachine
 //   BlendSpaceType, BlendSpaceSample, BlendSpaceWeight, BlendSpace
 //   TransitionCompare, TransitionCondition, AnimationState, AnimationTransition
+//   BoneMaskPreset, BoneMask, LayerBlendMode, AnimationLayer
 //   LookAtIkConfig, FootIkConfig, FacialExpressionState, SpringPhysicsConfig
 //   SkinnedLoadResult, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation()
 //   compute_blend_space_weights(), evaluate_multi_blended_animation(), evaluate_blend_space_step()
-//   find_root_motion_joint()
+//   find_root_motion_joint(), resolve_bone_mask_weights()
 //   clip_stable_id(), ensure_clip_ids(), clone_animation_asset()
 //   find_clip_by_id(), find_clip_by_display_name(), find_clip_index()
 //   apply_animator_clip_overrides(), rename_animator_clip(), delete_animator_clip()
@@ -307,6 +308,62 @@ struct AnimationStateMachine {
     std::string_view current_state_name() const noexcept;
 };
 
+// 骨骼遮罩预设类型
+enum class BoneMaskPreset : u8 {
+    FullBody = 0,
+    UpperBody,
+    LowerBody,
+    HeadOnly,
+    LeftArm,
+    RightArm,
+    Custom,
+};
+
+// 骨骼遮罩配置（支持预设子树、手动包含/排除子树、逐骨骼权重覆写与 _Phy 物理骨保护）
+struct BoneMask {
+    std::string name{"UpperBody"};
+    BoneMaskPreset preset{BoneMaskPreset::UpperBody};
+    bool exclude_physics_bones{true}; // 默认排除 _Phy 及其后代骨骼，保护头发/裙子弹簧模拟
+    std::vector<std::string> include_roots{};
+    std::vector<std::string> exclude_roots{};
+    std::unordered_map<std::string, f32> bone_weights{};
+};
+
+// 动画层混合模式
+enum class LayerBlendMode : u8 {
+    Override = 0, // 覆盖混合（lerp / slerp）
+    Additive = 1, // 叠加混合（相对静息姿态计算增量并叠加）
+};
+
+// 独立动画层（支持单独剪辑、Crossfade、状态机、权重平滑淡入淡出与骨骼遮罩）
+struct AnimationLayer {
+    std::string name{"UpperBody"};
+    bool enabled{true};
+    f32 weight{0.0f};
+    LayerBlendMode blend_mode{LayerBlendMode::Override};
+    BoneMask mask{};
+    std::string clip_id{};
+    usize clip_index{0};
+    f32 time_sec{0.0f};
+    f32 speed{1.0f};
+    bool playing{true};
+    bool looping{false};
+    bool auto_fade_out{false};
+    f32 fade_out_duration{0.18f};
+    f32 target_weight{0.0f};
+    f32 weight_blend_speed{0.0f};
+
+    // 层内交叉混合状态
+    bool blending{false};
+    usize prev_clip_index{0};
+    f32 prev_time_sec{0.0f};
+    bool prev_looping{false};
+    f32 blend_elapsed{0.0f};
+    f32 blend_duration{0.15f};
+
+    AnimationStateMachine state_machine{};
+};
+
 // 头部、颈部与眼球注视 IK 运行时配置（不进入场景序列化）
 struct LookAtIkConfig {
     bool enabled{false};
@@ -415,6 +472,8 @@ struct AnimatorComponent {
     f32 blend_duration{0.25f};
 
     AnimationStateMachine state_machine{};
+    // 多层动画与骨骼遮罩（在 Base Layer 之后、弹簧物理之前逐层求值）
+    std::vector<AnimationLayer> layers{};
     // Blend Space 资产与运行态（步态相位与权重）
     std::vector<BlendSpace> blend_spaces{};
     i32 active_blend_space{-1}; // 非状态机模式下直接激活的 Blend Space 索引（-1 表示未启用）
@@ -479,6 +538,16 @@ struct AnimatorComponent {
 
     void crossfade_to(usize target_clip, f32 duration_sec = 0.25f);
     std::optional<math::Mat4> find_bone_pose(std::string_view bone_name) const noexcept;
+    AnimationLayer* find_layer(std::string_view name) noexcept;
+    const AnimationLayer* find_layer(std::string_view name) const noexcept;
+    AnimationLayer& ensure_layer(std::string_view name, BoneMaskPreset preset = BoneMaskPreset::UpperBody);
+    bool play_layer_clip(
+        std::string_view layer_name,
+        usize clip_idx,
+        f32 target_weight = 1.0f,
+        f32 fade_in_sec = 0.12f,
+        bool is_looping = false,
+        bool auto_fade_out = true);
 };
 
 // 根据动画时间求解骨骼蒙皮矩阵调色板（global * inverse_bind）；looping=false 时精确夹紧末帧不回绕
@@ -578,6 +647,12 @@ void advance_animator(AnimatorComponent& anim, f32 dt);
 
 // 查找适合作为 Root Motion 位移来源的根骨骼索引（优先匹配 root / hips / pelvis）
 usize find_root_motion_joint(const Skeleton& skeleton) noexcept;
+
+// 根据遮罩预设、手动包含/排除子树、逐骨权重与 _Phy 物理骨保护计算每根骨骼的混合权重 [0, 1]
+std::vector<f32> resolve_bone_mask_weights(
+    const Skeleton& skeleton,
+    const BoneMask& mask,
+    const std::unordered_map<std::string, std::string>& humanoid_overrides = {});
 
 // 上传 / 释放 GPU 蒙皮网格（可选传入 AssetManager 自动上传子网格材质贴图）
 Result<GpuSkinnedMesh> create_gpu_skinned_mesh(

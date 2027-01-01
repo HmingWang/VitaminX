@@ -534,6 +534,64 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
                 }
                 an_obj.set("state_machine", std::move(sm_obj));
             }
+            if (!anim->layers.empty()) {
+                auto preset_to_str = [](BoneMaskPreset p) -> std::string_view {
+                    switch (p) {
+                    case BoneMaskPreset::FullBody: return "full_body";
+                    case BoneMaskPreset::UpperBody: return "upper_body";
+                    case BoneMaskPreset::LowerBody: return "lower_body";
+                    case BoneMaskPreset::HeadOnly: return "head_only";
+                    case BoneMaskPreset::LeftArm: return "left_arm";
+                    case BoneMaskPreset::RightArm: return "right_arm";
+                    case BoneMaskPreset::Custom:
+                    default: return "custom";
+                    }
+                };
+                auto layer_arr = io::JsonValue::array();
+                for (const auto& layer : anim->layers) {
+                    auto lo = io::JsonValue::object();
+                    lo.set("name", layer.name);
+                    lo.set("enabled", layer.enabled);
+                    lo.set("weight", static_cast<f64>(layer.weight));
+                    lo.set("target_weight", static_cast<f64>(layer.target_weight));
+                    lo.set("weight_blend_speed", static_cast<f64>(layer.weight_blend_speed));
+                    lo.set("blend_mode", layer.blend_mode == LayerBlendMode::Additive ? "additive" : "override");
+                    if (!layer.clip_id.empty()) {
+                        lo.set("clip_id", layer.clip_id);
+                    } else if (anim->asset && layer.clip_index < anim->asset->clips.size()) {
+                        lo.set("clip_id", std::string{clip_stable_id(anim->asset->clips[layer.clip_index])});
+                    }
+                    lo.set("clip_index", static_cast<i64>(layer.clip_index));
+                    lo.set("speed", static_cast<f64>(layer.speed));
+                    lo.set("playing", layer.playing);
+                    lo.set("looping", layer.looping);
+                    lo.set("auto_fade_out", layer.auto_fade_out);
+                    lo.set("fade_out_duration", static_cast<f64>(layer.fade_out_duration));
+
+                    auto mo = io::JsonValue::object();
+                    mo.set("name", layer.mask.name);
+                    mo.set("preset", preset_to_str(layer.mask.preset));
+                    mo.set("exclude_physics_bones", layer.mask.exclude_physics_bones);
+                    if (!layer.mask.include_roots.empty()) {
+                        auto inc = io::JsonValue::array();
+                        for (const auto& s : layer.mask.include_roots) inc.push(s);
+                        mo.set("include_roots", std::move(inc));
+                    }
+                    if (!layer.mask.exclude_roots.empty()) {
+                        auto exc = io::JsonValue::array();
+                        for (const auto& s : layer.mask.exclude_roots) exc.push(s);
+                        mo.set("exclude_roots", std::move(exc));
+                    }
+                    if (!layer.mask.bone_weights.empty()) {
+                        auto bw = io::JsonValue::object();
+                        for (const auto& [k, v] : layer.mask.bone_weights) bw.set(k, static_cast<f64>(v));
+                        mo.set("bone_weights", std::move(bw));
+                    }
+                    lo.set("mask", std::move(mo));
+                    layer_arr.push(std::move(lo));
+                }
+                an_obj.set("layers", std::move(layer_arr));
+            }
             an_obj.set("speed", static_cast<f64>(anim->speed));
             an_obj.set("playing", anim->playing);
             an_obj.set("looping", anim->looping);
@@ -1374,6 +1432,66 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     sm.active = *ac->as_bool() && !sm.states.empty();
                 } else {
                     sm.active = !sm.states.empty();
+                }
+            }
+            if (const auto* l_arr = an_val->find("layers"); l_arr && l_arr->as_array()) {
+                auto parse_preset = [](std::string_view sv) -> BoneMaskPreset {
+                    if (sv == "full_body") return BoneMaskPreset::FullBody;
+                    if (sv == "upper_body") return BoneMaskPreset::UpperBody;
+                    if (sv == "lower_body") return BoneMaskPreset::LowerBody;
+                    if (sv == "head_only") return BoneMaskPreset::HeadOnly;
+                    if (sv == "left_arm") return BoneMaskPreset::LeftArm;
+                    if (sv == "right_arm") return BoneMaskPreset::RightArm;
+                    return BoneMaskPreset::Custom;
+                };
+                for (const auto& lo : *l_arr->as_array()) {
+                    if (!lo.is_object()) continue;
+                    AnimationLayer layer{};
+                    if (const auto* nm = lo.find("name"); nm && nm->as_string()) layer.name = std::string{*nm->as_string()};
+                    if (const auto* en = lo.find("enabled"); en && en->as_bool()) layer.enabled = *en->as_bool();
+                    if (const auto* w = lo.find("weight"); w && w->as_f64()) layer.weight = static_cast<f32>(*w->as_f64());
+                    if (const auto* tw = lo.find("target_weight"); tw && tw->as_f64()) layer.target_weight = static_cast<f32>(*tw->as_f64());
+                    if (const auto* ws = lo.find("weight_blend_speed"); ws && ws->as_f64()) layer.weight_blend_speed = static_cast<f32>(*ws->as_f64());
+                    if (const auto* bm = lo.find("blend_mode"); bm && bm->as_string()) {
+                        layer.blend_mode = (*bm->as_string() == "additive") ? LayerBlendMode::Additive : LayerBlendMode::Override;
+                    }
+                    if (const auto* cid = lo.find("clip_id"); cid && cid->as_string()) layer.clip_id = std::string{*cid->as_string()};
+                    if (const auto* ci = lo.find("clip_index"); ci && ci->as_i64()) {
+                        layer.clip_index = static_cast<usize>(std::max<i64>(0, *ci->as_i64()));
+                    }
+                    if (anim.asset && !layer.clip_id.empty()) {
+                        if (auto resolved = find_clip_index(*anim.asset, layer.clip_id)) {
+                            layer.clip_index = *resolved;
+                        }
+                    }
+                    if (const auto* sp = lo.find("speed"); sp && sp->as_f64()) layer.speed = static_cast<f32>(*sp->as_f64());
+                    if (const auto* pl = lo.find("playing"); pl && pl->as_bool()) layer.playing = *pl->as_bool();
+                    if (const auto* lp = lo.find("looping"); lp && lp->as_bool()) layer.looping = *lp->as_bool();
+                    if (const auto* af = lo.find("auto_fade_out"); af && af->as_bool()) layer.auto_fade_out = *af->as_bool();
+                    if (const auto* fd = lo.find("fade_out_duration"); fd && fd->as_f64()) layer.fade_out_duration = static_cast<f32>(*fd->as_f64());
+                    if (const auto* mo = lo.find("mask"); mo && mo->is_object()) {
+                        if (const auto* mn = mo->find("name"); mn && mn->as_string()) layer.mask.name = std::string{*mn->as_string()};
+                        if (const auto* pr = mo->find("preset"); pr && pr->as_string()) layer.mask.preset = parse_preset(*pr->as_string());
+                        if (const auto* ep = mo->find("exclude_physics_bones"); ep && ep->as_bool()) {
+                            layer.mask.exclude_physics_bones = *ep->as_bool();
+                        }
+                        if (const auto* inc = mo->find("include_roots"); inc && inc->as_array()) {
+                            for (const auto& jv : *inc->as_array()) {
+                                if (auto s = jv.as_string(); s && !s->empty()) layer.mask.include_roots.emplace_back(*s);
+                            }
+                        }
+                        if (const auto* exc = mo->find("exclude_roots"); exc && exc->as_array()) {
+                            for (const auto& jv : *exc->as_array()) {
+                                if (auto s = jv.as_string(); s && !s->empty()) layer.mask.exclude_roots.emplace_back(*s);
+                            }
+                        }
+                        if (const auto* bw = mo->find("bone_weights"); bw && bw->as_object()) {
+                            for (const auto& [k, v] : *bw->as_object()) {
+                                if (auto d = v.as_f64()) layer.mask.bone_weights[k] = static_cast<f32>(*d);
+                            }
+                        }
+                    }
+                    anim.layers.push_back(std::move(layer));
                 }
             }
             if (anim.asset) {
