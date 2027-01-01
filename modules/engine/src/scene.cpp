@@ -380,6 +380,24 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
                 }
                 an_obj.set("bone_overrides", std::move(bone_ov));
             }
+            if (!anim->clip_renames.empty()) {
+                auto renames = io::JsonValue::object();
+                for (const auto& [clip_id, display_name] : anim->clip_renames) {
+                    if (!clip_id.empty() && !display_name.empty()) {
+                        renames.set(clip_id, display_name);
+                    }
+                }
+                an_obj.set("clip_renames", std::move(renames));
+            }
+            if (!anim->deleted_clip_ids.empty()) {
+                std::vector<std::string> sorted_ids(anim->deleted_clip_ids.begin(), anim->deleted_clip_ids.end());
+                std::sort(sorted_ids.begin(), sorted_ids.end());
+                auto deleted = io::JsonValue::array();
+                for (const auto& clip_id : sorted_ids) {
+                    deleted.push(clip_id);
+                }
+                an_obj.set("deleted_clips", std::move(deleted));
+            }
             if (!anim->clip_event_overrides.empty()) {
                 auto clip_ev = io::JsonValue::object();
                 for (const auto& [clip_name, events] : anim->clip_event_overrides) {
@@ -393,6 +411,9 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
                     clip_ev.set(clip_name, std::move(arr));
                 }
                 an_obj.set("clip_events", std::move(clip_ev));
+            }
+            if (anim->asset && anim->clip_index < anim->asset->clips.size()) {
+                an_obj.set("clip_id", std::string{clip_stable_id(anim->asset->clips[anim->clip_index])});
             }
             an_obj.set("clip_index", static_cast<i64>(anim->clip_index));
             an_obj.set("speed", static_cast<f64>(anim->speed));
@@ -1038,6 +1059,20 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     }
                 }
             }
+            if (const auto* renames = an_val->find("clip_renames"); renames && renames->as_object()) {
+                for (const auto& [clip_id, jv] : *renames->as_object()) {
+                    if (auto name = jv.as_string(); name && !name->empty()) {
+                        anim.clip_renames[clip_id] = std::string{*name};
+                    }
+                }
+            }
+            if (const auto* deleted = an_val->find("deleted_clips"); deleted && deleted->as_array()) {
+                for (const auto& jv : *deleted->as_array()) {
+                    if (auto clip_id = jv.as_string(); clip_id && !clip_id->empty()) {
+                        anim.deleted_clip_ids.insert(std::string{*clip_id});
+                    }
+                }
+            }
             if (const auto* clip_ev = an_val->find("clip_events"); clip_ev && clip_ev->as_object()) {
                 for (const auto& [clip_name, arr_val] : *clip_ev->as_object()) {
                     const auto* arr = arr_val.as_array();
@@ -1058,7 +1093,12 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                 }
             }
             if (anim.asset) {
-                sync_animator_clip_events(anim);
+                apply_animator_clip_overrides(anim);
+                if (const auto* cid = an_val->find("clip_id"); cid && cid->as_string() && !cid->as_string()->empty()) {
+                    if (auto resolved = find_clip_index(*anim.asset, *cid->as_string())) {
+                        anim.clip_index = *resolved;
+                    }
+                }
                 advance_animator(anim, 0.0f);
                 if (anim.asset->bounds.is_valid() && !world.has<BoundsComponent>(e)) {
                     world.emplace<BoundsComponent>(e, BoundsComponent{.local_bounds = anim.asset->bounds});

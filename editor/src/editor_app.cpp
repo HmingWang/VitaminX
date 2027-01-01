@@ -270,14 +270,15 @@ void VitaminXEditorApp::on_update(vx::f64 dt) {
                 const auto& w = actor->battle.weapons[edit_greatsword_ ? 1 : 0];
                 const auto& name = w.clips[static_cast<vx::usize>(preview_hit_)];
                 const auto& clips = anim->asset->clips;
-                auto clip = std::ranges::find(clips, name, &vx::engine::AnimationClip::name);
-                if (name.empty() || clip == clips.end()) {
+                std::optional<vx::usize> found_idx = name.empty() ? std::nullopt : vx::engine::find_clip_index(*anim->asset, name);
+                if (!found_idx) {
                     const auto* state = anim->state_machine.find_state("Attack");
-                    if (state && state->clip_index < clips.size()) clip = clips.begin() + state->clip_index;
+                    if (state && state->clip_index < clips.size()) found_idx = state->clip_index;
                 }
-                if (clip != clips.end()) {
-                    const float t = std::clamp(preview_frame_ / w.duration, 0.0f, 0.99999f);
-                    vx::engine::evaluate_animation_ex(anim->asset->skeleton, *clip, t * clip->duration,
+                if (found_idx) {
+                    const auto& clip = clips[*found_idx];
+                    const float t = std::clamp(preview_frame_ / w.duration, 0.0f, 1.0f);
+                    vx::engine::evaluate_animation_ex(anim->asset->skeleton, clip, t * clip.duration,
                                                        anim->bone_palette, &anim->global_bone_poses);
                 }
             }

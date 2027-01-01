@@ -262,20 +262,7 @@ bool equals_ignore_case_ascii(std::string_view a, std::string_view b) noexcept {
 }
 
 std::optional<usize> find_clip_by_name(const SkeletonAsset& asset, std::string_view name) noexcept {
-    if (name.empty()) {
-        return std::nullopt;
-    }
-    for (usize i = 0; i < asset.clips.size(); ++i) {
-        if (asset.clips[i].name == name) {
-            return i;
-        }
-    }
-    for (usize i = 0; i < asset.clips.size(); ++i) {
-        if (equals_ignore_case_ascii(asset.clips[i].name, name)) {
-            return i;
-        }
-    }
-    return std::nullopt;
+    return find_clip_index(asset, name);
 }
 
 std::optional<usize> find_clip_by_priority(
@@ -1615,18 +1602,24 @@ Result<usize> attach_motion_library(const io::VirtualFileSystem& vfs,
             .target_bone_overrides = &anim.humanoid_bone_overrides}))
         return err(ErrorCode::InvalidArgument, "无法匹配人形骨架或没有有效动作");
     if (anim.asset.use_count() > 1) anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
+    ensure_clip_ids(anim.asset->clips);
     auto& clips = anim.asset->clips;
     usize first = clips.size();
     anim.asset->skeleton = std::move(staged.skeleton);
     for (auto& clip : staged.clips) {
-        auto found = std::ranges::find(clips, clip.name, &AnimationClip::name);
+        clip.source_id = clip.name;
+        // 显式重新导入该动作库时允许恢复先前删除的剪辑
+        anim.deleted_clip_ids.erase(clip.source_id);
+        auto found = std::ranges::find_if(clips, [&](const AnimationClip& existing) {
+            return clip_stable_id(existing) == clip.source_id;
+        });
         first = std::min(first, static_cast<usize>(found - clips.begin()));
         if (found == clips.end()) clips.push_back(std::move(clip));
         else *found = std::move(clip);
     }
     if (it == refs.end()) refs.push_back(std::move(library));
     else *it = std::move(library);
-    sync_animator_clip_events(anim);
+    apply_animator_clip_overrides(anim);
     return first;
 }
 
@@ -1637,7 +1630,7 @@ Result<usize> reapply_motion_libraries(
         return err(ErrorCode::InvalidArgument, "请选择骨骼角色后再重新应用动作映射");
     }
     if (anim.motion_libraries.empty()) {
-        sync_animator_clip_events(anim);
+        apply_animator_clip_overrides(anim);
         return usize{0};
     }
 
@@ -1666,13 +1659,17 @@ Result<usize> reapply_motion_libraries(
         anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
     }
     anim.asset->skeleton = std::move(staged.skeleton);
+    ensure_clip_ids(anim.asset->clips);
     auto& clips = anim.asset->clips;
     for (auto& clip : staged.clips) {
-        auto found = std::ranges::find(clips, clip.name, &AnimationClip::name);
+        clip.source_id = clip.name;
+        auto found = std::ranges::find_if(clips, [&](const AnimationClip& existing) {
+            return clip_stable_id(existing) == clip.source_id;
+        });
         if (found == clips.end()) clips.push_back(std::move(clip));
         else *found = std::move(clip);
     }
-    sync_animator_clip_events(anim);
+    apply_animator_clip_overrides(anim);
     return total_refreshed;
 }
 

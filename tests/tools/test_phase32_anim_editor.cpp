@@ -196,4 +196,192 @@ const test::TestRegistrar kReapplyMotionLibrariesEmptyNoCrash{
         test::expect_eq(*res, static_cast<usize>(0));
     }};
 
+const test::TestRegistrar kLastFrameSamplingNoWrap{
+    "tools", "phase32_1_1_last_frame_sampling_no_wrap", [] {
+        Skeleton sk{};
+        Joint root{};
+        root.name = "Root";
+        root.parent_index = -1;
+        root.rest_local.position = {0.0f, 0.0f, 0.0f};
+        root.rest_local.scale = {1.0f, 1.0f, 1.0f};
+        root.inverse_bind_matrix = math::Mat4::identity();
+        sk.joints.push_back(root);
+
+        AnimationClip clip{};
+        clip.name = "LinearRise";
+        clip.duration = 2.0f;
+        AnimationChannel ch{};
+        ch.joint_index = 0;
+        ch.pos_times = {0.0f, 2.0f};
+        ch.positions = {{0.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f}};
+        clip.channels.push_back(std::move(ch));
+
+        std::array<math::Mat4, kMaxSkinJoints> pal{}, gposes{};
+
+        // 默认 looping=false：精确在 duration 处采样末帧，绝不跳回首帧
+        evaluate_animation_ex(sk, clip, 2.0f, pal, &gposes);
+        test::expect_near(gposes[0].cols[3].y, 2.0f, 1e-4f);
+
+        // 超出 duration 仍夹紧到末帧
+        evaluate_animation_ex(sk, clip, 2.5f, pal, &gposes);
+        test::expect_near(gposes[0].cols[3].y, 2.0f, 1e-4f);
+
+        // 显式 looping=true 时才执行回绕
+        evaluate_animation_ex(sk, clip, 2.0f, pal, &gposes, true);
+        test::expect_near(gposes[0].cols[3].y, 0.0f, 1e-4f);
+
+        // AnimatorComponent：非循环播放完毕停在末帧
+        auto asset = std::make_shared<SkeletonAsset>();
+        asset->skeleton = sk;
+        asset->clips.push_back(clip);
+        AnimatorComponent anim{};
+        anim.asset = asset;
+        anim.clip_index = 0;
+        anim.playing = true;
+        anim.looping = false;
+        advance_animator(anim, 2.5f);
+        test::expect_near(anim.time_sec, 2.0f, 1e-4f);
+        test::expect_near(anim.global_bone_poses[0].cols[3].y, 2.0f, 1e-4f);
+
+        // AnimatorComponent：即使勾选循环但暂停在末帧，求值仍停在末帧不回跳首帧
+        anim.looping = true;
+        anim.playing = false;
+        anim.time_sec = 2.0f;
+        advance_animator(anim, 0.016f);
+        test::expect_near(anim.global_bone_poses[0].cols[3].y, 2.0f, 1e-4f);
+    }};
+
+const test::TestRegistrar kClipRenameAndDeletePersistence{
+    "tools", "phase32_1_1_clip_rename_and_delete_persistence", [] {
+        Scene src;
+        const auto hero = src.spawn("PersistHero").entity();
+        AnimatorComponent anim{};
+        anim.asset_path = "procedural:demo_humanoid";
+        anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        ensure_clip_ids(anim.asset->clips);
+
+        const auto walk_idx_opt = find_clip_index(*anim.asset, "Walk");
+        const auto run_idx_opt = find_clip_index(*anim.asset, "Run");
+        test::require_true(walk_idx_opt.has_value() && run_idx_opt.has_value());
+
+        // 1. 重命名 Walk -> 优雅步行，并以稳定 source_id 添加事件
+        test::require_true(rename_animator_clip(anim, *walk_idx_opt, "优雅步行"));
+        const std::string walk_id{clip_stable_id(anim.asset->clips[*walk_idx_opt])};
+        test::expect_eq(walk_id, std::string{"Walk"});
+        test::expect_eq(anim.asset->clips[*walk_idx_opt].name, std::string{"优雅步行"});
+
+        anim.clip_event_overrides[walk_id] = {{0.22f, "graceful_step"}};
+        apply_animator_clip_overrides(anim);
+
+        // 2. 删除 Run，并把当前选中剪辑切到 优雅步行
+        const auto del_run_opt = find_clip_index(*anim.asset, "Run");
+        test::require_true(del_run_opt.has_value());
+        test::require_true(delete_animator_clip(anim, *del_run_opt));
+        const auto new_walk_idx = find_clip_index(*anim.asset, "优雅步行");
+        test::require_true(new_walk_idx.has_value());
+        anim.clip_index = *new_walk_idx;
+
+        CharacterControllerComponent cc{};
+        cc.walk_clip_name = "优雅步行";
+        cc.drive_animator = false; // 保持当前选中剪辑以验证 clip_id 精确恢复
+
+        src.world().emplace<AnimatorComponent>(hero, std::move(anim));
+        src.world().emplace<CharacterControllerComponent>(hero, std::move(cc));
+
+        // 3. 执行完整 JSON 往返
+        const std::string text = io::dump_json(src.to_json(), 2);
+        auto parsed = io::parse_json(text);
+        test::require_true(parsed.has_value());
+
+        Scene dst;
+        test::expect_ok(dst.from_json(*parsed));
+        const auto r_hero = dst.find_by_name("PersistHero");
+        test::require_true(r_hero.is_valid());
+        auto* r_anim = dst.world().try_get<AnimatorComponent>(r_hero);
+        auto* r_cc = dst.world().try_get<CharacterControllerComponent>(r_hero);
+        test::require_true(r_anim != nullptr && r_anim->asset != nullptr && r_cc != nullptr);
+
+        // 删除的 Run 不应复活
+        test::expect_true(!find_clip_index(*r_anim->asset, "Run").has_value());
+        // 重命名的 优雅步行 应保留新名与稳定 source_id
+        const auto r_walk = find_clip_index(*r_anim->asset, "优雅步行");
+        test::require_true(r_walk.has_value());
+        test::expect_eq(r_anim->asset->clips[*r_walk].source_id, std::string{"Walk"});
+        test::expect_eq(r_anim->clip_index, *r_walk);
+        // 动作槽位绑定仍精确指向 优雅步行
+        const auto binds = resolve_locomotion_clips(*r_anim->asset, *r_cc);
+        test::expect_eq(binds.walk_clip, *r_walk);
+        // 稳定 ID 事件应准确匹配并触发
+        test::require_true(r_anim->asset->clips[*r_walk].events.size() == 1);
+        test::expect_eq(r_anim->asset->clips[*r_walk].events[0].name, std::string{"graceful_step"});
+        r_anim->state_machine.active = false;
+        r_anim->time_sec = 0.0f;
+        r_anim->playing = true;
+        r_anim->speed = 1.0f;
+        advance_animator(*r_anim, 0.30f);
+        test::expect_eq(r_anim->last_event_name, std::string{"graceful_step"});
+    }};
+
+const test::TestRegistrar kFindClipByDisplayNameAndStableId{
+    "tools", "phase32_1_1_find_clip_by_display_name_and_stable_id", [] {
+        AnimatorComponent anim{};
+        anim.asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
+        ensure_clip_ids(anim.asset->clips);
+        const auto walk_idx = find_clip_index(*anim.asset, "Walk");
+        test::require_true(walk_idx.has_value());
+        test::require_true(rename_animator_clip(anim, *walk_idx, "慢步巡游"));
+
+        const auto by_display = find_clip_index(*anim.asset, "慢步巡游");
+        const auto by_id = find_clip_index(*anim.asset, "Walk");
+        const auto by_id_ci = find_clip_index(*anim.asset, "walk");
+        test::require_true(by_display.has_value() && by_id.has_value() && by_id_ci.has_value());
+        test::expect_eq(*by_display, *walk_idx);
+        test::expect_eq(*by_id, *walk_idx);
+        test::expect_eq(*by_id_ci, *walk_idx);
+    }};
+
+const test::TestRegistrar kCrossfadeFromNonLoopingPreservesEndPose{
+    "tools", "phase32_1_1_crossfade_from_nonlooping_preserves_end_pose", [] {
+        Skeleton sk{};
+        Joint root{};
+        root.name = "Root";
+        root.parent_index = -1;
+        root.rest_local.scale = {1.0f, 1.0f, 1.0f};
+        root.inverse_bind_matrix = math::Mat4::identity();
+        sk.joints.push_back(root);
+
+        AnimationClip clip_a{.name = "A", .duration = 1.0f};
+        AnimationChannel ch_a{};
+        ch_a.joint_index = 0;
+        ch_a.pos_times = {0.0f, 1.0f};
+        ch_a.positions = {{0.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f}};
+        clip_a.channels.push_back(ch_a);
+
+        AnimationClip clip_b{.name = "B", .duration = 1.0f};
+        AnimationChannel ch_b{};
+        ch_b.joint_index = 0;
+        ch_b.pos_times = {0.0f, 1.0f};
+        ch_b.positions = {{0.0f, 2.0f, 0.0f}, {0.0f, 2.0f, 0.0f}};
+        clip_b.channels.push_back(ch_b);
+
+        auto asset = std::make_shared<SkeletonAsset>();
+        asset->skeleton = sk;
+        asset->clips = {clip_a, clip_b};
+
+        AnimatorComponent anim{};
+        anim.asset = asset;
+        anim.clip_index = 0;
+        anim.looping = false;
+        anim.playing = true;
+        advance_animator(anim, 1.2f);
+        test::expect_near(anim.global_bone_poses[0].cols[3].y, 2.0f, 1e-4f);
+
+        // 从停在末帧的非循环动画交叉淡入到恒为 y=2 的新动画，混合中点绝不能回跳到 y=0 附近
+        anim.looping = true;
+        anim.crossfade_to(1, 0.4f);
+        anim.prev_looping = false;
+        advance_animator(anim, 0.2f);
+        test::expect_near(anim.global_bone_poses[0].cols[3].y, 2.0f, 1e-4f);
+    }};
+
 } // namespace

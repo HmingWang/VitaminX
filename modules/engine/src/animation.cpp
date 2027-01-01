@@ -56,17 +56,48 @@ math::Quat sample_quat(
     return math::slerp(vals[idx0], vals[idx1], alpha).normalize();
 }
 
+f32 normalize_clip_sample_time(f32 time_sec, f32 duration, bool looping) noexcept {
+    if (duration <= 1e-5f) {
+        return 0.0f;
+    }
+    if (looping) {
+        f32 t = std::fmod(time_sec, duration);
+        if (t < 0.0f) t += duration;
+        return t;
+    }
+    return std::clamp(time_sec, 0.0f, duration);
+}
+
+bool equals_ignore_case_ascii_anim(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (usize i = 0; i < a.size(); ++i) {
+        const auto ca = static_cast<unsigned char>(a[i]);
+        const auto cb = static_cast<unsigned char>(b[i]);
+        if (std::tolower(ca) != std::tolower(cb)) return false;
+    }
+    return true;
+}
+
+std::string trim_ascii_whitespace(std::string_view raw) {
+    usize begin = 0;
+    usize end = raw.size();
+    while (begin < end && std::isspace(static_cast<unsigned char>(raw[begin]))) ++begin;
+    while (end > begin && std::isspace(static_cast<unsigned char>(raw[end - 1u]))) --end;
+    return std::string{raw.substr(begin, end - begin)};
+}
+
 void sample_clip_locals(
     const Skeleton& skeleton,
     const AnimationClip& clip,
     f32 time_sec,
-    std::vector<math::Transform>& out_locals) {
+    std::vector<math::Transform>& out_locals,
+    bool looping = false) {
     const usize joint_count = std::min(skeleton.joints.size(), kMaxSkinJoints);
     out_locals.resize(joint_count);
     for (usize i = 0; i < joint_count; ++i) {
         out_locals[i] = skeleton.joints[i].rest_local;
     }
-    const f32 t = clip.duration > 1e-5f ? std::fmod(std::max(0.0f, time_sec), clip.duration) : 0.0f;
+    const f32 t = normalize_clip_sample_time(time_sec, clip.duration, looping);
     for (const auto& ch : clip.channels) {
         if (ch.joint_index >= joint_count) continue;
         auto& dst = out_locals[ch.joint_index];
@@ -252,6 +283,7 @@ void AnimatorComponent::crossfade_to(usize target_clip, f32 duration_sec) {
     }
     prev_clip_index = clip_index;
     prev_time_sec = time_sec;
+    prev_looping = looping;
     clip_index = clamped;
     time_sec = 0.0f;
     blend_duration = duration_sec;
@@ -274,8 +306,9 @@ void evaluate_animation(
     const Skeleton& skeleton,
     const AnimationClip& clip,
     f32 time_sec,
-    std::array<math::Mat4, kMaxSkinJoints>& out_palette) {
-    evaluate_animation_ex(skeleton, clip, time_sec, out_palette, nullptr);
+    std::array<math::Mat4, kMaxSkinJoints>& out_palette,
+    bool looping) {
+    evaluate_animation_ex(skeleton, clip, time_sec, out_palette, nullptr, looping);
 }
 
 void evaluate_animation_ex(
@@ -283,7 +316,8 @@ void evaluate_animation_ex(
     const AnimationClip& clip,
     f32 time_sec,
     std::array<math::Mat4, kMaxSkinJoints>& out_palette,
-    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses) {
+    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses,
+    bool looping) {
     const usize joint_count = std::min(skeleton.joints.size(), kMaxSkinJoints);
     if (joint_count == 0) {
         out_palette.fill(math::Mat4::identity());
@@ -291,7 +325,7 @@ void evaluate_animation_ex(
         return;
     }
     std::vector<math::Transform> locals;
-    sample_clip_locals(skeleton, clip, time_sec, locals);
+    sample_clip_locals(skeleton, clip, time_sec, locals, looping);
     finalize_palette(skeleton, locals, out_palette, out_global_poses);
 }
 
@@ -303,7 +337,9 @@ void evaluate_blended_animation(
     f32 time_b,
     f32 blend_weight,
     std::array<math::Mat4, kMaxSkinJoints>& out_palette,
-    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses) {
+    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses,
+    bool looping_a,
+    bool looping_b) {
     const usize joint_count = std::min(skeleton.joints.size(), kMaxSkinJoints);
     if (joint_count == 0) {
         out_palette.fill(math::Mat4::identity());
@@ -312,8 +348,8 @@ void evaluate_blended_animation(
     }
     const f32 w = math::saturate(blend_weight);
     std::vector<math::Transform> locals_a, locals_b, blended(joint_count);
-    sample_clip_locals(skeleton, clip_a, time_a, locals_a);
-    sample_clip_locals(skeleton, clip_b, time_b, locals_b);
+    sample_clip_locals(skeleton, clip_a, time_a, locals_a, looping_a);
+    sample_clip_locals(skeleton, clip_b, time_b, locals_b, looping_b);
     for (usize i = 0; i < joint_count; ++i) {
         blended[i].position = math::lerp(locals_a[i].position, locals_b[i].position, w);
         blended[i].rotation = math::slerp(locals_a[i].rotation, locals_b[i].rotation, w);
@@ -483,6 +519,49 @@ void update_facial_morphs(AnimatorComponent& anim, f32 dt) {
     }
 }
 
+std::string_view clip_stable_id(const AnimationClip& clip) noexcept {
+    return !clip.source_id.empty() ? std::string_view{clip.source_id} : std::string_view{clip.name};
+}
+
+void ensure_clip_ids(std::vector<AnimationClip>& clips) {
+    std::unordered_set<std::string> used;
+    used.reserve(clips.size());
+    for (const auto& clip : clips) {
+        if (!clip.source_id.empty()) {
+            used.insert(clip.source_id);
+        }
+    }
+    for (auto& clip : clips) {
+        if (!clip.source_id.empty()) continue;
+        const std::string base = clip.name.empty() ? std::string{"clip"} : clip.name;
+        std::string candidate = base;
+        usize suffix = 2;
+        while (used.contains(candidate)) {
+            candidate = std::format("{}#{}", base, suffix++);
+        }
+        clip.source_id = candidate;
+        used.insert(std::move(candidate));
+    }
+}
+
+std::optional<usize> find_clip_index(const SkeletonAsset& asset, std::string_view name_or_id) noexcept {
+    if (name_or_id.empty()) return std::nullopt;
+    const auto& clips = asset.clips;
+    for (usize i = 0; i < clips.size(); ++i) {
+        if (clips[i].name == name_or_id) return i;
+    }
+    for (usize i = 0; i < clips.size(); ++i) {
+        if (clip_stable_id(clips[i]) == name_or_id) return i;
+    }
+    for (usize i = 0; i < clips.size(); ++i) {
+        if (equals_ignore_case_ascii_anim(clips[i].name, name_or_id)) return i;
+    }
+    for (usize i = 0; i < clips.size(); ++i) {
+        if (equals_ignore_case_ascii_anim(clip_stable_id(clips[i]), name_or_id)) return i;
+    }
+    return std::nullopt;
+}
+
 void sort_animation_events(std::vector<AnimationEvent>& events) {
     std::stable_sort(events.begin(), events.end(),
         [](const AnimationEvent& a, const AnimationEvent& b) {
@@ -490,29 +569,129 @@ void sort_animation_events(std::vector<AnimationEvent>& events) {
         });
 }
 
-void sync_animator_clip_events(AnimatorComponent& anim) {
-    if (!anim.asset || anim.clip_event_overrides.empty()) return;
-    bool any_match = false;
+void apply_animator_clip_overrides(AnimatorComponent& anim) {
+    if (!anim.asset) return;
+    bool needs_mutation = false;
     for (const auto& clip : anim.asset->clips) {
-        if (anim.clip_event_overrides.contains(clip.name)) {
-            any_match = true;
+        const std::string_view id = clip_stable_id(clip);
+        if (clip.source_id.empty()) {
+            needs_mutation = true;
+            break;
+        }
+        if (anim.deleted_clip_ids.contains(std::string{id})) {
+            needs_mutation = true;
+            break;
+        }
+        if (anim.clip_renames.contains(std::string{id})) {
+            needs_mutation = true;
+            break;
+        }
+        if (anim.clip_event_overrides.contains(std::string{id}) ||
+            anim.clip_event_overrides.contains(clip.name)) {
+            needs_mutation = true;
             break;
         }
     }
-    if (!any_match) return;
+    if (!needs_mutation) return;
+
     if (anim.asset.use_count() > 1) {
         anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
     }
-    for (auto& clip : anim.asset->clips) {
-        const auto it = anim.clip_event_overrides.find(clip.name);
-        if (it == anim.clip_event_overrides.end()) continue;
-        clip.events = it->second;
-        const f32 max_t = std::max(clip.duration, 0.0f);
-        for (auto& ev : clip.events) {
-            ev.time_sec = std::clamp(ev.time_sec, 0.0f, max_t);
-        }
-        sort_animation_events(clip.events);
+    auto& clips = anim.asset->clips;
+    ensure_clip_ids(clips);
+
+    if (!anim.deleted_clip_ids.empty()) {
+        std::erase_if(clips, [&](const AnimationClip& clip) {
+            return anim.deleted_clip_ids.contains(std::string{clip_stable_id(clip)});
+        });
     }
+
+    for (auto& clip : clips) {
+        const std::string id{clip_stable_id(clip)};
+        if (const auto rit = anim.clip_renames.find(id); rit != anim.clip_renames.end() && !rit->second.empty()) {
+            clip.name = rit->second;
+        }
+        const auto eit = anim.clip_event_overrides.find(id);
+        const auto fallback_it = (eit == anim.clip_event_overrides.end())
+                                     ? anim.clip_event_overrides.find(clip.name)
+                                     : anim.clip_event_overrides.end();
+        const auto chosen = (eit != anim.clip_event_overrides.end()) ? eit : fallback_it;
+        if (chosen != anim.clip_event_overrides.end()) {
+            clip.events = chosen->second;
+            const f32 max_t = std::max(clip.duration, 0.0f);
+            for (auto& ev : clip.events) {
+                ev.time_sec = std::clamp(ev.time_sec, 0.0f, max_t);
+            }
+            sort_animation_events(clip.events);
+        }
+    }
+
+    if (clips.empty()) {
+        anim.clip_index = 0;
+        anim.time_sec = 0.0f;
+        anim.blending = false;
+    } else if (anim.clip_index >= clips.size()) {
+        anim.clip_index = clips.size() - 1u;
+        anim.time_sec = 0.0f;
+        anim.blending = false;
+    }
+}
+
+bool rename_animator_clip(AnimatorComponent& anim, usize clip_index, std::string_view new_name) {
+    if (!anim.asset || clip_index >= anim.asset->clips.size()) return false;
+    const std::string clean = trim_ascii_whitespace(new_name);
+    if (clean.empty()) return false;
+    if (clean == anim.asset->clips[clip_index].name) return false;
+
+    if (anim.asset.use_count() > 1) {
+        anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
+    }
+    ensure_clip_ids(anim.asset->clips);
+    auto& clip = anim.asset->clips[clip_index];
+    const std::string id{clip_stable_id(clip)};
+    const std::string old_name = clip.name;
+    if (clean == old_name) return false;
+
+    clip.name = clean;
+    if (clean == id) {
+        anim.clip_renames.erase(id);
+    } else {
+        anim.clip_renames[id] = clean;
+    }
+    if (old_name != id) {
+        if (auto it = anim.clip_event_overrides.find(old_name); it != anim.clip_event_overrides.end()) {
+            if (!anim.clip_event_overrides.contains(id)) {
+                anim.clip_event_overrides[id] = std::move(it->second);
+            }
+            anim.clip_event_overrides.erase(it);
+        }
+    }
+    return true;
+}
+
+bool delete_animator_clip(AnimatorComponent& anim, usize clip_index) {
+    if (!anim.asset || clip_index >= anim.asset->clips.size() || anim.asset->clips.size() <= 1u) {
+        return false;
+    }
+    if (anim.asset.use_count() > 1) {
+        anim.asset = std::make_shared<SkeletonAsset>(*anim.asset);
+    }
+    ensure_clip_ids(anim.asset->clips);
+    const std::string id{clip_stable_id(anim.asset->clips[clip_index])};
+    const std::string old_name = anim.asset->clips[clip_index].name;
+    anim.deleted_clip_ids.insert(id);
+    anim.clip_renames.erase(id);
+    anim.clip_event_overrides.erase(id);
+    anim.clip_event_overrides.erase(old_name);
+    anim.asset->clips.erase(anim.asset->clips.begin() + static_cast<std::ptrdiff_t>(clip_index));
+    anim.clip_index = std::min(anim.clip_index, anim.asset->clips.size() - 1u);
+    anim.time_sec = 0.0f;
+    anim.blending = false;
+    return true;
+}
+
+void sync_animator_clip_events(AnimatorComponent& anim) {
+    apply_animator_clip_overrides(anim);
 }
 
 math::Transform sample_channel_local_transform(
@@ -584,9 +763,11 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                     if (sm.states[si].name == tr.to_state && si != sm.current_state) {
                         sm.current_state = si;
                         const auto& target = sm.states[si];
+                        const bool old_looping = anim.looping;
                         anim.speed = target.speed;
                         anim.looping = target.looping;
                         anim.crossfade_to(target.clip_index, tr.blend_duration);
+                        anim.prev_looping = old_looping;
                         switched = true;
                         break;
                     }
@@ -623,7 +804,11 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
     if (anim.blending && anim.prev_clip_index < clips.size()) {
         const auto& prev_clip = clips[anim.prev_clip_index];
         if (anim.playing && dt > 0.0f && prev_clip.duration > 1e-4f) {
-            anim.prev_time_sec = std::fmod(anim.prev_time_sec + dt * anim.speed, prev_clip.duration);
+            if (anim.prev_looping) {
+                anim.prev_time_sec = std::fmod(anim.prev_time_sec + dt * anim.speed, prev_clip.duration);
+            } else {
+                anim.prev_time_sec = std::min(anim.prev_time_sec + dt * anim.speed, prev_clip.duration);
+            }
         }
         anim.blend_elapsed += std::max(dt, 0.0f);
         const f32 alpha = anim.blend_duration > 1e-4f
@@ -635,7 +820,9 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             clip, anim.time_sec,
             alpha,
             anim.bone_palette,
-            &anim.global_bone_poses);
+            &anim.global_bone_poses,
+            false,
+            false);
         if (alpha >= 1.0f) {
             anim.blending = false;
         }
@@ -644,7 +831,8 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             anim.asset->skeleton,
             clip, anim.time_sec,
             anim.bone_palette,
-            &anim.global_bone_poses);
+            &anim.global_bone_poses,
+            false);
     }
 
     // 物理骨骼（_Phy）：孤立节点保留轻量质点惯性；链式节点启用定长阻尼摆 + 自动人体胶囊防穿模碰撞。

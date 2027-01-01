@@ -758,9 +758,8 @@ static void advance_battle(Scene& scene, ecs::Entity actor, f32 dt, CombatSystem
             if (!attack) { sm.fire_trigger("attack"); return; }
             const auto& clips = anim->asset->clips;
             const auto& name = profile.clips[heavy ? 3u : static_cast<usize>(a.combo - 1)];
-            const auto it = std::ranges::find(clips, name, &AnimationClip::name);
-            const usize index = name.empty() || it == clips.end() ? attack->clip_index :
-                                static_cast<usize>(it - clips.begin());
+            const auto found_idx = find_clip_index(*anim->asset, name);
+            const usize index = name.empty() || !found_idx ? attack->clip_index : *found_idx;
             if (index >= clips.size()) return;
             // 连续轻击即使复用同一剪辑也必须从第零帧重新采样。
             sm.current_state = static_cast<usize>(attack - sm.states.data());

@@ -12,6 +12,8 @@
 //   LookAtIkConfig, FootIkConfig, FacialExpressionState, SpringPhysicsConfig
 //   SkinnedLoadResult, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation()
+//   clip_stable_id(), ensure_clip_ids(), find_clip_index()
+//   apply_animator_clip_overrides(), rename_animator_clip(), delete_animator_clip()
 //   sort_animation_events(), sync_animator_clip_events(), sample_channel_local_transform()
 //   update_facial_morphs(), advance_animator(), draw_animator_spring_debug()
 //   has_gltf_skin(), load_gltf_skinned_asset(), load_gltf_animation_library(), load_fbx_animation_library(), load_fbx_skinned_asset()
@@ -93,6 +95,7 @@ struct AnimationChannel {
 // 骨骼动画片段
 struct AnimationClip {
     std::string name{};
+    std::string source_id{}; // 稳定资源标识（重命名显示名称时不变；空串回退 name）
     f32 duration{1.0f};
     std::vector<AnimationChannel> channels{};
     std::vector<AnimationEvent> events{};
@@ -312,8 +315,12 @@ struct AnimatorComponent {
     std::vector<MotionLibraryRef> motion_libraries{};
     // 人形骨骼映射手动校正表（规范槽位键如 "Hips" -> 目标骨架骨骼名；空串表示自动识别）
     std::unordered_map<std::string, std::string> humanoid_bone_overrides{};
-    // 剪辑动画事件覆写表（剪辑名 -> 编辑后的事件列表，确保随场景与 PIE 快照持久化）
+    // 剪辑动画事件覆写表（稳定 source_id -> 编辑后的事件列表，确保随场景与 PIE 快照持久化）
     std::unordered_map<std::string, std::vector<AnimationEvent>> clip_event_overrides{};
+    // 剪辑显示名称重命名表（稳定 source_id -> 自定义显示名称）
+    std::unordered_map<std::string, std::string> clip_renames{};
+    // 已删除剪辑的稳定 source_id 集合（持久化后重载不再复活）
+    std::unordered_set<std::string> deleted_clip_ids{};
     std::shared_ptr<SkeletonAsset> asset{};
     std::string asset_path{};           // 可选资产标识（如 "procedural:demo_beacon" 或 glTF VFS 路径）
     GpuSkinnedMesh gpu_mesh{};
@@ -327,6 +334,7 @@ struct AnimatorComponent {
     bool blending{false};
     usize prev_clip_index{0};
     f32 prev_time_sec{0.0f};
+    bool prev_looping{true};
     f32 blend_elapsed{0.0f};
     f32 blend_duration{0.25f};
 
@@ -384,20 +392,22 @@ struct AnimatorComponent {
     std::optional<math::Mat4> find_bone_pose(std::string_view bone_name) const noexcept;
 };
 
-// 根据动画时间求解骨骼蒙皮矩阵调色板（global * inverse_bind）
+// 根据动画时间求解骨骼蒙皮矩阵调色板（global * inverse_bind）；looping=false 时精确夹紧末帧不回绕
 void evaluate_animation(
     const Skeleton& skeleton,
     const AnimationClip& clip,
     f32 time_sec,
-    std::array<math::Mat4, kMaxSkinJoints>& out_palette);
+    std::array<math::Mat4, kMaxSkinJoints>& out_palette,
+    bool looping = false);
 
-// 扩展求值接口：同时输出蒙皮调色板与模型空间全局骨骼姿态（供挂点 Socket）
+// 扩展求值接口：同时输出蒙皮调色板与模型空间全局骨骼姿态（供挂点 Socket）；looping=false 时精确夹紧末帧不回绕
 void evaluate_animation_ex(
     const Skeleton& skeleton,
     const AnimationClip& clip,
     f32 time_sec,
     std::array<math::Mat4, kMaxSkinJoints>& out_palette,
-    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses = nullptr);
+    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses = nullptr,
+    bool looping = false);
 
 // 双剪辑局部 TRS 交叉混合求值（lerp/slerp，weight=0 取 clip_a，weight=1 取 clip_b）
 void evaluate_blended_animation(
@@ -408,15 +418,35 @@ void evaluate_blended_animation(
     f32 time_b,
     f32 blend_weight,
     std::array<math::Mat4, kMaxSkinJoints>& out_palette,
-    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses = nullptr);
+    std::array<math::Mat4, kMaxSkinJoints>* out_global_poses = nullptr,
+    bool looping_a = false,
+    bool looping_b = false);
 
 // 推进单个 AnimatorComponent 的动态面部 Morph Targets 与自动眨眼
 void update_facial_morphs(AnimatorComponent& anim, f32 dt);
 
+// 返回剪辑的稳定标识（优先 source_id，空串回退 name）
+std::string_view clip_stable_id(const AnimationClip& clip) noexcept;
+
+// 为缺少 source_id 的剪辑生成唯一稳定标识
+void ensure_clip_ids(std::vector<AnimationClip>& clips);
+
+// 按显示名或稳定 source_id 查找剪辑索引（精确优先，忽略 ASCII 大小写回退）
+std::optional<usize> find_clip_index(const SkeletonAsset& asset, std::string_view name_or_id) noexcept;
+
+// 将 deleted_clip_ids、clip_renames 与 clip_event_overrides 统一应用到 asset->clips（必要时写时拷贝）
+void apply_animator_clip_overrides(AnimatorComponent& anim);
+
+// 重命名指定剪辑显示名称并记录到 clip_renames（同步迁移旧事件键）
+bool rename_animator_clip(AnimatorComponent& anim, usize clip_index, std::string_view new_name);
+
+// 删除指定剪辑并记录到 deleted_clip_ids（至少保留一个有效剪辑）
+bool delete_animator_clip(AnimatorComponent& anim, usize clip_index);
+
 // 按时间升序排列动画事件列表（保持同时间相对顺序）
 void sort_animation_events(std::vector<AnimationEvent>& events);
 
-// 将 clip_event_overrides 同步到 asset->clips（必要时对共享 SkeletonAsset 执行写时拷贝）
+// 将剪辑覆写（含 clip_event_overrides）同步到 asset->clips（兼容旧调用方）
 void sync_animator_clip_events(AnimatorComponent& anim);
 
 // 采样单条骨骼通道在指定时间的局部 TRS（未包含的通道退回骨骼静息值）

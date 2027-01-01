@@ -367,7 +367,7 @@ void VitaminXEditorApp::update_anim_workspace(vx::f32 fdt) {
         const vx::f32 dur = std::max(clip.duration, 1e-4f);
         const vx::f32 t = std::fmod(anim_hover_elapsed_, dur);
         vx::engine::evaluate_animation_ex(anim->asset->skeleton, clip, t,
-                                           anim->bone_palette, &anim->global_bone_poses);
+                                           anim->bone_palette, &anim->global_bone_poses, true);
     } else {
         anim_prev_hover_clip_.reset();
     }
@@ -957,31 +957,90 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
             const std::string clean = sanitize_clip_name(anim_clip_rename_buf_);
             if (!clean.empty() && clean != cur_clip.name) {
                 auto before = scene().to_json();
-                ensure_unique_skeleton_asset(*anim);
-                auto& clip = anim->asset->clips[anim->clip_index];
-                const std::string old_name = clip.name;
-                clip.name = clean;
-                if (auto it = anim->clip_event_overrides.find(old_name); it != anim->clip_event_overrides.end()) {
-                    auto evs = std::move(it->second);
-                    anim->clip_event_overrides.erase(it);
-                    anim->clip_event_overrides[clean] = std::move(evs);
+                const std::string old_name = cur_clip.name;
+                const std::string stable_id{vx::engine::clip_stable_id(cur_clip)};
+                if (vx::engine::rename_animator_clip(*anim, anim->clip_index, clean)) {
+                    if (auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(target)) {
+                        for (int s = 0; s < static_cast<int>(kLocomotionBindLabels.size()); ++s) {
+                            if (std::string* dst = locomotion_slot_ptr(*cc, s)) {
+                                if (*dst == old_name || *dst == stable_id) *dst = clean;
+                            }
+                        }
+                        if (cc->drive_animator) vx::engine::apply_character_locomotion(*anim, *cc);
+                    }
+                    if (auto* unit = scene().world().try_get<vx::engine::CombatantComponent>(target)) {
+                        for (auto& weapon : unit->battle.weapons) {
+                            for (auto& slot_name : weapon.clips) {
+                                if (slot_name == old_name || slot_name == stable_id) slot_name = clean;
+                            }
+                        }
+                    }
+                    anim_clip_rename_source_idx_ = std::numeric_limits<vx::usize>::max();
+                    push_scene_undo("重命名动画剪辑", before);
                 }
-                push_scene_undo("重命名动画剪辑", before);
             }
         }
         ui_ctx.same_line();
         if (ui_ctx.button("删除剪辑") && anim->asset->clips.size() > 1) {
             auto before = scene().to_json();
-            ensure_unique_skeleton_asset(*anim);
             const std::string del_name = anim->asset->clips[anim->clip_index].name;
-            anim->clip_event_overrides.erase(del_name);
-            anim->asset->clips.erase(anim->asset->clips.begin() + static_cast<std::ptrdiff_t>(anim->clip_index));
-            anim->clip_index = std::min(anim->clip_index, anim->asset->clips.size() - 1u);
-            anim->time_sec = 0.0f;
-            anim_selected_event_ = -1;
-            anim_clip_rename_source_idx_ = std::numeric_limits<vx::usize>::max();
-            anim_thumb_cache_.asset_ptr = nullptr;
-            push_scene_undo("删除动画剪辑", before);
+            const std::string del_id{vx::engine::clip_stable_id(anim->asset->clips[anim->clip_index])};
+            if (vx::engine::delete_animator_clip(*anim, anim->clip_index)) {
+                if (auto* cc = scene().world().try_get<vx::engine::CharacterControllerComponent>(target)) {
+                    for (int s = 0; s < static_cast<int>(kLocomotionBindLabels.size()); ++s) {
+                        if (std::string* dst = locomotion_slot_ptr(*cc, s)) {
+                            if (*dst == del_name || *dst == del_id) dst->clear();
+                        }
+                    }
+                    if (cc->drive_animator) vx::engine::apply_character_locomotion(*anim, *cc);
+                }
+                if (auto* unit = scene().world().try_get<vx::engine::CombatantComponent>(target)) {
+                    for (auto& weapon : unit->battle.weapons) {
+                        for (auto& slot_name : weapon.clips) {
+                            if (slot_name == del_name || slot_name == del_id) slot_name.clear();
+                        }
+                    }
+                }
+                anim_selected_event_ = -1;
+                anim_clip_rename_source_idx_ = std::numeric_limits<vx::usize>::max();
+                anim_thumb_cache_.asset_ptr = nullptr;
+                push_scene_undo("删除动画剪辑", before);
+            }
+        }
+        if (!anim->deleted_clip_ids.empty()) {
+            if (ui_ctx.button(std::format("恢复已删除剪辑 ({})", anim->deleted_clip_ids.size()))) {
+                auto before = scene().to_json();
+                anim->deleted_clip_ids.clear();
+                std::shared_ptr<vx::engine::SkeletonAsset> base_asset;
+                if (anim->asset_path == "procedural:demo_beacon") {
+                    base_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_beacon());
+                } else if (anim->asset_path == "procedural:demo_humanoid") {
+                    base_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_skinned_humanoid());
+                } else if (anim->asset_path == "procedural:demo_combat_humanoid") {
+                    base_asset = std::make_shared<vx::engine::SkeletonAsset>(vx::engine::make_demo_combat_humanoid());
+                } else if (anim->asset_path.starts_with('/')) {
+                    if (auto loaded = vx::engine::load_gltf_skinned_asset_cached_readonly(
+                            vfs(), anim->asset_path, assets().model_cache_dir())) {
+                        base_asset = std::make_shared<vx::engine::SkeletonAsset>(std::move(loaded->asset));
+                    }
+                }
+                if (base_asset) {
+                    ensure_unique_skeleton_asset(*anim);
+                    anim->asset->clips = std::move(base_asset->clips);
+                    vx::engine::ensure_clip_ids(anim->asset->clips);
+                    if (!anim->motion_libraries.empty()) {
+                        (void)vx::engine::reapply_motion_libraries(vfs(), *anim);
+                    }
+                    vx::engine::apply_animator_clip_overrides(*anim);
+                    anim_selected_event_ = -1;
+                    anim_clip_rename_source_idx_ = std::numeric_limits<vx::usize>::max();
+                    anim_thumb_cache_.asset_ptr = nullptr;
+                    anim_batch_status_ = "已恢复全部被删除的剪辑";
+                    push_scene_undo("恢复已删除剪辑", before);
+                } else {
+                    anim_batch_status_ = "无法重新读取原始资产以恢复已删除剪辑";
+                }
+            }
         }
 
         ui_ctx.separator();
@@ -998,10 +1057,11 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
             if (!ev_name.empty()) {
                 auto before = scene().to_json();
                 ensure_unique_skeleton_asset(*anim);
+                vx::engine::ensure_clip_ids(anim->asset->clips);
                 auto& clip = anim->asset->clips[anim->clip_index];
                 clip.events.push_back({std::clamp(anim_new_event_time_, 0.0f, std::max(clip.duration, 0.0f)), ev_name});
                 vx::engine::sort_animation_events(clip.events);
-                anim->clip_event_overrides[clip.name] = clip.events;
+                anim->clip_event_overrides[std::string{vx::engine::clip_stable_id(clip)}] = clip.events;
                 push_scene_undo("添加动画事件", before);
             }
         }
@@ -1027,23 +1087,26 @@ void VitaminXEditorApp::draw_anim_inspector_panel(vx::ui::UiContext& ui_ctx) {
                     vx::f32 edit_time = ev_copy.time_sec;
                     if (ui_ctx.text_input("名称", edit_name)) {
                         ensure_unique_skeleton_asset(*anim);
+                        vx::engine::ensure_clip_ids(anim->asset->clips);
                         auto& clip = anim->asset->clips[anim->clip_index];
                         clip.events[i].name = edit_name;
-                        anim->clip_event_overrides[clip.name] = clip.events;
+                        anim->clip_event_overrides[std::string{vx::engine::clip_stable_id(clip)}] = clip.events;
                     }
                     if (ui_ctx.drag_float("时间(s)", edit_time, 0.005f, 0.0f, std::max(clip_ro.duration, 0.01f), "%.3f")) {
                         ensure_unique_skeleton_asset(*anim);
+                        vx::engine::ensure_clip_ids(anim->asset->clips);
                         auto& clip = anim->asset->clips[anim->clip_index];
                         clip.events[i].time_sec = std::clamp(edit_time, 0.0f, std::max(clip.duration, 0.0f));
                         vx::engine::sort_animation_events(clip.events);
-                        anim->clip_event_overrides[clip.name] = clip.events;
+                        anim->clip_event_overrides[std::string{vx::engine::clip_stable_id(clip)}] = clip.events;
                     }
                     if (ui_ctx.button("删除该事件")) {
                         auto before = scene().to_json();
                         ensure_unique_skeleton_asset(*anim);
+                        vx::engine::ensure_clip_ids(anim->asset->clips);
                         auto& clip = anim->asset->clips[anim->clip_index];
                         clip.events.erase(clip.events.begin() + static_cast<std::ptrdiff_t>(i));
-                        anim->clip_event_overrides[clip.name] = clip.events;
+                        anim->clip_event_overrides[std::string{vx::engine::clip_stable_id(clip)}] = clip.events;
                         anim_selected_event_ = -1;
                         push_scene_undo("删除动画事件", before);
                         ui_ctx.pop_id();
@@ -1133,11 +1196,12 @@ void VitaminXEditorApp::draw_anim_timeline_panel(vx::ui::UiContext& ui_ctx) {
     if (ui_ctx.button("+ 事件")) {
         auto before = scene().to_json();
         ensure_unique_skeleton_asset(*anim);
+        vx::engine::ensure_clip_ids(anim->asset->clips);
         auto& mut_clip = anim->asset->clips[anim->clip_index];
         const std::string name = sanitize_clip_name(anim_new_event_name_);
         mut_clip.events.push_back({std::clamp(anim->time_sec, 0.0f, duration), name.empty() ? "event" : name});
         vx::engine::sort_animation_events(mut_clip.events);
-        anim->clip_event_overrides[mut_clip.name] = mut_clip.events;
+        anim->clip_event_overrides[std::string{vx::engine::clip_stable_id(mut_clip)}] = mut_clip.events;
         anim_inspector_tab_ = 2;
         push_scene_undo("在当前帧添加事件", before);
     }
@@ -1172,9 +1236,10 @@ void VitaminXEditorApp::draw_anim_timeline_panel(vx::ui::UiContext& ui_ctx) {
         anim_scrubbing_ = false;
         if (anim_dragging_event_ >= 0) {
             ensure_unique_skeleton_asset(*anim);
+            vx::engine::ensure_clip_ids(anim->asset->clips);
             auto& mut_clip = anim->asset->clips[anim->clip_index];
             vx::engine::sort_animation_events(mut_clip.events);
-            anim->clip_event_overrides[mut_clip.name] = mut_clip.events;
+            anim->clip_event_overrides[std::string{vx::engine::clip_stable_id(mut_clip)}] = mut_clip.events;
             push_scene_undo("拖动动画事件时间", std::move(anim_drag_before_json_));
             anim_dragging_event_ = -1;
         }
