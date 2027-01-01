@@ -377,105 +377,513 @@ static SkeletonAsset make_base_humanoid() {
     return asset;
 }
 
+// 17 槽位内部人形动画索引（前 13 个槽位与 make_base_humanoid 演示骨架一一对应，
+// 后 4 个为小腿/脚踝扩展槽位，供完整 glTF 人形骨架使用）
+enum HumanoidSlot : u32 {
+    kSlotRoot = 0,
+    kSlotHips = 1,
+    kSlotSpine = 2,
+    kSlotChest = 3,
+    kSlotHead = 4,
+    kSlotLeftUpperArm = 5,
+    kSlotLeftForeArm = 6,
+    kSlotLeftHand = 7,
+    kSlotRightUpperArm = 8,
+    kSlotRightForeArm = 9,
+    kSlotRightHand = 10,
+    kSlotLeftUpperLeg = 11,
+    kSlotRightUpperLeg = 12,
+    kSlotLeftLowerLeg = 13,
+    kSlotRightLowerLeg = 14,
+    kSlotLeftFoot = 15,
+    kSlotRightFoot = 16,
+    kHumanoidSlotCount = 17,
+};
+
+static void trim_channels_for_skeleton(AnimationClip& clip, const SkeletonAsset& asset) {
+    if (asset.skeleton.joints.empty()) {
+        return;
+    }
+    const usize joint_count = asset.skeleton.joints.size();
+    std::erase_if(clip.channels, [joint_count](const AnimationChannel& ch) {
+        return static_cast<usize>(ch.joint_index) >= joint_count;
+    });
+}
+
 static void append_base_clips(SkeletonAsset& asset) {
-    // 0: Stand（呼吸待机）
+    // 坐标系约定（右手系 right, up, z；角色面向 forward = -z）：
+    // - 绕 +right (+rx)：朝下四肢向前摆/前屈（大腿前迈、上臂前摆、手肘前屈），
+    //   负值 (-rx) 向后摆/膝盖后屈；朝上躯干/头负值前倾、正值后仰；
+    //   朝前脚正值背屈（勾脚尖）、负值跖屈（蹬地）。
+    // - 绕 +up (+ry)：向左转（左肩/左胯向后、右肩/右胯向前）；负值向右转。
+    // - 绕 +z (+rz)：朝下左臂负值向外展、右臂正值向外展；朝上骨盆/躯干正值向左倾。
+
+    // 0: Stand（2.4s，自然呼吸待机，双臂自然垂落微外展与微屈肘）
     {
-        AnimationClip clip{.name = "Stand", .duration = 2.0f};
+        AnimationClip clip{.name = "Stand", .duration = 2.4f};
         clip.channels.push_back(make_pos_channel(
-            1, {0.0f, 1.0f, 2.0f},
-            {{0.0f, 0.92f, 0.0f}, {0.0f, 0.945f, 0.0f}, {0.0f, 0.92f, 0.0f}}));
+            kSlotHips, {0.0f, 1.2f, 2.4f},
+            {{0.0f, 0.92f, 0.0f}, {0.0f, 0.932f, 0.0f}, {0.0f, 0.92f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            3, {0.0f, 1.0f, 2.0f},
-            {{0.0f, 0.0f, 0.0f}, {-2.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
+            kSlotSpine, {0.0f, 1.2f, 2.4f},
+            {{0.0f, 0.0f, 0.0f}, {-0.8f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            5, {0.0f, 1.0f, 2.0f},
-            {{0.0f, 0.0f, 4.0f}, {3.0f, 0.0f, 8.0f}, {0.0f, 0.0f, 4.0f}}));
+            kSlotChest, {0.0f, 1.2f, 2.4f},
+            {{-1.5f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {-1.5f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            8, {0.0f, 1.0f, 2.0f},
-            {{-4.0f, 0.0f, -4.0f}, {-8.0f, 0.0f, -8.0f}, {-4.0f, 0.0f, -4.0f}}));
+            kSlotHead, {0.0f, 1.2f, 2.4f},
+            {{1.0f, 0.0f, 0.0f}, {-0.5f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftUpperArm, {0.0f, 1.2f, 2.4f},
+            {{2.0f, 0.0f, -12.0f}, {0.0f, 0.0f, -13.5f}, {2.0f, 0.0f, -12.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightUpperArm, {0.0f, 1.2f, 2.4f},
+            {{2.0f, 0.0f, 12.0f}, {0.0f, 0.0f, 13.5f}, {2.0f, 0.0f, 12.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftForeArm, {0.0f, 1.2f, 2.4f},
+            {{11.0f, 0.0f, 0.0f}, {13.0f, 0.0f, 0.0f}, {11.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightForeArm, {0.0f, 1.2f, 2.4f},
+            {{11.0f, 0.0f, 0.0f}, {13.0f, 0.0f, 0.0f}, {11.0f, 0.0f, 0.0f}}));
+        trim_channels_for_skeleton(clip, asset);
         asset.clips.push_back(std::move(clip));
     }
 
-    // 1: Walk（步行周期 + 左右脚步事件）
+    // 1: Walk（1.0s，8 相位自然步行周期：骨盆起伏与重心横移、胸腔反扭转、屈膝蹬伸、脚踝滚动、摆臂屈肘）
     {
-        AnimationClip clip{.name = "Walk", .duration = 0.9f};
+        AnimationClip clip{.name = "Walk", .duration = 1.0f};
+        const std::initializer_list<f32> t9{
+            0.0f, 0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.75f, 0.875f, 1.0f};
         clip.channels.push_back(make_pos_channel(
-            1, {0.0f, 0.225f, 0.45f, 0.675f, 0.9f},
-            {{0.0f, 0.91f, 0.0f}, {0.0f, 0.94f, 0.0f}, {0.0f, 0.91f, 0.0f}, {0.0f, 0.94f, 0.0f}, {0.0f, 0.91f, 0.0f}}));
+            kSlotHips, t9, {
+                { 0.000f, 0.905f, 0.0f},
+                {-0.018f, 0.892f, 0.0f},
+                {-0.018f, 0.930f, 0.0f},
+                { 0.000f, 0.940f, 0.0f},
+                { 0.000f, 0.905f, 0.0f},
+                { 0.018f, 0.892f, 0.0f},
+                { 0.018f, 0.930f, 0.0f},
+                { 0.000f, 0.940f, 0.0f},
+                { 0.000f, 0.905f, 0.0f},
+            }));
         clip.channels.push_back(make_rot_channel(
-            11, {0.0f, 0.225f, 0.45f, 0.675f, 0.9f},
-            {{28.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {-28.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {28.0f, 0.0f, 0.0f}}));
+            kSlotHips, t9, {
+                {0.0f, -5.5f,  1.0f},
+                {0.0f, -3.0f,  2.5f},
+                {0.0f,  0.0f,  1.5f},
+                {0.0f,  3.0f, -0.5f},
+                {0.0f,  5.5f, -1.0f},
+                {0.0f,  3.0f, -2.5f},
+                {0.0f,  0.0f, -1.5f},
+                {0.0f, -3.0f,  0.5f},
+                {0.0f, -5.5f,  1.0f},
+            }));
         clip.channels.push_back(make_rot_channel(
-            12, {0.0f, 0.225f, 0.45f, 0.675f, 0.9f},
-            {{-28.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {28.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {-28.0f, 0.0f, 0.0f}}));
+            kSlotSpine, t9, {
+                {-2.5f,  2.5f, -0.5f},
+                {-2.5f,  1.5f, -1.0f},
+                {-2.5f,  0.0f, -0.5f},
+                {-2.5f, -1.5f,  0.5f},
+                {-2.5f, -2.5f,  0.5f},
+                {-2.5f, -1.5f,  1.0f},
+                {-2.5f,  0.0f,  0.5f},
+                {-2.5f,  1.5f, -0.5f},
+                {-2.5f,  2.5f, -0.5f},
+            }));
         clip.channels.push_back(make_rot_channel(
-            5, {0.0f, 0.45f, 0.9f},
-            {{-22.0f, 0.0f, 5.0f}, {22.0f, 0.0f, 5.0f}, {-22.0f, 0.0f, 5.0f}}));
+            kSlotChest, t9, {
+                {-2.0f,  5.0f, -0.5f},
+                {-2.0f,  2.5f, -1.5f},
+                {-2.0f,  0.0f, -1.0f},
+                {-2.0f, -2.5f,  0.5f},
+                {-2.0f, -5.0f,  0.5f},
+                {-2.0f, -2.5f,  1.5f},
+                {-2.0f,  0.0f,  1.0f},
+                {-2.0f,  2.5f, -0.5f},
+                {-2.0f,  5.0f, -0.5f},
+            }));
         clip.channels.push_back(make_rot_channel(
-            8, {0.0f, 0.45f, 0.9f},
-            {{22.0f, 0.0f, -5.0f}, {-22.0f, 0.0f, -5.0f}, {22.0f, 0.0f, -5.0f}}));
-        clip.events.push_back({.time_sec = 0.22f, .name = "footstep_l"});
-        clip.events.push_back({.time_sec = 0.67f, .name = "footstep_r"});
+            kSlotHead, t9, {
+                {2.0f, -3.0f, 0.0f},
+                {2.0f, -1.5f, 0.0f},
+                {2.0f,  0.0f, 0.0f},
+                {2.0f,  1.5f, 0.0f},
+                {2.0f,  3.0f, 0.0f},
+                {2.0f,  1.5f, 0.0f},
+                {2.0f,  0.0f, 0.0f},
+                {2.0f, -1.5f, 0.0f},
+                {2.0f, -3.0f, 0.0f},
+            }));
+        // 左腿与右腿反相：大腿前迈(+rx)/后蹬(-rx)
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftUpperLeg, t9, {
+                { 24.0f, 0.0f, 0.0f},
+                { 15.0f, 0.0f, 0.0f},
+                {  2.0f, 0.0f, 0.0f},
+                {-13.0f, 0.0f, 0.0f},
+                {-19.0f, 0.0f, 0.0f},
+                {-16.0f, 0.0f, 0.0f},
+                {  6.0f, 0.0f, 0.0f},
+                { 25.0f, 0.0f, 0.0f},
+                { 24.0f, 0.0f, 0.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightUpperLeg, t9, {
+                {-19.0f, 0.0f, 0.0f},
+                {-16.0f, 0.0f, 0.0f},
+                {  6.0f, 0.0f, 0.0f},
+                { 25.0f, 0.0f, 0.0f},
+                { 24.0f, 0.0f, 0.0f},
+                { 15.0f, 0.0f, 0.0f},
+                {  2.0f, 0.0f, 0.0f},
+                {-13.0f, 0.0f, 0.0f},
+                {-19.0f, 0.0f, 0.0f},
+            }));
+        // 膝盖向后屈曲（负值 -rx）
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftLowerLeg, t9, {
+                { -6.0f, 0.0f, 0.0f},
+                {-15.0f, 0.0f, 0.0f},
+                { -5.0f, 0.0f, 0.0f},
+                {-12.0f, 0.0f, 0.0f},
+                {-24.0f, 0.0f, 0.0f},
+                {-44.0f, 0.0f, 0.0f},
+                {-48.0f, 0.0f, 0.0f},
+                {-16.0f, 0.0f, 0.0f},
+                { -6.0f, 0.0f, 0.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightLowerLeg, t9, {
+                {-24.0f, 0.0f, 0.0f},
+                {-44.0f, 0.0f, 0.0f},
+                {-48.0f, 0.0f, 0.0f},
+                {-16.0f, 0.0f, 0.0f},
+                { -6.0f, 0.0f, 0.0f},
+                {-15.0f, 0.0f, 0.0f},
+                { -5.0f, 0.0f, 0.0f},
+                {-12.0f, 0.0f, 0.0f},
+                {-24.0f, 0.0f, 0.0f},
+            }));
+        // 脚踝滚动：脚跟着地(+10) -> 踏平(0) -> 蹬地(-10/-18) -> 摆动回勾(+6)
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftFoot, t9, {
+                { 10.0f, 0.0f, 0.0f},
+                {  0.0f, 0.0f, 0.0f},
+                {  0.0f, 0.0f, 0.0f},
+                {-10.0f, 0.0f, 0.0f},
+                {-18.0f, 0.0f, 0.0f},
+                { -6.0f, 0.0f, 0.0f},
+                {  0.0f, 0.0f, 0.0f},
+                {  6.0f, 0.0f, 0.0f},
+                { 10.0f, 0.0f, 0.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightFoot, t9, {
+                {-18.0f, 0.0f, 0.0f},
+                { -6.0f, 0.0f, 0.0f},
+                {  0.0f, 0.0f, 0.0f},
+                {  6.0f, 0.0f, 0.0f},
+                { 10.0f, 0.0f, 0.0f},
+                {  0.0f, 0.0f, 0.0f},
+                {  0.0f, 0.0f, 0.0f},
+                {-10.0f, 0.0f, 0.0f},
+                {-18.0f, 0.0f, 0.0f},
+            }));
+        // 手臂与同侧腿反相摆动，左臂负 rz / 右臂正 rz 全程保持自然外展
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftUpperArm, t9, {
+                {-16.0f, 0.0f, -11.0f},
+                {-10.0f, 0.0f, -12.0f},
+                {  0.0f, 0.0f, -13.0f},
+                { 11.0f, 0.0f, -12.0f},
+                { 18.0f, 0.0f, -11.0f},
+                { 11.0f, 0.0f, -12.0f},
+                {  0.0f, 0.0f, -13.0f},
+                {-10.0f, 0.0f, -12.0f},
+                {-16.0f, 0.0f, -11.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightUpperArm, t9, {
+                { 18.0f, 0.0f, 11.0f},
+                { 11.0f, 0.0f, 12.0f},
+                {  0.0f, 0.0f, 13.0f},
+                {-10.0f, 0.0f, 12.0f},
+                {-16.0f, 0.0f, 11.0f},
+                {-10.0f, 0.0f, 12.0f},
+                {  0.0f, 0.0f, 13.0f},
+                { 11.0f, 0.0f, 12.0f},
+                { 18.0f, 0.0f, 11.0f},
+            }));
+        // 前臂向前自然屈肘（+rx）：前摆屈肘更深、后摆略舒展
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftForeArm, t9, {
+                { 8.0f, 0.0f, 0.0f},
+                {12.0f, 0.0f, 0.0f},
+                {16.0f, 0.0f, 0.0f},
+                {22.0f, 0.0f, 0.0f},
+                {26.0f, 0.0f, 0.0f},
+                {22.0f, 0.0f, 0.0f},
+                {16.0f, 0.0f, 0.0f},
+                {11.0f, 0.0f, 0.0f},
+                { 8.0f, 0.0f, 0.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightForeArm, t9, {
+                {26.0f, 0.0f, 0.0f},
+                {22.0f, 0.0f, 0.0f},
+                {16.0f, 0.0f, 0.0f},
+                {11.0f, 0.0f, 0.0f},
+                { 8.0f, 0.0f, 0.0f},
+                {12.0f, 0.0f, 0.0f},
+                {16.0f, 0.0f, 0.0f},
+                {22.0f, 0.0f, 0.0f},
+                {26.0f, 0.0f, 0.0f},
+            }));
+        clip.events.push_back({.time_sec = 0.12f, .name = "footstep_l"});
+        clip.events.push_back({.time_sec = 0.62f, .name = "footstep_r"});
+        trim_channels_for_skeleton(clip, asset);
         asset.clips.push_back(std::move(clip));
     }
 
-    // 2: Run（奔跑前倾与大幅摆臂）
+    // 2: Run（0.64s，8 相位自然奔跑周期：前倾躯干、高折腿、弹性起伏、明显曲臂摆动）
     {
-        AnimationClip clip{.name = "Run", .duration = 0.6f};
+        AnimationClip clip{.name = "Run", .duration = 0.64f};
+        const std::initializer_list<f32> t9{
+            0.0f, 0.08f, 0.16f, 0.24f, 0.32f, 0.40f, 0.48f, 0.56f, 0.64f};
         clip.channels.push_back(make_pos_channel(
-            1, {0.0f, 0.15f, 0.30f, 0.45f, 0.6f},
-            {{0.0f, 0.89f, 0.0f}, {0.0f, 0.97f, 0.0f}, {0.0f, 0.89f, 0.0f}, {0.0f, 0.97f, 0.0f}, {0.0f, 0.89f, 0.0f}}));
+            kSlotHips, t9, {
+                { 0.000f, 0.895f, 0.0f},
+                {-0.015f, 0.875f, 0.0f},
+                {-0.012f, 0.925f, 0.0f},
+                { 0.000f, 0.965f, 0.0f},
+                { 0.000f, 0.895f, 0.0f},
+                { 0.015f, 0.875f, 0.0f},
+                { 0.012f, 0.925f, 0.0f},
+                { 0.000f, 0.965f, 0.0f},
+                { 0.000f, 0.895f, 0.0f},
+            }));
         clip.channels.push_back(make_rot_channel(
-            2, {0.0f, 0.6f},
-            {{-14.0f, 0.0f, 0.0f}, {-14.0f, 0.0f, 0.0f}}));
+            kSlotHips, t9, {
+                {0.0f, -8.0f,  1.5f},
+                {0.0f, -4.0f,  3.0f},
+                {0.0f,  0.0f,  1.5f},
+                {0.0f,  4.0f, -1.0f},
+                {0.0f,  8.0f, -1.5f},
+                {0.0f,  4.0f, -3.0f},
+                {0.0f,  0.0f, -1.5f},
+                {0.0f, -4.0f,  1.0f},
+                {0.0f, -8.0f,  1.5f},
+            }));
         clip.channels.push_back(make_rot_channel(
-            11, {0.0f, 0.30f, 0.6f},
-            {{48.0f, 0.0f, 0.0f}, {-48.0f, 0.0f, 0.0f}, {48.0f, 0.0f, 0.0f}}));
+            kSlotSpine, t9, {
+                {-8.0f,  4.0f, -0.5f},
+                {-8.0f,  2.0f, -1.5f},
+                {-8.0f,  0.0f, -0.5f},
+                {-8.0f, -2.0f,  0.5f},
+                {-8.0f, -4.0f,  0.5f},
+                {-8.0f, -2.0f,  1.5f},
+                {-8.0f,  0.0f,  0.5f},
+                {-8.0f,  2.0f, -0.5f},
+                {-8.0f,  4.0f, -0.5f},
+            }));
         clip.channels.push_back(make_rot_channel(
-            12, {0.0f, 0.30f, 0.6f},
-            {{-48.0f, 0.0f, 0.0f}, {48.0f, 0.0f, 0.0f}, {-48.0f, 0.0f, 0.0f}}));
+            kSlotChest, t9, {
+                {-5.0f,  10.0f, -1.0f},
+                {-5.0f,   5.0f, -2.0f},
+                {-5.0f,   0.0f, -1.0f},
+                {-5.0f,  -5.0f,  1.0f},
+                {-5.0f, -10.0f,  1.0f},
+                {-5.0f,  -5.0f,  2.0f},
+                {-5.0f,   0.0f,  1.0f},
+                {-5.0f,   5.0f, -1.0f},
+                {-5.0f,  10.0f, -1.0f},
+            }));
         clip.channels.push_back(make_rot_channel(
-            5, {0.0f, 0.30f, 0.6f},
-            {{-45.0f, 0.0f, 8.0f}, {45.0f, 0.0f, 8.0f}, {-45.0f, 0.0f, 8.0f}}));
+            kSlotHead, t9, {
+                {6.0f, -5.0f, 0.0f},
+                {6.0f, -2.5f, 0.0f},
+                {6.0f,  0.0f, 0.0f},
+                {6.0f,  2.5f, 0.0f},
+                {6.0f,  5.0f, 0.0f},
+                {6.0f,  2.5f, 0.0f},
+                {6.0f,  0.0f, 0.0f},
+                {6.0f, -2.5f, 0.0f},
+                {6.0f, -5.0f, 0.0f},
+            }));
         clip.channels.push_back(make_rot_channel(
-            8, {0.0f, 0.30f, 0.6f},
-            {{45.0f, 0.0f, -8.0f}, {-45.0f, 0.0f, -8.0f}, {45.0f, 0.0f, -8.0f}}));
-        clip.events.push_back({.time_sec = 0.15f, .name = "footstep_l"});
-        clip.events.push_back({.time_sec = 0.45f, .name = "footstep_r"});
+            kSlotLeftUpperLeg, t9, {
+                { 40.0f, 0.0f, 0.0f},
+                { 24.0f, 0.0f, 0.0f},
+                {  4.0f, 0.0f, 0.0f},
+                {-22.0f, 0.0f, 0.0f},
+                {-30.0f, 0.0f, 0.0f},
+                {-18.0f, 0.0f, 0.0f},
+                { 14.0f, 0.0f, 0.0f},
+                { 42.0f, 0.0f, 0.0f},
+                { 40.0f, 0.0f, 0.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightUpperLeg, t9, {
+                {-30.0f, 0.0f, 0.0f},
+                {-18.0f, 0.0f, 0.0f},
+                { 14.0f, 0.0f, 0.0f},
+                { 42.0f, 0.0f, 0.0f},
+                { 40.0f, 0.0f, 0.0f},
+                { 24.0f, 0.0f, 0.0f},
+                {  4.0f, 0.0f, 0.0f},
+                {-22.0f, 0.0f, 0.0f},
+                {-30.0f, 0.0f, 0.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftLowerLeg, t9, {
+                {-12.0f, 0.0f, 0.0f},
+                {-22.0f, 0.0f, 0.0f},
+                {-10.0f, 0.0f, 0.0f},
+                {-24.0f, 0.0f, 0.0f},
+                {-44.0f, 0.0f, 0.0f},
+                {-68.0f, 0.0f, 0.0f},
+                {-72.0f, 0.0f, 0.0f},
+                {-30.0f, 0.0f, 0.0f},
+                {-12.0f, 0.0f, 0.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightLowerLeg, t9, {
+                {-44.0f, 0.0f, 0.0f},
+                {-68.0f, 0.0f, 0.0f},
+                {-72.0f, 0.0f, 0.0f},
+                {-30.0f, 0.0f, 0.0f},
+                {-12.0f, 0.0f, 0.0f},
+                {-22.0f, 0.0f, 0.0f},
+                {-10.0f, 0.0f, 0.0f},
+                {-24.0f, 0.0f, 0.0f},
+                {-44.0f, 0.0f, 0.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftFoot, t9, {
+                {  6.0f, 0.0f, 0.0f},
+                {  0.0f, 0.0f, 0.0f},
+                {  0.0f, 0.0f, 0.0f},
+                {-16.0f, 0.0f, 0.0f},
+                {-22.0f, 0.0f, 0.0f},
+                {-10.0f, 0.0f, 0.0f},
+                { -2.0f, 0.0f, 0.0f},
+                {  6.0f, 0.0f, 0.0f},
+                {  6.0f, 0.0f, 0.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightFoot, t9, {
+                {-22.0f, 0.0f, 0.0f},
+                {-10.0f, 0.0f, 0.0f},
+                { -2.0f, 0.0f, 0.0f},
+                {  6.0f, 0.0f, 0.0f},
+                {  6.0f, 0.0f, 0.0f},
+                {  0.0f, 0.0f, 0.0f},
+                {  0.0f, 0.0f, 0.0f},
+                {-16.0f, 0.0f, 0.0f},
+                {-22.0f, 0.0f, 0.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftUpperArm, t9, {
+                {-34.0f, 0.0f, -13.0f},
+                {-20.0f, 0.0f, -13.0f},
+                {  0.0f, 0.0f, -14.0f},
+                { 22.0f, 0.0f, -13.0f},
+                { 36.0f, 0.0f, -12.0f},
+                { 22.0f, 0.0f, -13.0f},
+                {  0.0f, 0.0f, -14.0f},
+                {-20.0f, 0.0f, -13.0f},
+                {-34.0f, 0.0f, -13.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightUpperArm, t9, {
+                { 36.0f, 0.0f, 12.0f},
+                { 22.0f, 0.0f, 13.0f},
+                {  0.0f, 0.0f, 14.0f},
+                {-20.0f, 0.0f, 13.0f},
+                {-34.0f, 0.0f, 13.0f},
+                {-20.0f, 0.0f, 13.0f},
+                {  0.0f, 0.0f, 14.0f},
+                { 22.0f, 0.0f, 13.0f},
+                { 36.0f, 0.0f, 12.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftForeArm, t9, {
+                {58.0f, 0.0f, 0.0f},
+                {62.0f, 0.0f, 0.0f},
+                {66.0f, 0.0f, 0.0f},
+                {70.0f, 0.0f, 0.0f},
+                {74.0f, 0.0f, 0.0f},
+                {70.0f, 0.0f, 0.0f},
+                {66.0f, 0.0f, 0.0f},
+                {62.0f, 0.0f, 0.0f},
+                {58.0f, 0.0f, 0.0f},
+            }));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightForeArm, t9, {
+                {74.0f, 0.0f, 0.0f},
+                {70.0f, 0.0f, 0.0f},
+                {66.0f, 0.0f, 0.0f},
+                {62.0f, 0.0f, 0.0f},
+                {58.0f, 0.0f, 0.0f},
+                {62.0f, 0.0f, 0.0f},
+                {66.0f, 0.0f, 0.0f},
+                {70.0f, 0.0f, 0.0f},
+                {74.0f, 0.0f, 0.0f},
+            }));
+        clip.events.push_back({.time_sec = 0.10f, .name = "footstep_l"});
+        clip.events.push_back({.time_sec = 0.42f, .name = "footstep_r"});
+        trim_channels_for_skeleton(clip, asset);
         asset.clips.push_back(std::move(clip));
     }
 
-    // 3: Jump（腾空姿态）
+    // 3: Jump（腾空姿态：双手向前上方舒展外展，前腿提膝、后腿略收）
     {
         AnimationClip clip{.name = "Jump", .duration = 0.8f};
         clip.channels.push_back(make_rot_channel(
-            5, {0.0f, 0.4f, 0.8f},
-            {{-85.0f, 0.0f, 22.0f}, {-110.0f, 0.0f, 28.0f}, {-85.0f, 0.0f, 22.0f}}));
+            kSlotLeftUpperArm, {0.0f, 0.4f, 0.8f},
+            {{85.0f, 0.0f, -24.0f}, {110.0f, 0.0f, -30.0f}, {85.0f, 0.0f, -24.0f}}));
         clip.channels.push_back(make_rot_channel(
-            8, {0.0f, 0.4f, 0.8f},
-            {{-85.0f, 0.0f, -22.0f}, {-110.0f, 0.0f, -28.0f}, {-85.0f, 0.0f, -22.0f}}));
+            kSlotRightUpperArm, {0.0f, 0.4f, 0.8f},
+            {{85.0f, 0.0f, 24.0f}, {110.0f, 0.0f, 30.0f}, {85.0f, 0.0f, 24.0f}}));
         clip.channels.push_back(make_rot_channel(
-            11, {0.0f, 0.4f, 0.8f},
-            {{-26.0f, 0.0f, 0.0f}, {-36.0f, 0.0f, 0.0f}, {-26.0f, 0.0f, 0.0f}}));
+            kSlotLeftForeArm, {0.0f, 0.4f, 0.8f},
+            {{28.0f, 0.0f, 0.0f}, {36.0f, 0.0f, 0.0f}, {28.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            12, {0.0f, 0.4f, 0.8f},
-            {{20.0f, 0.0f, 0.0f}, {28.0f, 0.0f, 0.0f}, {20.0f, 0.0f, 0.0f}}));
+            kSlotRightForeArm, {0.0f, 0.4f, 0.8f},
+            {{28.0f, 0.0f, 0.0f}, {36.0f, 0.0f, 0.0f}, {28.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftUpperLeg, {0.0f, 0.4f, 0.8f},
+            {{26.0f, 0.0f, 0.0f}, {36.0f, 0.0f, 0.0f}, {26.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightUpperLeg, {0.0f, 0.4f, 0.8f},
+            {{-20.0f, 0.0f, 0.0f}, {-28.0f, 0.0f, 0.0f}, {-20.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftLowerLeg, {0.0f, 0.4f, 0.8f},
+            {{-34.0f, 0.0f, 0.0f}, {-46.0f, 0.0f, 0.0f}, {-34.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            kSlotRightLowerLeg, {0.0f, 0.4f, 0.8f},
+            {{-20.0f, 0.0f, 0.0f}, {-28.0f, 0.0f, 0.0f}, {-20.0f, 0.0f, 0.0f}}));
+        trim_channels_for_skeleton(clip, asset);
         asset.clips.push_back(std::move(clip));
     }
 
-    // 4: Attack（右手大幅挥砍轨迹）
+    // 4: Attack（右手大幅向前挥砍轨迹，右臂正 rz 外展、正 rx 上举前挥与屈肘）
     {
         AnimationClip clip{.name = "Attack", .duration = 0.55f};
         clip.channels.push_back(make_rot_channel(
-            3, {0.0f, 0.16f, 0.30f, 0.55f},
+            kSlotChest, {0.0f, 0.16f, 0.30f, 0.55f},
             {{0.0f, 0.0f, 0.0f}, {0.0f, -26.0f, 0.0f}, {-8.0f, 32.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            8, {0.0f, 0.16f, 0.30f, 0.55f},
-            {{0.0f, 0.0f, 0.0f}, {-130.0f, -20.0f, -24.0f}, {42.0f, 35.0f, -10.0f}, {0.0f, 0.0f, 0.0f}}));
+            kSlotRightUpperArm, {0.0f, 0.16f, 0.30f, 0.55f},
+            {{2.0f, 0.0f, 12.0f}, {130.0f, -20.0f, 24.0f}, {-38.0f, 35.0f, 14.0f}, {2.0f, 0.0f, 12.0f}}));
         clip.channels.push_back(make_rot_channel(
-            9, {0.0f, 0.16f, 0.30f, 0.55f},
-            {{0.0f, 0.0f, 0.0f}, {-35.0f, 0.0f, 0.0f}, {-15.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
+            kSlotRightForeArm, {0.0f, 0.16f, 0.30f, 0.55f},
+            {{12.0f, 0.0f, 0.0f}, {38.0f, 0.0f, 0.0f}, {16.0f, 0.0f, 0.0f}, {12.0f, 0.0f, 0.0f}}));
+        clip.channels.push_back(make_rot_channel(
+            kSlotLeftUpperArm, {0.0f, 0.16f, 0.30f, 0.55f},
+            {{2.0f, 0.0f, -12.0f}, {-18.0f, 0.0f, -18.0f}, {22.0f, 0.0f, -16.0f}, {2.0f, 0.0f, -12.0f}}));
         clip.events.push_back({.time_sec = 0.24f, .name = "weapon_swing"});
+        trim_channels_for_skeleton(clip, asset);
         asset.clips.push_back(std::move(clip));
     }
 
@@ -489,22 +897,23 @@ static void append_swim_clips(SkeletonAsset& asset) {
         AnimationClip clip{.name = moving ? "Swim" : "SwimIdle", .duration = t};
         const f32 lean = moving ? 68.0f : 14.0f;
         const f32 hip = moving ? 0.85f : 0.57f;
-        clip.channels.push_back(make_pos_channel(1, {0, t * 0.5f, t},
+        clip.channels.push_back(make_pos_channel(kSlotHips, {0, t * 0.5f, t},
             {{0, hip, 0}, {0, hip + 0.04f, 0}, {0, hip, 0}}));
-        clip.channels.push_back(make_rot_channel(1, {0, t}, {{lean, 0, 0}, {lean, 0, 0}}));
-        clip.channels.push_back(make_rot_channel(4, {0, t},
+        clip.channels.push_back(make_rot_channel(kSlotHips, {0, t}, {{lean, 0, 0}, {lean, 0, 0}}));
+        clip.channels.push_back(make_rot_channel(kSlotHead, {0, t},
             {{-lean * 0.7f, 0, 0}, {-lean * 0.7f, 0, 0}}));
         for (u32 i = 0; i < 2; ++i) {
             const f32 side = i == 0 ? -1.0f : 1.0f;
-            const f32 reach = moving ? -148.0f : -42.0f;
+            const f32 reach = moving ? 148.0f : 42.0f;
             const f32 kick = side * (moving ? 19.0f : 12.0f);
-            clip.channels.push_back(make_rot_channel(5 + i * 3, {0, t * 0.5f, t},
-                {{reach, 0, side * 20}, {-12, 0, side * 76}, {reach, 0, side * 20}}));
-            clip.channels.push_back(make_rot_channel(6 + i * 3, {0, t * 0.5f, t},
-                {{-12, 0, 0}, {-62, 0, 0}, {-12, 0, 0}}));
-            clip.channels.push_back(make_rot_channel(11 + i, {0, t * 0.5f, t},
+            clip.channels.push_back(make_rot_channel(kSlotLeftUpperArm + i * 3u, {0, t * 0.5f, t},
+                {{reach, 0, side * 20}, {12, 0, side * 76}, {reach, 0, side * 20}}));
+            clip.channels.push_back(make_rot_channel(kSlotLeftForeArm + i * 3u, {0, t * 0.5f, t},
+                {{12, 0, 0}, {62, 0, 0}, {12, 0, 0}}));
+            clip.channels.push_back(make_rot_channel(kSlotLeftUpperLeg + i, {0, t * 0.5f, t},
                 {{kick, 0, side * 7}, {-kick, 0, side * 7}, {kick, 0, side * 7}}));
         }
+        trim_channels_for_skeleton(clip, asset);
         asset.clips.push_back(std::move(clip));
     }
 }
@@ -516,7 +925,7 @@ SkeletonAsset make_demo_skinned_humanoid() {
 }
 
 bool bind_default_humanoid_clips(SkeletonAsset& asset) {
-    const auto& joints = asset.skeleton.joints;
+    auto& joints = asset.skeleton.joints;
     const usize n = joints.size();
     if (!asset.clips.empty() || n < 6 || n > kMaxSkinJoints) return false;
 
@@ -537,7 +946,26 @@ bool bind_default_humanoid_clips(SkeletonAsset& asset) {
         }
         return n;
     };
-    // 下标沿用演示骨架的 13 个槽位，n 表示目标没有对应骨骼。
+    auto find_excluding = [&](std::initializer_list<const char*> aliases, usize excluded) {
+        for (auto alias : aliases) {
+            if (auto it = names.find(alias); it != names.end() && it->second != excluded) {
+                return it->second;
+            }
+        }
+        return n;
+    };
+    auto is_ancestor = [&](usize anc, usize node) -> bool {
+        if (anc >= n || node >= n) return false;
+        i32 cur = joints[node].parent_index;
+        u32 guard = 0;
+        while (cur >= 0 && static_cast<usize>(cur) < n && guard++ < n) {
+            if (static_cast<usize>(cur) == anc) return true;
+            cur = joints[static_cast<usize>(cur)].parent_index;
+        }
+        return false;
+    };
+
+    // 下标沿用 17 槽位人形表，n 表示目标骨架没有对应骨骼。
     const usize spine_id = find({"spine","spine01","cspine"});
     // 若同时存在 hip 与叶节点 pelvis，优先选择作为 spine 祖先的髋部骨骼。
     usize hips_id = n;
@@ -545,41 +973,141 @@ bool bind_default_humanoid_clips(SkeletonAsset& asset) {
         const usize cand = find({alias});
         if (cand == n) continue;
         if (hips_id == n) hips_id = cand;
-        if (spine_id != n) {
-            i32 cur = joints[spine_id].parent_index;
-            u32 guard = 0;
-            bool is_ancestor = false;
-            while (cur >= 0 && static_cast<usize>(cur) < n && guard++ < 256u) {
-                if (static_cast<usize>(cur) == cand) {
-                    is_ancestor = true;
-                    break;
-                }
-                cur = joints[static_cast<usize>(cur)].parent_index;
-            }
-            if (is_ancestor) {
-                hips_id = cand;
-                break;
-            }
+        if (spine_id != n && is_ancestor(cand, spine_id)) {
+            hips_id = cand;
+            break;
         }
     }
-    const std::array map{
+    const usize left_thigh_id = find({"leftupleg","leftupperleg","thighl","lthigh","lupperleg","leftleg"});
+    const usize right_thigh_id = find({"rightupleg","rightupperleg","thighr","rthigh","rupperleg","rightleg"});
+    const usize left_lower_leg_id = find_excluding(
+        {"leftlowerleg","leftshin","leftcalf","shinl","lowerlegl","calfl","lshin","llowerleg","lcalf","leftleg","lleg","legl"},
+        left_thigh_id);
+    const usize right_lower_leg_id = find_excluding(
+        {"rightlowerleg","rightshin","rightcalf","shinr","lowerlegr","calfr","rshin","rlowerleg","rcalf","rightleg","rleg","legr"},
+        right_thigh_id);
+    const usize left_hand_id = find({"lefthand","handl","lhand"});
+    const usize right_hand_id = find({"righthand","handr","rhand"});
+    const usize left_clavicle_id = find({"claviclel","lclavicle","leftshoulder","shoulderl","lshoulder"});
+    const usize right_clavicle_id = find({"clavicler","rclavicle","rightshoulder","shoulderr","rshoulder"});
+
+    const std::array<usize, kHumanoidSlotCount> map{
         n, hips_id, spine_id,
-        find({"chest","upperchest","spine2","spine02","cchest"}), find({"head","chead"}),
+        find({"chest","upperchest","spine2","spine02","cchest"}),
+        find({"head","chead"}),
         find({"leftupperarm","leftarm","upperarml","lupperarm","larm"}),
-        find({"leftforearm","leftlowerarm","forearml","lowerarml","lforearm","llowerarm"}), n,
+        find({"leftforearm","leftlowerarm","forearml","lowerarml","lforearm","llowerarm"}),
+        n,
         find({"rightupperarm","rightarm","upperarmr","rupperarm","rarm"}),
-        find({"rightforearm","rightlowerarm","forearmr","lowerarmr","rforearm","rlowerarm"}), n,
-        find({"leftupleg","leftupperleg","thighl","lthigh","lupperleg","leftleg"}),
-        find({"rightupleg","rightupperleg","thighr","rthigh","rupperleg","rightleg"})};
-    for (auto i : {1, 2, 5, 8, 11, 12}) if (map[i] == n) return false;
+        find({"rightforearm","rightlowerarm","forearmr","lowerarmr","rforearm","rlowerarm"}),
+        n,
+        left_thigh_id,
+        right_thigh_id,
+        left_lower_leg_id,
+        right_lower_leg_id,
+        find({"leftfoot","footl","lfoot","leftankle","anklel"}),
+        find({"rightfoot","footr","rfoot","rightankle","ankler"}),
+    };
+    for (auto i : {kSlotHips, kSlotSpine, kSlotLeftUpperArm, kSlotRightUpperArm, kSlotLeftUpperLeg, kSlotRightUpperLeg}) {
+        if (map[i] == n) return false;
+    }
 
     std::array<math::Mat4, kMaxSkinJoints> palette{}, global{};
     evaluate_animation_ex(asset.skeleton, {}, 0, palette, &global);
+
+    // 修复 DAZ/Rigify 风格 arm_parent 直接挂在 hip/root 下导致胸腔旋转时手臂脱节的问题：
+    // 若上臂祖先链不包含 chest/spine，则将最高的专属手臂祖先重挂到 clavicle/chest/spine，
+    // 并补偿 pre_transform 以保持静息全局矩阵与 inverse_bind_matrix 零误差。
+    bool reparented = false;
+    auto try_reparent_arm = [&](usize ua_id, usize other_ua_id, usize clavicle_id) {
+        const usize chest_id = map[kSlotChest];
+        if ((chest_id != n && is_ancestor(chest_id, ua_id)) || is_ancestor(spine_id, ua_id)) {
+            return;
+        }
+        usize new_parent = n;
+        if (clavicle_id != n &&
+            ((chest_id != n && is_ancestor(chest_id, clavicle_id)) || is_ancestor(spine_id, clavicle_id))) {
+            new_parent = clavicle_id;
+        } else if (chest_id != n) {
+            new_parent = chest_id;
+        } else {
+            new_parent = spine_id;
+        }
+        if (new_parent == n) return;
+
+        usize arm_root = ua_id;
+        u32 guard = 0;
+        while (guard++ < n) {
+            const i32 p = joints[arm_root].parent_index;
+            if (p < 0 || static_cast<usize>(p) >= n) break;
+            const usize pu = static_cast<usize>(p);
+            if (pu == hips_id || pu == new_parent || pu == spine_id ||
+                (chest_id != n && pu == chest_id) ||
+                is_ancestor(pu, spine_id) ||
+                (chest_id != n && is_ancestor(pu, chest_id)) ||
+                is_ancestor(pu, left_thigh_id) ||
+                is_ancestor(pu, right_thigh_id) ||
+                pu == other_ua_id ||
+                is_ancestor(pu, other_ua_id)) {
+                break;
+            }
+            arm_root = pu;
+        }
+        if (arm_root == new_parent || is_ancestor(arm_root, new_parent)) return;
+
+        const i32 old_p = joints[arm_root].parent_index;
+        const math::Mat4 g_old_parent =
+            (old_p >= 0 && static_cast<usize>(old_p) < n) ? global[static_cast<usize>(old_p)] : math::Mat4::identity();
+        if (auto inv = global[new_parent].inverse()) {
+            joints[arm_root].parent_index = static_cast<i32>(new_parent);
+            joints[arm_root].pre_transform = (*inv) * g_old_parent * joints[arm_root].pre_transform;
+            reparented = true;
+        }
+    };
+    try_reparent_arm(map[kSlotLeftUpperArm], map[kSlotRightUpperArm], left_clavicle_id);
+    try_reparent_arm(map[kSlotRightUpperArm], map[kSlotLeftUpperArm], right_clavicle_id);
+    if (reparented) {
+        evaluate_animation_ex(asset.skeleton, {}, 0, palette, &global);
+    }
+
     auto pos = [&](usize i) { return global[map[i]].cols[3].xyz(); };
     const auto up = math::Vec3::up();
-    const auto right = math::normalize_safe((pos(12) - pos(11)) * math::Vec3{1,0,1}, math::Vec3::right());
+    const auto right = math::normalize_safe(
+        (pos(kSlotRightUpperLeg) - pos(kSlotLeftUpperLeg)) * math::Vec3{1, 0, 1}, math::Vec3::right());
     const auto z = math::cross(right, up);
-    const f32 size = math::length((pos(5) + pos(8)) * 0.5f - pos(1)) / 0.62f;
+    const f32 size = math::length((pos(kSlotLeftUpperArm) + pos(kSlotRightUpperArm)) * 0.5f - pos(kSlotHips)) / 0.62f;
+
+    // 预计算左右上臂从静息姿态垂落到 -up 的模型空间最短弧旋转，以及静息前臂预弯角
+    std::array<math::Quat, 2> lower_worlds{math::Quat::identity(), math::Quat::identity()};
+    std::array<f32, 2> rest_elbow_bend{0.0f, 0.0f};
+    const std::array<usize, 2> ua_slots{kSlotLeftUpperArm, kSlotRightUpperArm};
+    const std::array<usize, 2> fa_slots{kSlotLeftForeArm, kSlotRightForeArm};
+    const std::array<usize, 2> hand_ids{left_hand_id, right_hand_id};
+    for (usize side = 0; side < 2; ++side) {
+        if (map[fa_slots[side]] == n) continue;
+        const auto arm = math::normalize_safe(pos(fa_slots[side]) - pos(ua_slots[side]), -up);
+        const f32 dot_down = std::clamp(math::dot(arm, -up), -1.0f, 1.0f);
+        const auto arc_axis = math::cross(arm, -up);
+        if (math::length_sq(arc_axis) < 1e-6f) {
+            lower_worlds[side] = (dot_down < 0.0f)
+                ? math::Quat::from_axis_angle(z, math::kPi)
+                : math::Quat::identity();
+        } else {
+            lower_worlds[side] = math::Quat{arc_axis.x, arc_axis.y, arc_axis.z, 1.0f + dot_down}.normalize();
+        }
+        if (hand_ids[side] != n) {
+            const auto fa_dir = math::normalize_safe(
+                global[hand_ids[side]].cols[3].xyz() - pos(fa_slots[side]), -up);
+            const auto fa_d = lower_worlds[side].rotate(fa_dir);
+            const f32 fwd_comp = math::dot(fa_d, -z);
+            const f32 down_comp = math::dot(fa_d, -up);
+            if (down_comp > 1e-4f || fwd_comp > 1e-4f) {
+                rest_elbow_bend[side] = std::clamp(
+                    std::atan2(fwd_comp, down_comp), 0.0f, math::to_radians(30.0f));
+            }
+        }
+    }
+
     SkeletonAsset source{};
     append_base_clips(source);
     append_swim_clips(source);
@@ -599,22 +1127,45 @@ bool bind_default_humanoid_clips(SkeletonAsset& asset) {
                 return math::Vec3{project(0), project(1), project(2)};
             };
             for (auto& p : ch.positions) {
-                const auto delta = local(up) * ((p.y - 0.92f) * size);
+                const auto delta = local((right * p.x + up * (p.y - 0.92f) + z * p.z) * size);
                 auto offset = [&](usize k) {
                     return rest.scale[k] / std::max(1e-6f, math::length(basis[k].xyz()));
                 };
                 p = rest.position + rest.rotation.rotate(delta * math::Vec3{offset(0), offset(1), offset(2)});
             }
-            // 将展开的上臂收至体侧，再叠加摆臂。
-            auto lower = math::Quat::identity();
-            if ((slot == 5 || slot == 8) && map[slot + 1] != n) {
-                const auto arm = math::normalize_safe(pos(slot + 1) - pos(slot), -up);
-                const auto axis = local(math::cross(arm, -up));
-                lower = math::Quat{axis.x, axis.y, axis.z, 1 - arm.y}.normalize();
-            }
-            for (auto& q : ch.rotations) {
-                const auto axis = local(right * q.x + up * q.y + z * q.z);
-                q = (rest.rotation * math::Quat{axis.x, axis.y, axis.z, q.w} * lower).normalize();
+            if ((slot == kSlotLeftUpperArm || slot == kSlotRightUpperArm) && map[slot + 1u] != n) {
+                const usize side = (slot == kSlotLeftUpperArm) ? 0u : 1u;
+                const auto lw = lower_worlds[side];
+                const auto axis_l = local({lw.x, lw.y, lw.z});
+                const auto lower = math::Quat{axis_l.x, axis_l.y, axis_l.z, lw.w}.normalize();
+                for (auto& q : ch.rotations) {
+                    const auto axis = local(right * q.x + up * q.y + z * q.z);
+                    q = (rest.rotation * math::Quat{axis.x, axis.y, axis.z, q.w} * lower).normalize();
+                }
+            } else if (slot == kSlotLeftForeArm || slot == kSlotRightForeArm) {
+                const usize side = (slot == kSlotLeftForeArm) ? 0u : 1u;
+                const auto lw_inv = lower_worlds[side].conjugate();
+                const f32 bend = rest_elbow_bend[side];
+                for (auto& q : ch.rotations) {
+                    math::Quat q_adj = q;
+                    if (bend > 1e-4f) {
+                        if (std::abs(q_adj.y) < 1e-4f && std::abs(q_adj.z) < 1e-4f) {
+                            const f32 ang = 2.0f * std::atan2(q_adj.x, q_adj.w);
+                            q_adj = math::Quat::from_axis_angle({1.0f, 0.0f, 0.0f}, ang - bend);
+                        } else {
+                            q_adj = (q_adj * math::Quat::from_axis_angle({1.0f, 0.0f, 0.0f}, -bend)).normalize();
+                        }
+                    }
+                    // 将垂落参考系的屈肘轴逆转回静息模型空间，消除 T-Pose / A-Pose 肘轴偏斜。
+                    const auto u_world = lw_inv.rotate(right * q_adj.x + up * q_adj.y + z * q_adj.z);
+                    const auto axis = local(u_world);
+                    q = (rest.rotation * math::Quat{axis.x, axis.y, axis.z, q_adj.w}).normalize();
+                }
+            } else {
+                for (auto& q : ch.rotations) {
+                    const auto axis = local(right * q.x + up * q.y + z * q.z);
+                    q = (rest.rotation * math::Quat{axis.x, axis.y, axis.z, q.w}).normalize();
+                }
             }
         }
     }
@@ -642,20 +1193,20 @@ SkeletonAsset make_demo_combat_humanoid(math::Color armor_color) {
     {
         AnimationClip clip{.name = "JumpStart", .duration = 0.18f};
         clip.channels.push_back(make_pos_channel(
-            1, {0.0f, 0.08f, 0.18f},
+            kSlotHips, {0.0f, 0.08f, 0.18f},
             {{0.0f, 0.92f, 0.0f}, {0.0f, 0.78f, 0.0f}, {0.0f, 0.98f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            11, {0.0f, 0.08f, 0.18f},
-            {{0.0f, 0.0f, 0.0f}, {-26.0f, 0.0f, 0.0f}, {18.0f, 0.0f, 0.0f}}));
+            kSlotLeftUpperLeg, {0.0f, 0.08f, 0.18f},
+            {{0.0f, 0.0f, 0.0f}, {26.0f, 0.0f, 0.0f}, {-18.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            12, {0.0f, 0.08f, 0.18f},
-            {{0.0f, 0.0f, 0.0f}, {-26.0f, 0.0f, 0.0f}, {18.0f, 0.0f, 0.0f}}));
+            kSlotRightUpperLeg, {0.0f, 0.08f, 0.18f},
+            {{0.0f, 0.0f, 0.0f}, {26.0f, 0.0f, 0.0f}, {-18.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            5, {0.0f, 0.08f, 0.18f},
-            {{0.0f, 0.0f, 4.0f}, {25.0f, 0.0f, 10.0f}, {-65.0f, 0.0f, 18.0f}}));
+            kSlotLeftUpperArm, {0.0f, 0.08f, 0.18f},
+            {{2.0f, 0.0f, -12.0f}, {-25.0f, 0.0f, -14.0f}, {65.0f, 0.0f, -20.0f}}));
         clip.channels.push_back(make_rot_channel(
-            8, {0.0f, 0.08f, 0.18f},
-            {{0.0f, 0.0f, -4.0f}, {25.0f, 0.0f, -10.0f}, {-65.0f, 0.0f, -18.0f}}));
+            kSlotRightUpperArm, {0.0f, 0.08f, 0.18f},
+            {{2.0f, 0.0f, 12.0f}, {-25.0f, 0.0f, 14.0f}, {65.0f, 0.0f, 20.0f}}));
         asset.clips.push_back(std::move(clip));
     }
 
@@ -663,17 +1214,17 @@ SkeletonAsset make_demo_combat_humanoid(math::Color armor_color) {
     {
         AnimationClip clip{.name = "JumpEnd", .duration = 0.24f};
         clip.channels.push_back(make_pos_channel(
-            1, {0.0f, 0.10f, 0.24f},
+            kSlotHips, {0.0f, 0.10f, 0.24f},
             {{0.0f, 0.90f, 0.0f}, {0.0f, 0.76f, 0.0f}, {0.0f, 0.92f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            2, {0.0f, 0.10f, 0.24f},
+            kSlotSpine, {0.0f, 0.10f, 0.24f},
             {{0.0f, 0.0f, 0.0f}, {-16.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            11, {0.0f, 0.10f, 0.24f},
-            {{-10.0f, 0.0f, 0.0f}, {-24.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
+            kSlotLeftUpperLeg, {0.0f, 0.10f, 0.24f},
+            {{10.0f, 0.0f, 0.0f}, {24.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            12, {0.0f, 0.10f, 0.24f},
-            {{-10.0f, 0.0f, 0.0f}, {-24.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
+            kSlotRightUpperLeg, {0.0f, 0.10f, 0.24f},
+            {{10.0f, 0.0f, 0.0f}, {24.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
         clip.events.push_back({.time_sec = 0.02f, .name = "footstep_land"});
         asset.clips.push_back(std::move(clip));
     }
@@ -682,20 +1233,20 @@ SkeletonAsset make_demo_combat_humanoid(math::Color armor_color) {
     {
         AnimationClip clip{.name = "SpellCast", .duration = 0.65f};
         clip.channels.push_back(make_rot_channel(
-            3, {0.0f, 0.32f, 0.65f},
+            kSlotChest, {0.0f, 0.32f, 0.65f},
             {{-8.0f, 0.0f, 0.0f}, {-14.0f, 0.0f, 0.0f}, {-8.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            5, {0.0f, 0.32f, 0.65f},
-            {{-78.0f, 16.0f, 14.0f}, {-96.0f, 22.0f, 18.0f}, {-78.0f, 16.0f, 14.0f}}));
+            kSlotLeftUpperArm, {0.0f, 0.32f, 0.65f},
+            {{78.0f, 16.0f, -14.0f}, {96.0f, 22.0f, -18.0f}, {78.0f, 16.0f, -14.0f}}));
         clip.channels.push_back(make_rot_channel(
-            8, {0.0f, 0.32f, 0.65f},
-            {{-78.0f, -16.0f, -14.0f}, {-96.0f, -22.0f, -18.0f}, {-78.0f, -16.0f, -14.0f}}));
+            kSlotRightUpperArm, {0.0f, 0.32f, 0.65f},
+            {{78.0f, -16.0f, 14.0f}, {96.0f, -22.0f, 18.0f}, {78.0f, -16.0f, 14.0f}}));
         clip.channels.push_back(make_rot_channel(
-            6, {0.0f, 0.32f, 0.65f},
-            {{-24.0f, 0.0f, 0.0f}, {-36.0f, 0.0f, 0.0f}, {-24.0f, 0.0f, 0.0f}}));
+            kSlotLeftForeArm, {0.0f, 0.32f, 0.65f},
+            {{24.0f, 0.0f, 0.0f}, {36.0f, 0.0f, 0.0f}, {24.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            9, {0.0f, 0.32f, 0.65f},
-            {{-24.0f, 0.0f, 0.0f}, {-36.0f, 0.0f, 0.0f}, {-24.0f, 0.0f, 0.0f}}));
+            kSlotRightForeArm, {0.0f, 0.32f, 0.65f},
+            {{24.0f, 0.0f, 0.0f}, {36.0f, 0.0f, 0.0f}, {24.0f, 0.0f, 0.0f}}));
         asset.clips.push_back(std::move(clip));
     }
 
@@ -703,17 +1254,17 @@ SkeletonAsset make_demo_combat_humanoid(math::Color armor_color) {
     {
         AnimationClip clip{.name = "CombatWound", .duration = 0.32f};
         clip.channels.push_back(make_rot_channel(
-            2, {0.0f, 0.10f, 0.32f},
+            kSlotSpine, {0.0f, 0.10f, 0.32f},
             {{0.0f, 0.0f, 0.0f}, {22.0f, -10.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            4, {0.0f, 0.10f, 0.32f},
+            kSlotHead, {0.0f, 0.10f, 0.32f},
             {{0.0f, 0.0f, 0.0f}, {26.0f, 8.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            5, {0.0f, 0.10f, 0.32f},
-            {{0.0f, 0.0f, 4.0f}, {32.0f, 0.0f, 22.0f}, {0.0f, 0.0f, 4.0f}}));
+            kSlotLeftUpperArm, {0.0f, 0.10f, 0.32f},
+            {{2.0f, 0.0f, -12.0f}, {-26.0f, 0.0f, -24.0f}, {2.0f, 0.0f, -12.0f}}));
         clip.channels.push_back(make_rot_channel(
-            8, {0.0f, 0.10f, 0.32f},
-            {{0.0f, 0.0f, -4.0f}, {32.0f, 0.0f, -22.0f}, {0.0f, 0.0f, -4.0f}}));
+            kSlotRightUpperArm, {0.0f, 0.10f, 0.32f},
+            {{2.0f, 0.0f, 12.0f}, {-26.0f, 0.0f, 24.0f}, {2.0f, 0.0f, 12.0f}}));
         asset.clips.push_back(std::move(clip));
     }
 
@@ -721,17 +1272,17 @@ SkeletonAsset make_demo_combat_humanoid(math::Color armor_color) {
     {
         AnimationClip clip{.name = "Death", .duration = 0.70f};
         clip.channels.push_back(make_pos_channel(
-            1, {0.0f, 0.35f, 0.70f},
+            kSlotHips, {0.0f, 0.35f, 0.70f},
             {{0.0f, 0.92f, 0.0f}, {0.0f, 0.56f, -0.25f}, {0.0f, 0.18f, -0.45f}}));
         clip.channels.push_back(make_rot_channel(
-            1, {0.0f, 0.35f, 0.70f},
+            kSlotHips, {0.0f, 0.35f, 0.70f},
             {{0.0f, 0.0f, 0.0f}, {45.0f, 0.0f, 0.0f}, {86.0f, 0.0f, 0.0f}}));
         clip.channels.push_back(make_rot_channel(
-            5, {0.0f, 0.70f},
-            {{0.0f, 0.0f, 4.0f}, {-25.0f, 0.0f, 48.0f}}));
+            kSlotLeftUpperArm, {0.0f, 0.70f},
+            {{2.0f, 0.0f, -12.0f}, {25.0f, 0.0f, -48.0f}}));
         clip.channels.push_back(make_rot_channel(
-            8, {0.0f, 0.70f},
-            {{0.0f, 0.0f, -4.0f}, {-20.0f, 0.0f, -48.0f}}));
+            kSlotRightUpperArm, {0.0f, 0.70f},
+            {{2.0f, 0.0f, 12.0f}, {20.0f, 0.0f, 48.0f}}));
         asset.clips.push_back(std::move(clip));
     }
 

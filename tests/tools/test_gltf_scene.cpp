@@ -954,8 +954,8 @@ const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regr
     test::expect_true(has_stand && has_walk && has_run);
 
     // 静息姿态下全部 463 骨骼 global * IBM ≈ I
-    std::array<math::Mat4, kMaxSkinJoints> pal{};
-    evaluate_animation(sk.skeleton, {}, 0.0f, pal);
+    std::array<math::Mat4, kMaxSkinJoints> pal{}, poses{};
+    evaluate_animation_ex(sk.skeleton, {}, 0.0f, pal, &poses);
     f32 max_err = 0.0f;
     for (usize ji = 0; ji < sk.skeleton.joints.size(); ++ji) {
         for (usize c = 0; c < 4; ++c) {
@@ -966,6 +966,80 @@ const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regr
         }
     }
     test::expect_true(max_err < 1e-3f);
+
+    // 验证 Stand / Walk 手臂外展不穿模、膝盖屈伸、前臂/脚踝通道与 arm_parent 重挂
+    auto find_joint = [&](std::string_view name) -> usize {
+        for (usize i = 0; i < sk.skeleton.joints.size(); ++i) {
+            if (sk.skeleton.joints[i].name == name) return i;
+        }
+        return sk.skeleton.joints.size();
+    };
+    const usize j_chest = find_joint("chest");
+    const usize j_clav_l = find_joint("clavicle.L");
+    const usize j_clav_r = find_joint("clavicle.R");
+    const usize j_ap_l = find_joint("arm_parent.L");
+    const usize j_ap_r = find_joint("arm_parent.R");
+    const usize j_ua_l = find_joint("upper_arm.L");
+    const usize j_ua_r = find_joint("upper_arm.R");
+    const usize j_fa_l = find_joint("forearm.L");
+    const usize j_fa_r = find_joint("forearm.R");
+    const usize j_hd_l = find_joint("hand.L");
+    const usize j_hd_r = find_joint("hand.R");
+    const usize j_th_l = find_joint("thigh.L");
+    const usize j_sh_l = find_joint("shin.L");
+    const usize j_sh_r = find_joint("shin.R");
+    const usize j_ft_l = find_joint("foot.L");
+    const usize j_ft_r = find_joint("foot.R");
+    test::require_true(j_chest < sk.skeleton.joints.size() && j_ap_l < sk.skeleton.joints.size() &&
+                       j_ap_r < sk.skeleton.joints.size() && j_ua_l < sk.skeleton.joints.size() &&
+                       j_ua_r < sk.skeleton.joints.size() && j_hd_l < sk.skeleton.joints.size() &&
+                       j_hd_r < sk.skeleton.joints.size() && j_sh_l < sk.skeleton.joints.size() &&
+                       j_ft_l < sk.skeleton.joints.size());
+    test::expect_eq(sk.skeleton.joints[j_ap_l].parent_index, static_cast<i32>(j_clav_l));
+    test::expect_eq(sk.skeleton.joints[j_ap_r].parent_index, static_cast<i32>(j_clav_r));
+
+    const AnimationClip* stand_clip = nullptr;
+    const AnimationClip* walk_clip = nullptr;
+    for (const auto& c : sk.clips) {
+        if (c.name == "Stand") stand_clip = &c;
+        if (c.name == "Walk") walk_clip = &c;
+    }
+    test::require_true(stand_clip != nullptr && walk_clip != nullptr);
+
+    // Stand 时双手位于肩膀外侧（Tifa_Test.glb 左肩为 +X，右肩为 -X）
+    evaluate_animation_ex(sk.skeleton, *stand_clip, 0.0f, pal, &poses);
+    test::expect_true(poses[j_hd_l].cols[3].x > poses[j_ua_l].cols[3].x + 0.04f);
+    test::expect_true(poses[j_hd_r].cols[3].x < poses[j_ua_r].cols[3].x - 0.04f);
+
+    // Walk 必须驱动小腿、脚踝与前臂
+    auto has_ch = [&](const AnimationClip& clip, usize jid) {
+        for (const auto& ch : clip.channels) {
+            if (ch.joint_index == static_cast<u32>(jid)) return true;
+        }
+        return false;
+    };
+    test::expect_true(has_ch(*walk_clip, j_sh_l) && has_ch(*walk_clip, j_sh_r));
+    test::expect_true(has_ch(*walk_clip, j_ft_l) && has_ch(*walk_clip, j_ft_r));
+    test::expect_true(has_ch(*walk_clip, j_fa_l) && has_ch(*walk_clip, j_fa_r));
+
+    f32 min_out_l = 999.0f;
+    f32 min_out_r = 999.0f;
+    f32 max_knee_bend_l = 0.0f;
+    for (int s = 0; s < 16; ++s) {
+        const f32 t = walk_clip->duration * (static_cast<f32>(s) / 16.0f);
+        evaluate_animation_ex(sk.skeleton, *walk_clip, t, pal, &poses);
+        min_out_l = std::min(min_out_l, poses[j_hd_l].cols[3].x - poses[j_ua_l].cols[3].x);
+        min_out_r = std::min(min_out_r, poses[j_ua_r].cols[3].x - poses[j_hd_r].cols[3].x);
+        const auto thigh_dir = math::normalize_safe(
+            poses[j_sh_l].cols[3].xyz() - poses[j_th_l].cols[3].xyz(), -math::Vec3::up());
+        const auto shin_dir = math::normalize_safe(
+            poses[j_ft_l].cols[3].xyz() - poses[j_sh_l].cols[3].xyz(), -math::Vec3::up());
+        // Tifa_Test.glb 面向 +Z，膝盖向后屈曲时小腿相对大腿更朝 -Z
+        max_knee_bend_l = std::max(max_knee_bend_l, thigh_dir.z - shin_dir.z);
+    }
+    test::expect_true(min_out_l > 0.04f);
+    test::expect_true(min_out_r > 0.04f);
+    test::expect_true(max_knee_bend_l > 0.4f);
 }};
 
 } // namespace

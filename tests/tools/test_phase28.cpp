@@ -41,6 +41,150 @@ const test::TestRegistrar kDefaultMotion{"phase28", "default_motion_retarget", [
     test::expect_true(asset.clips.empty());
 }};
 
+const test::TestRegistrar kDefaultMotionArmsWalkReparent{"phase28", "default_motion_arms_walk_and_reparent", [] {
+    auto compute_ibm = [](Skeleton& sk) {
+        std::vector<math::Mat4> g(sk.joints.size(), math::Mat4::identity());
+        for (usize i = 0; i < sk.joints.size(); ++i) {
+            const math::Mat4 local = sk.joints[i].pre_transform * sk.joints[i].rest_local.to_mat4();
+            const i32 p = sk.joints[i].parent_index;
+            g[i] = (p >= 0 && static_cast<usize>(p) < i) ? (g[static_cast<usize>(p)] * local) : local;
+            sk.joints[i].inverse_bind_matrix = g[i].inverse().value_or(math::Mat4::identity());
+        }
+    };
+    auto find_joint = [](const SkeletonAsset& sk, std::string_view name) -> usize {
+        for (usize i = 0; i < sk.skeleton.joints.size(); ++i) {
+            if (sk.skeleton.joints[i].name == name) return i;
+        }
+        return sk.skeleton.joints.size();
+    };
+    auto find_clip = [](const SkeletonAsset& sk, std::string_view name) -> const AnimationClip* {
+        for (const auto& c : sk.clips) {
+            if (c.name == name) return &c;
+        }
+        return nullptr;
+    };
+
+    // 1. A-Pose（45° 垂臂 + arm_parent 直接挂在 hip 下 + 含 shin/foot）
+    for (bool t_pose : {false, true}) {
+        SkeletonAsset asset{};
+        auto add = [&](std::string name, i32 parent, math::Vec3 pos) {
+            Joint j{};
+            j.name = std::move(name);
+            j.parent_index = parent;
+            j.rest_local.position = pos;
+            const i32 idx = static_cast<i32>(asset.skeleton.joints.size());
+            asset.skeleton.joints.push_back(std::move(j));
+            return idx;
+        };
+        const i32 hips = add("hip", -1, {0.0f, 1.0f, 0.0f});
+        const i32 spine = add("spine", hips, {0.0f, 0.1f, 0.0f});
+        const i32 chest = add("chest", spine, {0.0f, 0.2f, 0.0f});
+        add("head", chest, {0.0f, 0.25f, 0.0f});
+        const i32 clav_l = add("clavicle.L", chest, {-0.04f, 0.12f, 0.0f});
+        const i32 clav_r = add("clavicle.R", chest, { 0.04f, 0.12f, 0.0f});
+        const i32 arm_parent_l = add("arm_parent.L", hips, {-0.14f, 0.42f, 0.0f});
+        const i32 ua_l = add("upper_arm.L", arm_parent_l, {0.0f, 0.0f, 0.0f});
+        const math::Vec3 arm_vec_l = t_pose ? math::Vec3{-0.26f, 0.0f, 0.0f} : math::Vec3{-0.18f, -0.18f, 0.0f};
+        const math::Vec3 arm_vec_r = t_pose ? math::Vec3{ 0.26f, 0.0f, 0.0f} : math::Vec3{ 0.18f, -0.18f, 0.0f};
+        const i32 fa_l = add("forearm.L", ua_l, arm_vec_l);
+        const i32 hand_l = add("hand.L", fa_l, arm_vec_l);
+        const i32 arm_parent_r = add("arm_parent.R", hips, { 0.14f, 0.42f, 0.0f});
+        const i32 ua_r = add("upper_arm.R", arm_parent_r, {0.0f, 0.0f, 0.0f});
+        const i32 fa_r = add("forearm.R", ua_r, arm_vec_r);
+        const i32 hand_r = add("hand.R", fa_r, arm_vec_r);
+        const i32 thigh_l = add("thigh.L", hips, {-0.10f, -0.05f, 0.0f});
+        const i32 shin_l = add("shin.L", thigh_l, {0.0f, -0.45f, 0.0f});
+        const i32 foot_l = add("foot.L", shin_l, {0.0f, -0.45f, 0.0f});
+        const i32 thigh_r = add("thigh.R", hips, { 0.10f, -0.05f, 0.0f});
+        const i32 shin_r = add("shin.R", thigh_r, {0.0f, -0.45f, 0.0f});
+        const i32 foot_r = add("foot.R", shin_r, {0.0f, -0.45f, 0.0f});
+        compute_ibm(asset.skeleton);
+
+        test::require_true(bind_default_humanoid_clips(asset));
+        // arm_parent 必须已重挂至对应 clavicle
+        test::expect_eq(asset.skeleton.joints[static_cast<usize>(arm_parent_l)].parent_index, clav_l);
+        test::expect_eq(asset.skeleton.joints[static_cast<usize>(arm_parent_r)].parent_index, clav_r);
+
+        // 重挂后静息姿态 global * IBM 必须近似单位阵
+        std::array<math::Mat4, kMaxSkinJoints> pal{}, poses{};
+        evaluate_animation_ex(asset.skeleton, {}, 0.0f, pal, &poses);
+        f32 max_err = 0.0f;
+        for (usize ji = 0; ji < asset.skeleton.joints.size(); ++ji) {
+            for (usize c = 0; c < 4; ++c) {
+                for (usize r = 0; r < 4; ++r) {
+                    max_err = std::max(max_err, std::abs(pal[ji].cols[c][r] - (c == r ? 1.0f : 0.0f)));
+                }
+            }
+        }
+        test::expect_true(max_err < 1e-4f);
+
+        // Stand 下双手位于肩外侧（左臂 -X，右臂 +X），绝不内扣穿入躯干
+        const auto* stand = find_clip(asset, "Stand");
+        test::require_true(stand != nullptr);
+        evaluate_animation_ex(asset.skeleton, *stand, 0.0f, pal, &poses);
+        test::expect_true(poses[static_cast<usize>(hand_l)].cols[3].x < poses[static_cast<usize>(ua_l)].cols[3].x - 0.04f);
+        test::expect_true(poses[static_cast<usize>(hand_r)].cols[3].x > poses[static_cast<usize>(ua_r)].cols[3].x + 0.04f);
+
+        // Walk 必须包含小腿、脚与前臂通道；周期内双臂外展不穿模，膝盖明显后屈，前摆屈肘向前
+        const auto* walk = find_clip(asset, "Walk");
+        test::require_true(walk != nullptr);
+        auto has_ch = [&](i32 jid) {
+            for (const auto& ch : walk->channels) {
+                if (ch.joint_index == static_cast<u32>(jid)) return true;
+            }
+            return false;
+        };
+        test::expect_true(has_ch(shin_l) && has_ch(shin_r));
+        test::expect_true(has_ch(foot_l) && has_ch(foot_r));
+        test::expect_true(has_ch(fa_l) && has_ch(fa_r));
+
+        f32 max_knee_back_l = 0.0f;
+        f32 max_hand_fwd_l = 0.0f;
+        f32 min_hand_out_l = 999.0f;
+        f32 min_hand_out_r = 999.0f;
+        for (int s = 0; s < 16; ++s) {
+            const f32 t = walk->duration * (static_cast<f32>(s) / 16.0f);
+            evaluate_animation_ex(asset.skeleton, *walk, t, pal, &poses);
+            const auto p_ual = poses[static_cast<usize>(ua_l)].cols[3].xyz();
+            const auto p_uar = poses[static_cast<usize>(ua_r)].cols[3].xyz();
+            const auto p_hdl = poses[static_cast<usize>(hand_l)].cols[3].xyz();
+            const auto p_hdr = poses[static_cast<usize>(hand_r)].cols[3].xyz();
+            min_hand_out_l = std::min(min_hand_out_l, p_ual.x - p_hdl.x);
+            min_hand_out_r = std::min(min_hand_out_r, p_hdr.x - p_uar.x);
+            max_hand_fwd_l = std::max(max_hand_fwd_l, p_ual.z - p_hdl.z);
+            const auto thigh_dir = math::normalize_safe(
+                poses[static_cast<usize>(shin_l)].cols[3].xyz() - poses[static_cast<usize>(thigh_l)].cols[3].xyz(),
+                -math::Vec3::up());
+            const auto shin_dir = math::normalize_safe(
+                poses[static_cast<usize>(foot_l)].cols[3].xyz() - poses[static_cast<usize>(shin_l)].cols[3].xyz(),
+                -math::Vec3::up());
+            // 膝盖向后屈曲：小腿方向相对于大腿方向更朝 +Z（背后）
+            max_knee_back_l = std::max(max_knee_back_l, shin_dir.z - thigh_dir.z);
+        }
+        test::expect_true(min_hand_out_l > 0.04f);
+        test::expect_true(min_hand_out_r > 0.04f);
+        test::expect_true(max_hand_fwd_l > 0.12f);
+        test::expect_true(max_knee_back_l > 0.4f);
+
+        // 胸腔前倾时，重挂后的肩关节必须跟随移动（不再脱离胸腔固定在 hips 上）
+        AnimationClip bend_chest{.name = "BendChest", .duration = 1.0f};
+        AnimationChannel ch{};
+        ch.joint_index = static_cast<u32>(chest);
+        ch.rot_times = {0.0f, 1.0f};
+        const auto q_tilt = (asset.skeleton.joints[static_cast<usize>(chest)].rest_local.rotation *
+            math::Quat::from_euler_xyz({math::to_radians(-30.0f), 0.0f, 0.0f})).normalize();
+        ch.rotations = {q_tilt, q_tilt};
+        bend_chest.channels.push_back(std::move(ch));
+        std::array<math::Mat4, kMaxSkinJoints> rest_poses{};
+        evaluate_animation_ex(asset.skeleton, {}, 0.0f, pal, &rest_poses);
+        evaluate_animation_ex(asset.skeleton, bend_chest, 0.0f, pal, &poses);
+        const f32 ua_move = math::length(
+            poses[static_cast<usize>(ua_l)].cols[3].xyz() - rest_poses[static_cast<usize>(ua_l)].cols[3].xyz());
+        test::expect_true(ua_move > 0.04f);
+        (void)find_joint;
+    }
+}};
+
 const test::TestRegistrar kPhase28HumanoidAndFsm{"phase28", "phase28_humanoid_and_locomotion_fsm", [] {
     auto asset = std::make_shared<SkeletonAsset>(make_demo_skinned_humanoid());
     test::expect_eq(asset->skeleton.joints.size(), usize{13});
