@@ -912,19 +912,23 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                     return false;
                 };
                 if (has_tok({"skirt", "belt", "cloth", "cape", "coat", "dress", "ribbon", "sash"})) {
-                    sp.stiffness = std::max(115.0f, 175.0f - 14.0f * depth_f);
-                    sp.damping = 16.5f;
-                    sp.max_angle_rad = math::to_radians(45.0f);
+                    sp.stiffness = std::max(125.0f, 185.0f - 14.0f * depth_f);
+                    sp.damping = 1.85f * std::sqrt(sp.stiffness);
+                    sp.follow = 0.22f;
+                    sp.max_angle_rad = math::to_radians(42.0f);
                     sp.collider_mask = 1u;
                 } else if (has_tok({"hair", "ponytail", "bang"})) {
-                    sp.stiffness = std::max(135.0f, 250.0f - 16.0f * depth_f);
-                    sp.damping = 19.5f;
-                    sp.max_angle_rad = math::to_radians(22.0f);
+                    // 头发采用根部高跟随 + 临界微过阻尼，消除多节骨链鞭梢共振放大与乱甩
+                    sp.stiffness = std::max(220.0f, 420.0f - 22.0f * depth_f);
+                    sp.damping = 2.05f * std::sqrt(sp.stiffness);
+                    sp.follow = std::clamp(0.80f - 0.035f * depth_f, 0.48f, 0.80f);
+                    sp.max_angle_rad = math::to_radians(std::clamp(6.0f + 1.2f * depth_f, 6.0f, 15.0f));
                     sp.collider_mask = 2u;
                 } else {
-                    sp.stiffness = 190.0f;
-                    sp.damping = 17.0f;
-                    sp.max_angle_rad = math::to_radians(35.0f);
+                    sp.stiffness = 240.0f;
+                    sp.damping = 2.0f * std::sqrt(sp.stiffness);
+                    sp.follow = 0.45f;
+                    sp.max_angle_rad = math::to_radians(24.0f);
                     sp.collider_mask = 0u;
                 }
 
@@ -940,6 +944,7 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                 }
 
                 sp.position = anim.global_bone_poses[i].transform_point(sp.rest_tail_local);
+                sp.prev_target = sp.position;
                 anim.springs.push_back(std::move(sp));
             }
         }
@@ -1103,8 +1108,15 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
 
         if (!anim.playing || dt <= 0.0f || dt > 0.15f || math::length_sq(target_tail - spring.position) > 0.64f) {
             spring.position = target_tail;
+            spring.prev_target = target_tail;
             spring.velocity = math::Vec3::zero();
         } else {
+            // 按跟随率预先补偿部分父级位移，抑制多节骨链级联放大
+            if (spring.follow > 0.0f) {
+                spring.position += (target_tail - spring.prev_target) * spring.follow;
+            }
+            spring.prev_target = target_tail;
+
             const int steps = std::clamp(static_cast<int>(std::ceil(dt * 120.0f)), 1, 12);
             const f32 h = dt / static_cast<f32>(steps);
             for (int n = 0; n < steps; ++n) {
@@ -1120,11 +1132,12 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
             }
         }
 
-        // 1. 先限制自由惯性摆角，防止多节长发过度甩飞
-        math::Vec3 dir = clamp_cone_dir(
-            target_dir,
-            math::normalize_safe(spring.position - head, target_dir),
-            spring.max_angle_rad);
+        // 1. 先限制自由惯性摆角，并在触碰角限幅时同步衰减残余切向速度防止反弹
+        const math::Vec3 pre_clamp_dir = math::normalize_safe(spring.position - head, target_dir);
+        math::Vec3 dir = clamp_cone_dir(target_dir, pre_clamp_dir, spring.max_angle_rad);
+        if (math::dot(pre_clamp_dir, dir) < 0.9999f) {
+            spring.velocity *= 0.5f;
+        }
         spring.position = head + dir * len;
 
         // 2. 再执行 4 次「胶囊推离 <-> 球面定长」PBD 交替投影，确保防穿模拥有最高优先级且不因定长回缩再次刺入

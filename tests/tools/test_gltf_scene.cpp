@@ -1133,7 +1133,7 @@ const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regr
     }
 
     test::expect_true(max_skirt_dyn_delta > 0.015f && max_skirt_dyn_delta < 0.35f);
-    test::expect_true(max_hair_dyn_delta > 0.002f && max_hair_dyn_delta < 0.25f);
+    test::expect_true(max_hair_dyn_delta > 0.001f && max_hair_dyn_delta < 0.08f);
     test::expect_true(min_skirt_l_dist > 0.095f);
     test::expect_true(min_skirt_r_dist > 0.095f);
     test::expect_true(max_skirt_l_push > 0.120f);

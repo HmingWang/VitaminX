@@ -240,11 +240,13 @@ struct AnimatorComponent {
         i32 parent_index{-1};
         math::Vec3 position{};        // 孤立节点存根位置；链节存尾部世界位置
         math::Vec3 velocity{};
+        math::Vec3 prev_target{};     // 上一帧目标尾部位置（用于父级跟随衰减惯性）
         math::Vec3 rest_tail_local{}; // 链节在自身静息局部空间的尾部偏移
         f32 bone_length{0.0f};        // 链节长度（> 0 为链式柔体模式，== 0 为孤立质点模式）
         f32 stiffness{140.0f};
         f32 damping{16.0f};
         f32 gravity{0.0f};
+        f32 follow{0.0f};             // 父级位移跟随率 [0,1]，抑制多节长发鞭梢放大
         f32 max_angle_rad{0.8f};
         u8 collider_mask{0};          // 位掩码匹配 SpringCollider::group
         std::vector<f32> rest_collider_dists{};     // 静息尾部到各碰撞胶囊的基线距离
