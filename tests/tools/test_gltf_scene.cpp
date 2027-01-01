@@ -1250,6 +1250,20 @@ const test::TestRegistrar kRealTifaTestGlb{"tools", "gltf_skinned_tifa_test_regr
         test::expect_true(std::isfinite(anim->global_bone_poses[j_head].cols[3].x) &&
                           std::isfinite(anim->global_bone_poses[j_head].cols[3].y));
     }
+
+    // 验证 Tifa_Test.glb（面向 +Z）播放 Swim 动画时为俯卧前游（头部位于骨盆前方 +Z）
+    const AnimationClip* tifa_swim = nullptr;
+    for (const auto& c : sk.clips) {
+        if (c.name == "Swim") {
+            tifa_swim = &c;
+            break;
+        }
+    }
+    test::require_true(tifa_swim != nullptr);
+    const usize j_hip = find_joint("hip");
+    test::require_true(j_hip < sk.skeleton.joints.size());
+    evaluate_animation_ex(sk.skeleton, *tifa_swim, 0.25f, pal, &poses);
+    test::expect_true(poses[j_head].cols[3].z > poses[j_hip].cols[3].z + 0.30f);
 }};
 
 const test::TestRegistrar kSpringChainCollision{"tools", "spring_chain_cloth_capsule_collision", [] {

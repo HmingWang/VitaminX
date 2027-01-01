@@ -4,6 +4,7 @@ import std;
 import vx.core;
 import vx.math;
 import vx.ecs;
+import vx.physics;
 import vx.audio;
 import vx.ai;
 
@@ -350,7 +351,7 @@ std::vector<SkillDefinition> make_default_enemy_skills() {
             .resource_cost = 0.0f,
             .cooldown_sec = 1.6f,
             .cast_time_sec = 0.0f,
-            .range = 2.9f,
+            .range = 3.4f,
             .arc_deg = 160.0f,
             .triggers_gcd = true,
             .requires_target = true,
@@ -862,7 +863,8 @@ void step_combat_system(
     Scene& scene,
     CombatSystemState& state,
     f32 dt,
-    audio::AudioEngine* audio) {
+    audio::AudioEngine* audio,
+    const physics::PhysicsWorld* physics) {
     if (dt <= 0.0f) return;
     auto& world = scene.world();
 
@@ -1050,7 +1052,23 @@ void step_combat_system(
                 if (dist > 0.05f) {
                     const math::Vec3 dir{diff.x / dist, 0.0f, diff.z / dist};
                     const f32 step = std::min(dist, speed * dt);
-                    tf.set_position({tf.local.position.x + dir.x * step, tf.local.position.y, tf.local.position.z + dir.z * step});
+                    const f32 new_x = tf.local.position.x + dir.x * step;
+                    const f32 new_z = tf.local.position.z + dir.z * step;
+                    f32 new_y = tf.local.position.y;
+                    if (physics != nullptr) {
+                        const math::Ray ray{{new_x, tf.local.position.y + 1.8f, new_z}, {0.0f, -1.0f, 0.0f}};
+                        const auto hits = physics->raycast_all(ray, 6.0f);
+                        f32 best_d = 6.01f;
+                        for (const auto& hit : hits) {
+                            if (!hit.entity.is_valid() || hit.entity == e) continue;
+                            if (world.has<CombatantComponent>(hit.entity)) continue;
+                            if (hit.distance >= 0.0f && hit.distance < best_d) {
+                                best_d = hit.distance;
+                                new_y = hit.point.y;
+                            }
+                        }
+                    }
+                    tf.set_position({new_x, new_y, new_z});
                     set_entity_yaw_toward(world, e, dir);
                     if (auto* anim = world.try_get<AnimatorComponent>(e)) {
                         anim->state_machine.set_float("speed", speed);
@@ -1158,13 +1176,14 @@ void step_combat_system(
                 }
                 const math::Vec3 tgt_pos = entity_world_pos(world, ai.threat_target);
                 const f32 dist = math::length(tgt_pos - tf.local.position);
-                if (dist > ai.attack_range * 1.15f) {
+                const f32 skill_range = !cc.skills.empty() ? cc.skills[0].range : (ai.attack_range * 1.15f);
+                const f32 max_attack_dist = std::min(ai.attack_range * 1.15f, std::max(ai.attack_range, skill_range - 0.15f));
+                if (dist > max_attack_dist) {
                     ai.state = EnemyAiState::Chase;
                     break;
                 }
                 set_entity_yaw_toward(world, e, tgt_pos - tf.local.position);
                 if (ai.attack_cooldown <= 0.0f) {
-                    ai.attack_cooldown = ai.attack_interval;
                     cc.target_entity = ai.threat_target;
                     ai_attacks.push_back({e, ai.threat_target});
                 }
@@ -1192,10 +1211,15 @@ void step_combat_system(
     for (const auto& atk : ai_attacks) {
         if (!world.alive(atk.ai_entity)) continue;
         if (auto* cc = world.try_get<CombatantComponent>(atk.ai_entity)) {
+            bool casted = false;
             if (!cc->skills.empty()) {
-                (void)try_cast_skill(scene, atk.ai_entity, 0, &state, audio);
+                casted = try_cast_skill(scene, atk.ai_entity, 0, &state, audio);
             } else {
                 (void)apply_combat_damage(scene, atk.ai_entity, atk.target, 10.0f, "melee", false, false, &state, audio);
+                casted = true;
+            }
+            if (auto* ai = world.try_get<CombatEnemyAiComponent>(atk.ai_entity)) {
+                ai->attack_cooldown = casted ? ai->attack_interval : 0.15f;
             }
         }
     }

@@ -357,7 +357,7 @@ void Application::register_builtin_systems() {
     // 战斗系统推进（技能冷却、施法读条、弹道投射物、AI 敌怪闭环、VFX 与飘字）
     schedule_.add_system(ecs::Stage::Update, "engine.combat_update",
                          [this](ecs::SystemContext& ctx) {
-                             step_combat_system(scene_, combat_state_, static_cast<f32>(ctx.dt), audio_.get());
+                             step_combat_system(scene_, combat_state_, static_cast<f32>(ctx.dt), audio_.get(), physics_.get());
                          })
         .exclusive();
 

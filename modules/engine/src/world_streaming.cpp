@@ -1435,15 +1435,22 @@ SeamlessWowWorldHandles setup_wow_seamless_world(
     arm.arm_length = 7.8f;
     scene.world().emplace<SpringArmCameraComponent>(out.camera, std::move(arm));
 
-    // 7. 野外/海岸/矿洞口 3 只巡逻敌怪
-    const std::array<std::pair<std::string, math::Vec3>, 3> enemy_spawns{{
-        {"森林狼人", {-7.0f, 3.6f, -6.0f}},
-        {"矿洞哨兵", {16.0f, 4.0f, -13.0f}},
-        {"海岸鱼人", {12.0f, evaluate_terrain_height(cfg.terrain, 12.0f, 8.0f) + 0.1f, 8.0f}},
+    // 7. 野外/海岸/矿洞口 3 只巡逻敌怪（初始坐标与巡逻点均严格贴合地形高度）
+    struct EnemySpawnSpec {
+        std::string name{};
+        f32 x{0.0f}, z{0.0f};
+        f32 px{0.0f}, pz{0.0f};
+    };
+    const std::array<EnemySpawnSpec, 3> enemy_spawns{{
+        {"森林狼人", -7.0f, -6.0f, -3.0f, -4.0f},
+        {"矿洞哨兵", 16.0f, -13.0f, 20.0f, -11.0f},
+        {"海岸鱼人", 12.0f, 8.0f, 16.0f, 10.0f},
     }};
-    for (const auto& [ename, epos] : enemy_spawns) {
+    for (const auto& es : enemy_spawns) {
+        const math::Vec3 epos{es.x, evaluate_terrain_height(cfg.terrain, es.x, es.z), es.z};
+        const math::Vec3 ppos{es.px, evaluate_terrain_height(cfg.terrain, es.px, es.pz), es.pz};
         auto enemy_asset = std::make_shared<SkeletonAsset>(make_demo_combat_humanoid({0.78f, 0.22f, 0.20f, 1.0f}));
-        const ecs::Entity enemy = scene.spawn(ename).with_position(epos).entity();
+        const ecs::Entity enemy = scene.spawn(es.name).with_position(epos).entity();
         AnimatorComponent ea{};
         ea.asset = enemy_asset;
         ea.asset_path = "procedural:demo_combat_humanoid";
@@ -1473,7 +1480,7 @@ SeamlessWowWorldHandles setup_wow_seamless_world(
             .aggro_radius = 10.0f,
             .leash_radius = 22.0f,
             .attack_range = 2.6f,
-            .patrol_points = {epos, epos + math::Vec3{4.0f, 0.0f, 2.0f}},
+            .patrol_points = {epos, ppos},
         });
         out.enemies.push_back(enemy);
     }

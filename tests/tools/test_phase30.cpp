@@ -803,4 +803,72 @@ const test::TestRegistrar kHighPolySocketAndModes{
         test::expect_true(std::abs(j1.x - j2.x) > 1e-6f || std::abs(j1.y - j2.y) > 1e-6f);
     }};
 
+const test::TestRegistrar kSwimPostureAndEnemyAttack{
+    "phase30", "swim_posture_and_seamless_enemy_attack", [] {
+        // 1. 验证程序化人形 Swim 动作是自然俯卧前游（面向 -Z：头在骨盆前方 head.z < hips.z，脚在后方 foot.z > hips.z）
+        const auto hero_asset = make_demo_skinned_humanoid();
+        const AnimationClip* swim_clip = nullptr;
+        for (const auto& c : hero_asset.clips) {
+            if (c.name == "Swim") {
+                swim_clip = &c;
+                break;
+            }
+        }
+        test::require_true(swim_clip != nullptr);
+        auto find_j = [&](std::string_view n) {
+            for (usize i = 0; i < hero_asset.skeleton.joints.size(); ++i) {
+                if (hero_asset.skeleton.joints[i].name == n) return i;
+            }
+            return hero_asset.skeleton.joints.size();
+        };
+        const usize j_hips = find_j("Hips");
+        const usize j_head = find_j("Head");
+        const usize j_lleg = find_j("LeftLeg");
+        test::require_true(j_hips < hero_asset.skeleton.joints.size() &&
+                           j_head < hero_asset.skeleton.joints.size() &&
+                           j_lleg < hero_asset.skeleton.joints.size());
+        std::array<math::Mat4, kMaxSkinJoints> pal{}, poses{};
+        evaluate_animation_ex(hero_asset.skeleton, *swim_clip, 0.25f, pal, &poses);
+        test::expect_true(poses[j_head].cols[3].z < poses[j_hips].cols[3].z - 0.30f);
+        const math::Vec3 foot_est = poses[j_lleg].transform_point({0.0f, -0.85f, 0.0f});
+        test::expect_true(foot_est.z > poses[j_hips].cols[3].z + 0.30f);
+
+        // 2. 验证无缝大地图敌怪在地形斜坡与 2.95m 边界距离下能够贴地追击并实际造成伤害
+        auto device = rhi::create_null_device("phase30_enemy_attack");
+        io::VirtualFileSystem vfs;
+        AssetManager assets{*device, vfs};
+        physics::PhysicsWorld physics;
+        Scene scene;
+        SeamlessWorldManager mgr;
+        const auto h = setup_wow_seamless_world(scene, assets, physics, mgr, true);
+        test::require_true(!h.enemies.empty());
+
+        auto* hero_tf = scene.world().try_get<TransformComponent>(h.hero);
+        auto* hero_cc = scene.world().try_get<CombatantComponent>(h.hero);
+        test::require_true(hero_tf != nullptr && hero_cc != nullptr);
+        const f32 initial_hp = hero_cc->hp;
+
+        // 移至森林狼人附近 2.95m 处（验证旧 2.9m 攻击死区已彻底修复）
+        const ecs::Entity wolf = h.enemies[0];
+        const auto* wolf_tf = scene.world().try_get<TransformComponent>(wolf);
+        test::require_true(wolf_tf != nullptr);
+        const math::Vec3 target_xz = wolf_tf->local.position + math::Vec3{2.95f, 0.0f, 0.0f};
+        const f32 gh = evaluate_terrain_height(mgr.config().terrain, target_xz.x, target_xz.z);
+        hero_tf->set_position({target_xz.x, gh, target_xz.z});
+        scene.update_transforms();
+
+        CombatSystemState combat_state{};
+        constexpr f32 kDt = 1.0f / 60.0f;
+        for (int i = 0; i < 180; ++i) {
+            step_combat_system(scene, combat_state, kDt, nullptr, &physics);
+            scene.update_transforms();
+        }
+        test::expect_true(combat_state.total_hits > 0u);
+        test::expect_true(hero_cc->hp < initial_hp);
+
+        // 确认怪物贴合地形高度（未悬空或穿地）
+        const f32 wolf_gh = evaluate_terrain_height(mgr.config().terrain, wolf_tf->local.position.x, wolf_tf->local.position.z);
+        test::expect_near(wolf_tf->local.position.y, wolf_gh, 0.25);
+    }};
+
 } // namespace

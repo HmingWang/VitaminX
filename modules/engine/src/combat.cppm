@@ -29,6 +29,7 @@ import std;
 import vx.core;
 import vx.math;
 import vx.ecs;
+import vx.physics;
 import vx.audio;
 import vx.ai;
 import :components;
@@ -397,7 +398,8 @@ void step_combat_system(
     Scene& scene,
     CombatSystemState& state,
     f32 dt,
-    audio::AudioEngine* audio = nullptr);
+    audio::AudioEngine* audio = nullptr,
+    const physics::PhysicsWorld* physics = nullptr);
 
 // 在当前锁定目标脚下绘制红/金双环选中光圈与朝向指示
 void draw_combat_debug_gizmos(

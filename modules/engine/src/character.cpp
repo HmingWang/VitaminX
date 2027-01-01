@@ -748,28 +748,137 @@ static void append_base_clips(SkeletonAsset& asset) {
 }
 
 // 只改变髋部与四肢姿态，不移动根骨，水平位移由角色控制器负责。
+// 程序化人形局部坐标系：Left=-X, Right=+X, Up=+Y, Forward=-Z；
+// 右手定则下绕 +X 轴负角度使 +Y 躯干向前俯卧转向 -Z，绕 +X 轴正角度使头/上臂向前上方抬起。
 static void append_swim_clips(SkeletonAsset& asset) {
-    for (bool moving : {false, true}) {
-        const f32 t = moving ? 1.1f : 1.8f;
-        AnimationClip clip{.name = moving ? "Swim" : "SwimIdle", .duration = t};
-        const f32 lean = moving ? 68.0f : 14.0f;
-        const f32 hip = moving ? 0.85f : 0.57f;
-        clip.channels.push_back(make_pos_channel(kSlotHips, {0, t * 0.5f, t},
-            {{0, hip, 0}, {0, hip + 0.04f, 0}, {0, hip, 0}}));
-        clip.channels.push_back(make_rot_channel(kSlotHips, {0, t}, {{lean, 0, 0}, {lean, 0, 0}}));
-        clip.channels.push_back(make_rot_channel(kSlotHead, {0, t},
-            {{-lean * 0.7f, 0, 0}, {-lean * 0.7f, 0, 0}}));
-        for (u32 i = 0; i < 2; ++i) {
-            const f32 side = i == 0 ? -1.0f : 1.0f;
-            const f32 reach = moving ? 148.0f : 42.0f;
-            const f32 kick = side * (moving ? 19.0f : 12.0f);
-            clip.channels.push_back(make_rot_channel(kSlotLeftUpperArm + i * 3u, {0, t * 0.5f, t},
-                {{reach, 0, side * 20}, {12, 0, side * 76}, {reach, 0, side * 20}}));
-            clip.channels.push_back(make_rot_channel(kSlotLeftForeArm + i * 3u, {0, t * 0.5f, t},
-                {{12, 0, 0}, {62, 0, 0}, {12, 0, 0}}));
-            clip.channels.push_back(make_rot_channel(kSlotLeftUpperLeg + i, {0, t * 0.5f, t},
-                {{kick, 0, side * 7}, {-kick, 0, side * 7}, {kick, 0, side * 7}}));
+    constexpr usize kSwimSamples = 17;
+
+    // 1. Swim（俯卧前游：蛙泳对称抱水划臂 + 自由泳交替打水，抬头平视前方水面）
+    {
+        constexpr f32 dur = 1.15f;
+        AnimationClip clip{.name = "Swim", .duration = dur};
+        std::vector<f32> ts(kSwimSamples);
+        std::vector<math::Vec3> hips_pos(kSwimSamples), hips_r(kSwimSamples);
+        std::vector<math::Vec3> spine_r(kSwimSamples), chest_r(kSwimSamples);
+        std::vector<math::Vec3> neck_r(kSwimSamples), head_r(kSwimSamples);
+        std::vector<math::Vec3> ua_l(kSwimSamples), ua_r(kSwimSamples);
+        std::vector<math::Vec3> fa_l(kSwimSamples), fa_r(kSwimSamples);
+        std::vector<math::Vec3> th_l(kSwimSamples), th_r(kSwimSamples);
+        std::vector<math::Vec3> sh_l(kSwimSamples), sh_r(kSwimSamples);
+        std::vector<math::Vec3> ft_l(kSwimSamples), ft_r(kSwimSamples);
+
+        for (usize s = 0; s < kSwimSamples; ++s) {
+            const f32 p = (s == kSwimSamples - 1u) ? 0.0f : static_cast<f32>(s) / static_cast<f32>(kSwimSamples - 1u);
+            const f32 u = math::kTwoPi * p;
+            ts[s] = (s == kSwimSamples - 1u) ? dur : p * dur;
+
+            const f32 su = std::sin(u);
+            const f32 cu = std::cos(u);
+
+            // 骨盆俯卧 -72°，略带自然呼吸起伏与滚肩
+            hips_pos[s] = {0.0f, 0.78f + 0.025f * su, 0.0f};
+            hips_r[s] = {-72.0f + 2.5f * su, 0.0f, 6.0f * su};
+
+            // 脊柱+胸+颈+头合计抬头 +70°，抵消 -72° 俯趴，双眼自然平视前方水面
+            spine_r[s] = {8.0f, 0.0f, -2.5f * su};
+            chest_r[s] = {10.0f, 0.0f, -3.5f * su};
+            neck_r[s] = {22.0f, 0.0f, 0.0f};
+            head_r[s] = {30.0f - 3.0f * su, 0.0f, 0.0f};
+
+            // 蛙泳对称划臂：前伸超过头顶 (rx=+155°) -> 向两侧抱水划回 (rx=+48°)，外展避免穿胸
+            const f32 sweep = 0.5f - 0.5f * cu; // 0=前伸, 1=划回最宽
+            const f32 arm_rx = math::lerp(155.0f, 48.0f, sweep);
+            const f32 arm_abd = math::lerp(16.0f, 68.0f, sweep);
+            const f32 elbow_bend = math::lerp(16.0f, 58.0f, sweep);
+            ua_l[s] = {arm_rx, 0.0f, -arm_abd};
+            ua_r[s] = {arm_rx, 0.0f,  arm_abd};
+            fa_l[s] = {elbow_bend, 0.0f, 0.0f};
+            fa_r[s] = {elbow_bend, 0.0f, 0.0f};
+
+            // 自由泳交替打水
+            th_l[s] = {-6.0f + 16.0f * cu, 0.0f, -6.0f};
+            th_r[s] = {-6.0f - 16.0f * cu, 0.0f,  6.0f};
+            sh_l[s] = {-18.0f - 14.0f * su, 0.0f, 0.0f};
+            sh_r[s] = {-18.0f + 14.0f * su, 0.0f, 0.0f};
+            ft_l[s] = {-28.0f, 0.0f, 0.0f};
+            ft_r[s] = {-28.0f, 0.0f, 0.0f};
         }
+
+        clip.channels.push_back(make_pos_channel_vec(kSlotHips, ts, hips_pos));
+        clip.channels.push_back(make_rot_channel_vec(kSlotHips, ts, hips_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotSpine, ts, spine_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotChest, ts, chest_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotNeck, ts, neck_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotHead, ts, head_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotLeftUpperArm, ts, ua_l));
+        clip.channels.push_back(make_rot_channel_vec(kSlotRightUpperArm, ts, ua_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotLeftForeArm, ts, fa_l));
+        clip.channels.push_back(make_rot_channel_vec(kSlotRightForeArm, ts, fa_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotLeftUpperLeg, ts, th_l));
+        clip.channels.push_back(make_rot_channel_vec(kSlotRightUpperLeg, ts, th_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotLeftLowerLeg, ts, sh_l));
+        clip.channels.push_back(make_rot_channel_vec(kSlotRightLowerLeg, ts, sh_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotLeftFoot, ts, ft_l));
+        clip.channels.push_back(make_rot_channel_vec(kSlotRightFoot, ts, ft_r));
+        trim_channels_for_skeleton(clip, asset);
+        asset.clips.push_back(std::move(clip));
+    }
+
+    // 2. SwimIdle（水中直立踩水：微前倾浮水，双手胸前两侧柔和拨水，双腿交替慢踩水）
+    {
+        constexpr f32 dur = 1.60f;
+        AnimationClip clip{.name = "SwimIdle", .duration = dur};
+        std::vector<f32> ts(kSwimSamples);
+        std::vector<math::Vec3> hips_pos(kSwimSamples), hips_r(kSwimSamples);
+        std::vector<math::Vec3> spine_r(kSwimSamples), neck_r(kSwimSamples), head_r(kSwimSamples);
+        std::vector<math::Vec3> ua_l(kSwimSamples), ua_r(kSwimSamples);
+        std::vector<math::Vec3> fa_l(kSwimSamples), fa_r(kSwimSamples);
+        std::vector<math::Vec3> th_l(kSwimSamples), th_r(kSwimSamples);
+        std::vector<math::Vec3> sh_l(kSwimSamples), sh_r(kSwimSamples);
+        std::vector<math::Vec3> ft_l(kSwimSamples), ft_r(kSwimSamples);
+
+        for (usize s = 0; s < kSwimSamples; ++s) {
+            const f32 p = (s == kSwimSamples - 1u) ? 0.0f : static_cast<f32>(s) / static_cast<f32>(kSwimSamples - 1u);
+            const f32 u = math::kTwoPi * p;
+            ts[s] = (s == kSwimSamples - 1u) ? dur : p * dur;
+
+            const f32 su = std::sin(u);
+            const f32 cu = std::cos(u);
+
+            hips_pos[s] = {0.0f, 0.62f + 0.035f * su, 0.0f};
+            hips_r[s] = {-14.0f + 2.0f * cu, 0.0f, 0.0f};
+            spine_r[s] = {4.0f, 0.0f, 0.0f};
+            neck_r[s] = {5.0f, 0.0f, 0.0f};
+            head_r[s] = {6.0f, 0.0f, 0.0f};
+
+            ua_l[s] = {32.0f + 16.0f * su, 0.0f, -(38.0f + 14.0f * cu)};
+            ua_r[s] = {32.0f + 16.0f * su, 0.0f,  (38.0f + 14.0f * cu)};
+            fa_l[s] = {48.0f + 14.0f * cu, 0.0f, 0.0f};
+            fa_r[s] = {48.0f + 14.0f * cu, 0.0f, 0.0f};
+
+            th_l[s] = {16.0f + 16.0f * su, 0.0f, -7.0f};
+            th_r[s] = {16.0f - 16.0f * su, 0.0f,  7.0f};
+            sh_l[s] = {-34.0f - 16.0f * cu, 0.0f, 0.0f};
+            sh_r[s] = {-34.0f + 16.0f * cu, 0.0f, 0.0f};
+            ft_l[s] = {-18.0f, 0.0f, 0.0f};
+            ft_r[s] = {-18.0f, 0.0f, 0.0f};
+        }
+
+        clip.channels.push_back(make_pos_channel_vec(kSlotHips, ts, hips_pos));
+        clip.channels.push_back(make_rot_channel_vec(kSlotHips, ts, hips_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotSpine, ts, spine_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotNeck, ts, neck_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotHead, ts, head_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotLeftUpperArm, ts, ua_l));
+        clip.channels.push_back(make_rot_channel_vec(kSlotRightUpperArm, ts, ua_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotLeftForeArm, ts, fa_l));
+        clip.channels.push_back(make_rot_channel_vec(kSlotRightForeArm, ts, fa_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotLeftUpperLeg, ts, th_l));
+        clip.channels.push_back(make_rot_channel_vec(kSlotRightUpperLeg, ts, th_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotLeftLowerLeg, ts, sh_l));
+        clip.channels.push_back(make_rot_channel_vec(kSlotRightLowerLeg, ts, sh_r));
+        clip.channels.push_back(make_rot_channel_vec(kSlotLeftFoot, ts, ft_l));
+        clip.channels.push_back(make_rot_channel_vec(kSlotRightFoot, ts, ft_r));
         trim_channels_for_skeleton(clip, asset);
         asset.clips.push_back(std::move(clip));
     }
