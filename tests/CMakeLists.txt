@@ -315,6 +315,7 @@ add_executable(vx_tools_tests
     tools/test_phase30.cpp
     tools/test_phase32_anim_editor.cpp
     tools/test_phase33_locomotion.cpp
+    tools/test_phase34_hair_cloth_physics.cpp
     tools/test_gltf_scene.cpp
 )
 

@@ -374,13 +374,22 @@ void Application::register_builtin_systems() {
                              const f32 dt = static_cast<f32>(ctx.dt);
                              ctx.world.view<TransformComponent, AnimatorComponent>().each(
                                  [this, &ctx, dt](ecs::Entity e, const TransformComponent& tf, AnimatorComponent& anim) {
-                                     advance_animator(anim, dt);
                                      bool grounded = true;
                                      f32 landing_drop = 0.0f;
                                      if (const auto* cc = ctx.world.try_get<CharacterControllerComponent>(e)) {
                                          grounded = cc->grounded;
                                          landing_drop = cc->landing_impact * 0.14f;
+                                         inject_spring_motion_and_wind(
+                                             anim,
+                                             tf.world_matrix,
+                                             cc->velocity,
+                                             cc->movement_mode == MovementMode::Swimming,
+                                             dt);
+                                         if (cc->landing_impact > 0.35f) {
+                                             add_spring_impulse(anim, tf.world_matrix, {0.0f, -cc->landing_impact * 6.0f, 0.0f});
+                                         }
                                      }
+                                     advance_animator(anim, dt);
                                      apply_character_ik(anim, tf, physics_.get(), dt, e, grounded, landing_drop);
                                      if (audio_ != nullptr && !anim.fired_events.empty()) {
                                          for (const auto& ev : anim.fired_events) {

@@ -2204,26 +2204,42 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                     }
                     return false;
                 };
-                if (has_tok({"skirt", "belt", "cloth", "cape", "coat", "dress", "ribbon", "sash"})) {
+                if (has_tok({"skirt", "belt", "cloth", "cape", "coat", "dress", "ribbon", "sash", "scarf", "sleeve", "collar"})) {
                     sp.stiffness = std::max(125.0f, 185.0f - 14.0f * depth_f);
                     sp.damping = 1.85f * std::sqrt(sp.stiffness);
                     sp.follow = 0.22f;
                     sp.max_angle_rad = math::to_radians(42.0f);
                     sp.collider_mask = 1u;
-                } else if (has_tok({"hair", "ponytail", "bang"})) {
+                    sp.category = SpringCategory::Cloth;
+                    sp.wind_sensitivity = 1.15f;
+                } else if (has_tok({"hair", "ponytail", "bang", "braid"})) {
                     // 头发采用根部高跟随 + 临界微过阻尼，消除多节骨链鞭梢共振放大与乱甩
                     sp.stiffness = std::max(220.0f, 420.0f - 22.0f * depth_f);
                     sp.damping = 2.05f * std::sqrt(sp.stiffness);
                     sp.follow = std::clamp(0.80f - 0.035f * depth_f, 0.48f, 0.80f);
                     sp.max_angle_rad = math::to_radians(std::clamp(6.0f + 1.2f * depth_f, 6.0f, 15.0f));
                     sp.collider_mask = 2u;
+                    sp.category = SpringCategory::Hair;
+                    sp.wind_sensitivity = 0.90f;
+                } else if (has_tok({"earring", "pendant", "tassel", "charm", "chain", "tail", "ornament"})) {
+                    sp.stiffness = 210.0f;
+                    sp.damping = 1.9f * std::sqrt(sp.stiffness);
+                    sp.follow = 0.35f;
+                    sp.max_angle_rad = math::to_radians(30.0f);
+                    sp.collider_mask = 0u;
+                    sp.category = SpringCategory::Accessory;
+                    sp.wind_sensitivity = 0.50f;
                 } else {
                     sp.stiffness = 240.0f;
                     sp.damping = 2.0f * std::sqrt(sp.stiffness);
                     sp.follow = 0.45f;
                     sp.max_angle_rad = math::to_radians(24.0f);
                     sp.collider_mask = 0u;
+                    sp.category = SpringCategory::Generic;
+                    sp.wind_sensitivity = 0.70f;
                 }
+                sp.phase_offset = head_rest.x * 7.3f + head_rest.z * 5.1f + static_cast<f32>(i) * 0.43f;
+                sp.floor_clamp_eligible = (tail_rest.y >= anim.spring_config.floor_height_local - 0.02f);
 
                 // 精确记录该链节尾部与骨段中点到每个碰撞胶囊的静息距离基线
                 const math::Vec3 mid_rest = 0.5f * (head_rest + tail_rest);
@@ -2248,12 +2264,25 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         return;
     }
 
-    // 读取运行时弹簧物理全局调节倍率
-    const f32 stiff_scale = std::clamp(anim.spring_config.stiffness_scale, 0.05f, 4.0f);
-    const f32 damp_scale = std::clamp(anim.spring_config.damping_scale, 0.1f, 4.0f);
-    const f32 follow_scale = std::clamp(anim.spring_config.follow_scale, 0.0f, 2.0f);
-    const f32 ang_scale = std::clamp(anim.spring_config.max_angle_scale, 0.1f, 2.5f);
-    const f32 col_scale = std::clamp(anim.spring_config.collider_radius_scale, 0.25f, 2.5f);
+    // 读取运行时弹簧物理全局调节倍率与外力状态
+    auto& sp_cfg = anim.spring_config;
+    const f32 stiff_scale = std::clamp(sp_cfg.stiffness_scale, 0.05f, 4.0f);
+    const f32 damp_scale = std::clamp(sp_cfg.damping_scale, 0.1f, 4.0f);
+    const f32 follow_scale = std::clamp(sp_cfg.follow_scale, 0.0f, 2.0f);
+    const f32 ang_scale = std::clamp(sp_cfg.max_angle_scale, 0.1f, 2.5f);
+    const f32 col_scale = std::clamp(sp_cfg.collider_radius_scale, 0.25f, 2.5f);
+    if (dt > 0.0f) {
+        sp_cfg.sim_time += dt;
+    }
+    const math::Vec3 local_wind_base = sp_cfg.has_runtime_local_wind ? sp_cfg.runtime_local_wind : sp_cfg.wind_world;
+    const f32 wind_turb = std::clamp(sp_cfg.wind_turbulence, 0.0f, 2.0f);
+    const f32 wind_freq = std::clamp(sp_cfg.wind_frequency, 0.1f, 10.0f);
+    const math::Vec3 impulse_acc = sp_cfg.runtime_impulse_local;
+    const bool floor_enabled = sp_cfg.enable_floor_collision;
+    const f32 floor_y = sp_cfg.floor_height_local;
+    const bool underwater = sp_cfg.underwater_mode;
+    const f32 uw_buoyancy = sp_cfg.underwater_buoyancy;
+    const f32 uw_drag = std::clamp(sp_cfg.underwater_drag_scale, 1.0f, 5.0f);
 
     if (!anim.spring_config.enabled) {
         for (auto& spring : anim.springs) {
@@ -2423,9 +2452,33 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         const math::Vec3 target_dir = target_vec / len;
 
         const f32 k_stiff = spring.stiffness * stiff_scale;
-        const f32 k_damp = spring.damping * damp_scale;
+        const f32 k_damp = spring.damping * damp_scale * (underwater ? uw_drag : 1.0f);
         const f32 k_follow = std::clamp(spring.follow * follow_scale, 0.0f, 0.98f);
         const f32 k_max_ang = std::clamp(spring.max_angle_rad * ang_scale, 0.02f, math::kHalfPi);
+
+        // 计算分类风场湍流、迎风惯性、水下浮力与冲击脉冲外力加速度
+        const f32 cat_wind = (spring.category == SpringCategory::Hair)
+                                 ? sp_cfg.hair_wind_scale
+                                 : ((spring.category == SpringCategory::Cloth)
+                                        ? sp_cfg.cloth_wind_scale
+                                        : ((spring.category == SpringCategory::Accessory) ? 0.55f : 0.75f));
+        const f32 gust = 1.0f + wind_turb *
+                                    (0.65f * std::sin(sp_cfg.sim_time * wind_freq * math::kTwoPi + spring.phase_offset) +
+                                     0.35f * std::cos(sp_cfg.sim_time * wind_freq * 3.3f + spring.phase_offset * 1.7f));
+        math::Vec3 ext_acc = local_wind_base * (gust * spring.wind_sensitivity * cat_wind * 2.2f);
+        if (underwater) {
+            const f32 sway_a = sp_cfg.sim_time * 1.6f + spring.phase_offset;
+            const f32 radial = std::max(1.2f, uw_buoyancy * 0.55f);
+            ext_acc.y += uw_buoyancy;
+            ext_acc.x += std::cos(sway_a) * radial;
+            ext_acc.z += std::sin(sway_a * 0.85f + 0.7f) * radial;
+        }
+        ext_acc += impulse_acc;
+        const f32 ext_len_sq = math::length_sq(ext_acc);
+        if (ext_len_sq > 45.0f * 45.0f) {
+            ext_acc = ext_acc * (45.0f / std::sqrt(ext_len_sq));
+        }
+        const bool clamp_floor_now = floor_enabled && spring.floor_clamp_eligible && head.y > floor_y;
 
         if (!anim.playing || dt <= 0.0f || dt > 0.15f || math::length_sq(target_tail - spring.position) > 0.64f) {
             spring.position = target_tail;
@@ -2444,11 +2497,16 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
                 const math::Vec3 acc =
                     (target_tail - spring.position) * k_stiff -
                     spring.velocity * k_damp +
-                    math::Vec3{0.0f, -spring.gravity, 0.0f};
+                    math::Vec3{0.0f, -spring.gravity, 0.0f} +
+                    ext_acc;
                 spring.velocity += acc * h;
                 spring.position += spring.velocity * h;
                 spring.position = head + math::normalize_safe(spring.position - head, target_dir) * len;
                 resolve_colliders(spring, head, raw_head, raw_tail, spring.position, spring.velocity, target_dir);
+                if (clamp_floor_now && spring.position.y < floor_y) {
+                    spring.position.y = floor_y;
+                    if (spring.velocity.y < 0.0f) spring.velocity.y = 0.0f;
+                }
                 spring.position = head + math::normalize_safe(spring.position - head, target_dir) * len;
             }
         }
@@ -2462,9 +2520,15 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         spring.position = head + dir * len;
 
         // 2. 再执行 4 次「胶囊推离 <-> 球面定长」PBD 交替投影，确保防穿模拥有最高优先级且不因定长回缩再次刺入
-        if (spring.collider_mask != 0u) {
+        if (spring.collider_mask != 0u || clamp_floor_now) {
             for (int iter = 0; iter < 4; ++iter) {
-                resolve_colliders(spring, head, raw_head, raw_tail, spring.position, spring.velocity, target_dir);
+                if (spring.collider_mask != 0u) {
+                    resolve_colliders(spring, head, raw_head, raw_tail, spring.position, spring.velocity, target_dir);
+                }
+                if (clamp_floor_now && spring.position.y < floor_y) {
+                    spring.position.y = floor_y;
+                    if (spring.velocity.y < 0.0f) spring.velocity.y = 0.0f;
+                }
                 spring.position = head + math::normalize_safe(spring.position - head, target_dir) * len;
             }
             dir = clamp_cone_dir(
@@ -2482,8 +2546,104 @@ void advance_animator(AnimatorComponent& anim, f32 dt) {
         anim.bone_palette[i] = new_pose * joints[i].inverse_bind_matrix;
     }
 
+    // 衰减一次性冲击脉冲并清除当帧注入的局部风场缓存
+    if (dt > 0.0f) {
+        sp_cfg.runtime_impulse_local *= std::exp(-12.0f * dt);
+        if (math::length_sq(sp_cfg.runtime_impulse_local) < 1e-4f) {
+            sp_cfg.runtime_impulse_local = math::Vec3::zero();
+        }
+    }
+    sp_cfg.has_runtime_local_wind = false;
+
     // 3. 推进动态面部 Morph Targets 与自动眨眼
     update_facial_morphs(anim, dt);
+}
+
+void apply_spring_material_preset(SpringPhysicsConfig& cfg, SpringMaterialPreset preset) noexcept {
+    cfg.stiffness_scale = 1.0f;
+    cfg.damping_scale = 1.0f;
+    cfg.follow_scale = 1.0f;
+    cfg.max_angle_scale = 1.0f;
+    cfg.collider_radius_scale = 1.0f;
+    cfg.wind_turbulence = 0.35f;
+    cfg.wind_frequency = 1.8f;
+    cfg.hair_wind_scale = 1.0f;
+    cfg.cloth_wind_scale = 1.25f;
+    cfg.motion_inertia_scale = 0.65f;
+    cfg.underwater_mode = false;
+    cfg.underwater_buoyancy = 2.6f;
+    cfg.underwater_drag_scale = 2.4f;
+
+    switch (preset) {
+    case SpringMaterialPreset::Balanced:
+        break;
+    case SpringMaterialPreset::SilkyHair:
+        cfg.stiffness_scale = 0.72f;
+        cfg.damping_scale = 0.88f;
+        cfg.follow_scale = 0.75f;
+        cfg.max_angle_scale = 1.35f;
+        cfg.hair_wind_scale = 1.45f;
+        cfg.motion_inertia_scale = 0.95f;
+        break;
+    case SpringMaterialPreset::HeavyCloth:
+        cfg.stiffness_scale = 1.35f;
+        cfg.damping_scale = 1.30f;
+        cfg.follow_scale = 0.90f;
+        cfg.max_angle_scale = 0.85f;
+        cfg.cloth_wind_scale = 0.75f;
+        cfg.motion_inertia_scale = 0.50f;
+        break;
+    case SpringMaterialPreset::LightRibbon:
+        cfg.stiffness_scale = 0.55f;
+        cfg.damping_scale = 0.75f;
+        cfg.follow_scale = 0.55f;
+        cfg.max_angle_scale = 1.60f;
+        cfg.hair_wind_scale = 1.40f;
+        cfg.cloth_wind_scale = 1.80f;
+        cfg.wind_turbulence = 0.65f;
+        cfg.motion_inertia_scale = 1.15f;
+        break;
+    case SpringMaterialPreset::Underwater:
+        cfg.underwater_mode = true;
+        cfg.underwater_buoyancy = 3.2f;
+        cfg.underwater_drag_scale = 2.8f;
+        cfg.stiffness_scale = 0.65f;
+        cfg.damping_scale = 1.20f;
+        break;
+    }
+}
+
+void inject_spring_motion_and_wind(
+    AnimatorComponent& anim,
+    const math::Mat4& world_matrix,
+    math::Vec3 world_velocity,
+    bool underwater,
+    f32 /*dt*/) noexcept {
+    auto& cfg = anim.spring_config;
+    const math::Vec3 eff_world = cfg.wind_world - world_velocity * cfg.motion_inertia_scale;
+    if (auto inv = world_matrix.inverse()) {
+        cfg.runtime_local_wind = inv->transform_vector(eff_world);
+    } else {
+        cfg.runtime_local_wind = eff_world;
+    }
+    cfg.has_runtime_local_wind = true;
+    cfg.underwater_mode = underwater;
+}
+
+void add_spring_impulse(
+    AnimatorComponent& anim,
+    const math::Mat4& world_matrix,
+    math::Vec3 world_impulse) noexcept {
+    auto& cfg = anim.spring_config;
+    math::Vec3 local_imp = world_impulse;
+    if (auto inv = world_matrix.inverse()) {
+        local_imp = inv->transform_vector(world_impulse);
+    }
+    cfg.runtime_impulse_local += local_imp;
+    const f32 len_sq = math::length_sq(cfg.runtime_impulse_local);
+    if (len_sq > 40.0f * 40.0f) {
+        cfg.runtime_impulse_local = cfg.runtime_impulse_local * (40.0f / std::sqrt(len_sq));
+    }
 }
 
 void draw_animator_spring_debug(

@@ -599,6 +599,27 @@ io::JsonValue serialize_entity_list(const ecs::World& world, std::span<const ecs
             an_obj.set("metallic", static_cast<f64>(anim->metallic));
             an_obj.set("roughness", static_cast<f64>(anim->roughness));
             an_obj.set("emissive_strength", static_cast<f64>(anim->emissive_strength));
+            {
+                const auto& sp = anim->spring_config;
+                auto sp_obj = io::JsonValue::object();
+                sp_obj.set("enabled", sp.enabled);
+                sp_obj.set("stiffness_scale", static_cast<f64>(sp.stiffness_scale));
+                sp_obj.set("damping_scale", static_cast<f64>(sp.damping_scale));
+                sp_obj.set("follow_scale", static_cast<f64>(sp.follow_scale));
+                sp_obj.set("max_angle_scale", static_cast<f64>(sp.max_angle_scale));
+                sp_obj.set("collider_radius_scale", static_cast<f64>(sp.collider_radius_scale));
+                sp_obj.set("wind_world", vec3_to_json(sp.wind_world));
+                sp_obj.set("wind_turbulence", static_cast<f64>(sp.wind_turbulence));
+                sp_obj.set("wind_frequency", static_cast<f64>(sp.wind_frequency));
+                sp_obj.set("hair_wind_scale", static_cast<f64>(sp.hair_wind_scale));
+                sp_obj.set("cloth_wind_scale", static_cast<f64>(sp.cloth_wind_scale));
+                sp_obj.set("motion_inertia_scale", static_cast<f64>(sp.motion_inertia_scale));
+                sp_obj.set("enable_floor_collision", sp.enable_floor_collision);
+                sp_obj.set("floor_height_local", static_cast<f64>(sp.floor_height_local));
+                sp_obj.set("underwater_buoyancy", static_cast<f64>(sp.underwater_buoyancy));
+                sp_obj.set("underwater_drag_scale", static_cast<f64>(sp.underwater_drag_scale));
+                an_obj.set("spring_physics", std::move(sp_obj));
+            }
             item.set("animator", std::move(an_obj));
         }
 
@@ -1503,6 +1524,37 @@ Result<std::vector<ecs::Entity>> deserialize_entity_list(
                     }
                     anim.layers.push_back(std::move(layer));
                 }
+            }
+            if (const auto* sp_val = an_val->find("spring_physics"); sp_val && sp_val->is_object()) {
+                auto& sp = anim.spring_config;
+                auto load_f32 = [&](std::string_view key, f32& dst) {
+                    if (const auto* jv = sp_val->find(key)) {
+                        if (auto v = jv->as_f64()) dst = static_cast<f32>(*v);
+                    }
+                };
+                auto load_bool = [&](std::string_view key, bool& dst) {
+                    if (const auto* jv = sp_val->find(key)) {
+                        if (auto b = jv->as_bool()) dst = *b;
+                    }
+                };
+                load_bool("enabled", sp.enabled);
+                load_f32("stiffness_scale", sp.stiffness_scale);
+                load_f32("damping_scale", sp.damping_scale);
+                load_f32("follow_scale", sp.follow_scale);
+                load_f32("max_angle_scale", sp.max_angle_scale);
+                load_f32("collider_radius_scale", sp.collider_radius_scale);
+                if (const auto* wv = sp_val->find("wind_world")) {
+                    if (auto v = json_to_vec3(*wv)) sp.wind_world = *v;
+                }
+                load_f32("wind_turbulence", sp.wind_turbulence);
+                load_f32("wind_frequency", sp.wind_frequency);
+                load_f32("hair_wind_scale", sp.hair_wind_scale);
+                load_f32("cloth_wind_scale", sp.cloth_wind_scale);
+                load_f32("motion_inertia_scale", sp.motion_inertia_scale);
+                load_bool("enable_floor_collision", sp.enable_floor_collision);
+                load_f32("floor_height_local", sp.floor_height_local);
+                load_f32("underwater_buoyancy", sp.underwater_buoyancy);
+                load_f32("underwater_drag_scale", sp.underwater_drag_scale);
             }
             if (anim.asset) {
                 advance_animator(anim, 0.0f);

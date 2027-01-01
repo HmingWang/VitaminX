@@ -820,12 +820,37 @@ void draw_animator_panel(ui::UiContext& ui, AnimatorComponent& anim) {
             ui.slider_float("跟随倍率 (Follow)", anim.spring_config.follow_scale, 0.0f, 1.5f);
             ui.slider_float("最大摆角倍率", anim.spring_config.max_angle_scale, 0.2f, 2.0f);
             ui.slider_float("胶囊半径缩放", anim.spring_config.collider_radius_scale, 0.5f, 1.8f);
+            if (ui.button("均衡")) apply_spring_material_preset(anim.spring_config, SpringMaterialPreset::Balanced);
+            ui.same_line(0.0f, 3.0f);
+            if (ui.button("柔顺长发")) apply_spring_material_preset(anim.spring_config, SpringMaterialPreset::SilkyHair);
+            ui.same_line(0.0f, 3.0f);
+            if (ui.button("厚重披风")) apply_spring_material_preset(anim.spring_config, SpringMaterialPreset::HeavyCloth);
+            ui.same_line(0.0f, 3.0f);
+            if (ui.button("轻盈丝带")) apply_spring_material_preset(anim.spring_config, SpringMaterialPreset::LightRibbon);
+            ui.same_line(0.0f, 3.0f);
+            if (ui.button("水下飘动")) apply_spring_material_preset(anim.spring_config, SpringMaterialPreset::Underwater);
+            ui.drag_float3("环境风 (m/s)", anim.spring_config.wind_world, 0.1f, -20.0f, 20.0f);
+            ui.slider_float("阵风湍流", anim.spring_config.wind_turbulence, 0.0f, 1.5f);
+            ui.slider_float("阵风频率 (Hz)", anim.spring_config.wind_frequency, 0.2f, 6.0f);
+            ui.slider_float("头发风敏度", anim.spring_config.hair_wind_scale, 0.0f, 3.0f);
+            ui.slider_float("衣物风敏度", anim.spring_config.cloth_wind_scale, 0.0f, 3.0f);
+            ui.slider_float("迎风惯性倍率", anim.spring_config.motion_inertia_scale, 0.0f, 2.0f);
+            ui.checkbox("地板防穿插", anim.spring_config.enable_floor_collision);
+            if (anim.spring_config.enable_floor_collision) {
+                ui.slider_float("地板局部高度 (m)", anim.spring_config.floor_height_local, -0.5f, 0.5f);
+            }
+            ui.checkbox("水下飘动模式", anim.spring_config.underwater_mode);
+            if (anim.spring_config.underwater_mode) {
+                ui.slider_float("水下浮力", anim.spring_config.underwater_buoyancy, 0.0f, 8.0f);
+                ui.slider_float("水下流体阻尼", anim.spring_config.underwater_drag_scale, 1.0f, 5.0f);
+            }
+            if (ui.button("注入冲击测试")) {
+                add_spring_impulse(anim, math::Mat4::identity(), {12.0f, 0.0f, 0.0f});
+            }
+            ui.same_line(0.0f, 6.0f);
             if (ui.button("重置物理参数")) {
-                anim.spring_config.stiffness_scale = 1.0f;
-                anim.spring_config.damping_scale = 1.0f;
-                anim.spring_config.follow_scale = 1.0f;
-                anim.spring_config.max_angle_scale = 1.0f;
-                anim.spring_config.collider_radius_scale = 1.0f;
+                apply_spring_material_preset(anim.spring_config, SpringMaterialPreset::Balanced);
+                anim.spring_config.wind_world = math::Vec3::zero();
             }
         }
     }

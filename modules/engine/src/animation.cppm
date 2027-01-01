@@ -13,10 +13,12 @@
 //   TransitionCompare, TransitionCondition, AnimationState, AnimationTransition
 //   BoneMaskPreset, BoneMask, LayerBlendMode, AnimationLayer
 //   LookAtIkConfig, FootIkConfig, FacialExpressionState, SpringPhysicsConfig
+//   SpringMaterialPreset, SpringCategory
 //   SkinnedLoadResult, AnimatorComponent
 //   evaluate_animation(), evaluate_animation_ex(), evaluate_blended_animation()
 //   compute_blend_space_weights(), evaluate_multi_blended_animation(), evaluate_blend_space_step()
 //   find_root_motion_joint(), resolve_bone_mask_weights()
+//   apply_spring_material_preset(), inject_spring_motion_and_wind(), add_spring_impulse()
 //   clip_stable_id(), ensure_clip_ids(), clone_animation_asset()
 //   find_clip_by_id(), find_clip_by_display_name(), find_clip_index()
 //   apply_animator_clip_overrides(), rename_animator_clip(), delete_animator_clip()
@@ -428,7 +430,24 @@ struct FacialExpressionState {
     bool gpu_dirty{false};
 };
 
-// 骨骼弹簧物理全局调节参数与调试可视化开关（不进入场景序列化）
+// 头发 / 衣物弹簧物理材质预设
+enum class SpringMaterialPreset : u8 {
+    Balanced = 0,    // 默认均衡
+    SilkyHair = 1,   // 柔顺长发
+    HeavyCloth = 2,  // 厚重披风 / 长裙
+    LightRibbon = 3, // 轻盈丝带 / 飘带
+    Underwater = 4,  // 水下飘动（浮力 + 高流体阻尼）
+};
+
+// 弹簧骨链分类（用于风敏度与材质参数独立调控）
+enum class SpringCategory : u8 {
+    Generic = 0,
+    Hair = 1,
+    Cloth = 2,
+    Accessory = 3,
+};
+
+// 骨骼弹簧物理全局调节参数与调试可视化开关
 struct SpringPhysicsConfig {
     bool enabled{true};
     f32 stiffness_scale{1.0f};       // 刚度倍率 [0.1, 3.0]
@@ -438,6 +457,25 @@ struct SpringPhysicsConfig {
     f32 collider_radius_scale{1.0f}; // 胶囊碰撞半径缩放 [0.5, 1.8]
     bool debug_draw_springs{false};  // 绘制 _Phy 物理骨链
     bool debug_draw_colliders{false};// 绘制人体防穿模胶囊碰撞器
+
+    // 风场、运动迎风惯性、水下流体与地面防穿插配置（进入场景序列化）
+    math::Vec3 wind_world{0.0f, 0.0f, 0.0f};
+    f32 wind_turbulence{0.35f};
+    f32 wind_frequency{1.8f};
+    f32 hair_wind_scale{1.0f};
+    f32 cloth_wind_scale{1.25f};
+    f32 motion_inertia_scale{0.65f};
+    bool enable_floor_collision{true};
+    f32 floor_height_local{0.02f};
+    bool underwater_mode{false};
+    f32 underwater_buoyancy{2.6f};
+    f32 underwater_drag_scale{2.4f};
+
+    // 运行态外力缓存（不进入场景序列化）
+    math::Vec3 runtime_local_wind{0.0f, 0.0f, 0.0f};
+    bool has_runtime_local_wind{false};
+    math::Vec3 runtime_impulse_local{0.0f, 0.0f, 0.0f};
+    f32 sim_time{0.0f};
 };
 
 // 外部动作库的虚拟路径与重定向设置。
@@ -521,6 +559,10 @@ struct AnimatorComponent {
         f32 follow{0.0f};             // 父级位移跟随率 [0,1]，抑制多节长发鞭梢放大
         f32 max_angle_rad{0.8f};
         u8 collider_mask{0};          // 位掩码匹配 SpringCollider::group
+        SpringCategory category{SpringCategory::Generic};
+        f32 wind_sensitivity{1.0f};
+        f32 phase_offset{0.0f};
+        bool floor_clamp_eligible{false};
         std::vector<f32> rest_collider_dists{};     // 静息尾部到各碰撞胶囊的基线距离
         std::vector<f32> rest_mid_collider_dists{}; // 静息骨段中点到各碰撞胶囊的基线距离
     };
@@ -691,6 +733,23 @@ void draw_animator_spring_debug(
     DebugDraw& dbg,
     bool force_springs = false,
     bool force_colliders = false);
+
+// 应用头发/衣物弹簧物理材质预设
+void apply_spring_material_preset(SpringPhysicsConfig& cfg, SpringMaterialPreset preset) noexcept;
+
+// 将世界空间风场、角色移动迎风惯性与水下状态注入到弹簧物理局部空间
+void inject_spring_motion_and_wind(
+    AnimatorComponent& anim,
+    const math::Mat4& world_matrix,
+    math::Vec3 world_velocity,
+    bool underwater,
+    f32 dt) noexcept;
+
+// 向弹簧物理注入一次性世界空间冲击脉冲（如重落地、受击或爆风）
+void add_spring_impulse(
+    AnimatorComponent& anim,
+    const math::Mat4& world_matrix,
+    math::Vec3 world_impulse) noexcept;
 
 // 带二进制磁盘缓存（.vxskin）的 glTF / FBX 蒙皮资产加载器（命中则跳过解析，未命中自动写入）
 Result<SkinnedLoadResult> load_gltf_skinned_asset_cached(
